@@ -1,0 +1,578 @@
+use crate::endpoints::{EndpointDefinition, DAILY_WORKSPACE_USAGE, WHAM_USAGE};
+use serde::Serialize;
+use serde_json::{Map, Value};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParserWarning {
+    pub parser_name: String,
+    pub parser_version: u16,
+    pub warning_key: String,
+    pub message: String,
+    pub json_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ParsedEndpointData {
+    WhamUsage { windows: Vec<ParsedUsageWindow> },
+    DailyWorkspaceUsage { rows: Vec<DailyUsageRow> },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedUsageWindow {
+    pub window_key: String,
+    pub used_percent: Option<f64>,
+    pub limit_window_seconds: Option<i64>,
+    pub reset_at: Option<i64>,
+    pub reset_at_ms: Option<i64>,
+    pub reset_after_seconds: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyUsageRow {
+    pub date: String,
+    pub totals: DailyUsageTotals,
+    pub clients: Vec<DailyClientUsage>,
+    pub models: Vec<DailyModelUsage>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyUsageTotals {
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+    pub uncached_text_input_tokens: i64,
+    pub cached_text_input_tokens: i64,
+    pub text_output_tokens: i64,
+    pub text_total_tokens: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyClientUsage {
+    pub client_id: String,
+    pub totals: DailyUsageTotals,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyModelUsage {
+    pub model: String,
+    pub totals: DailyModelTotals,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyModelTotals {
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+}
+
+pub fn parse_endpoint(
+    endpoint: &EndpointDefinition,
+    raw_response: &Value,
+) -> (Option<ParsedEndpointData>, Vec<ParserWarning>) {
+    match endpoint.key {
+        key if key == WHAM_USAGE.key => parse_wham_usage(endpoint, raw_response),
+        key if key == DAILY_WORKSPACE_USAGE.key => {
+            parse_daily_workspace_usage(endpoint, raw_response)
+        }
+        _ => {
+            let warning = warning(
+                endpoint,
+                "unsupported_endpoint",
+                format!("No parser is registered for endpoint '{}'.", endpoint.key),
+                None::<String>,
+            );
+            (None, vec![warning])
+        }
+    }
+}
+
+fn parse_wham_usage(
+    endpoint: &EndpointDefinition,
+    raw_response: &Value,
+) -> (Option<ParsedEndpointData>, Vec<ParserWarning>) {
+    let mut warnings = Vec::new();
+    let Some(root) = raw_response.as_object() else {
+        warnings.push(warning(
+            endpoint,
+            "root_not_object",
+            "Expected wham usage response root to be an object.",
+            Some("$"),
+        ));
+        return (None, warnings);
+    };
+
+    let Some(rate_limit) = object_field(root, "rate_limit") else {
+        warnings.push(warning(
+            endpoint,
+            "missing_rate_limit",
+            "Missing rate_limit object.",
+            Some("$.rate_limit"),
+        ));
+        return (
+            Some(ParsedEndpointData::WhamUsage {
+                windows: Vec::new(),
+            }),
+            warnings,
+        );
+    };
+
+    let mut windows = Vec::new();
+    for (window_key, json_key) in [
+        ("primary", "primary_window"),
+        ("secondary", "secondary_window"),
+    ] {
+        let path = format!("$.rate_limit.{json_key}");
+        match object_field(rate_limit, json_key) {
+            Some(window) => windows.push(parse_usage_window(
+                endpoint,
+                window_key,
+                window,
+                &path,
+                &mut warnings,
+            )),
+            None => warnings.push(warning(
+                endpoint,
+                "missing_rate_limit_window",
+                format!("Missing {json_key} object."),
+                Some(path),
+            )),
+        }
+    }
+
+    (Some(ParsedEndpointData::WhamUsage { windows }), warnings)
+}
+
+fn parse_usage_window(
+    endpoint: &EndpointDefinition,
+    window_key: &str,
+    window: &Map<String, Value>,
+    path: &str,
+    warnings: &mut Vec<ParserWarning>,
+) -> ParsedUsageWindow {
+    warn_if_missing(endpoint, window, "used_percent", path, warnings);
+    warn_if_missing(endpoint, window, "limit_window_seconds", path, warnings);
+    warn_if_missing(endpoint, window, "reset_at", path, warnings);
+
+    let reset_at = number_i64(window.get("reset_at"));
+    ParsedUsageWindow {
+        window_key: window_key.to_string(),
+        used_percent: number_f64(window.get("used_percent")),
+        limit_window_seconds: number_i64(window.get("limit_window_seconds")),
+        reset_at,
+        reset_at_ms: epoch_to_ms(reset_at),
+        reset_after_seconds: number_i64(window.get("reset_after_seconds")),
+    }
+}
+
+fn parse_daily_workspace_usage(
+    endpoint: &EndpointDefinition,
+    raw_response: &Value,
+) -> (Option<ParsedEndpointData>, Vec<ParserWarning>) {
+    let mut warnings = Vec::new();
+    let Some(root) = raw_response.as_object() else {
+        warnings.push(warning(
+            endpoint,
+            "root_not_object",
+            "Expected daily workspace usage response root to be an object.",
+            Some("$"),
+        ));
+        return (None, warnings);
+    };
+
+    let Some(data) = root.get("data") else {
+        warnings.push(warning(
+            endpoint,
+            "missing_data",
+            "Missing data array.",
+            Some("$.data"),
+        ));
+        return (
+            Some(ParsedEndpointData::DailyWorkspaceUsage { rows: Vec::new() }),
+            warnings,
+        );
+    };
+
+    let Some(items) = data.as_array() else {
+        warnings.push(warning(
+            endpoint,
+            "data_not_array",
+            "Expected data to be an array.",
+            Some("$.data"),
+        ));
+        return (
+            Some(ParsedEndpointData::DailyWorkspaceUsage { rows: Vec::new() }),
+            warnings,
+        );
+    };
+
+    let mut rows = Vec::new();
+    for (index, value) in items.iter().enumerate() {
+        let path = format!("$.data[{index}]");
+        let Some(row) = value.as_object() else {
+            warnings.push(warning(
+                endpoint,
+                "daily_row_not_object",
+                "Expected daily usage row to be an object.",
+                Some(path),
+            ));
+            continue;
+        };
+
+        let date = string_field(row, "date");
+        if date.is_empty() {
+            warnings.push(warning(
+                endpoint,
+                "missing_daily_date",
+                "Skipping daily usage row without a date.",
+                Some(format!("{path}.date")),
+            ));
+            continue;
+        }
+
+        let totals = match object_field(row, "totals") {
+            Some(totals) => parse_daily_totals(totals),
+            None => {
+                warnings.push(warning(
+                    endpoint,
+                    "missing_daily_totals",
+                    "Missing totals object; falling back to row-level fields.",
+                    Some(format!("{path}.totals")),
+                ));
+                parse_daily_totals(row)
+            }
+        };
+
+        rows.push(DailyUsageRow {
+            date,
+            totals,
+            clients: parse_client_rows(endpoint, row.get("clients"), &path, &mut warnings),
+            models: parse_model_rows(endpoint, row.get("models"), &path, &mut warnings),
+        });
+    }
+
+    rows.sort_by(|a, b| a.date.cmp(&b.date));
+    (
+        Some(ParsedEndpointData::DailyWorkspaceUsage { rows }),
+        warnings,
+    )
+}
+
+fn parse_client_rows(
+    endpoint: &EndpointDefinition,
+    value: Option<&Value>,
+    parent_path: &str,
+    warnings: &mut Vec<ParserWarning>,
+) -> Vec<DailyClientUsage> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+
+    let Some(items) = value.as_array() else {
+        warnings.push(warning(
+            endpoint,
+            "clients_not_array",
+            "Expected clients to be an array.",
+            Some(format!("{parent_path}.clients")),
+        ));
+        return Vec::new();
+    };
+
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let path = format!("{parent_path}.clients[{index}]");
+            let Some(client) = item.as_object() else {
+                warnings.push(warning(
+                    endpoint,
+                    "client_row_not_object",
+                    "Expected client row to be an object.",
+                    Some(path),
+                ));
+                return None;
+            };
+
+            let client_id = string_field(client, "client_id");
+            let client_id = if client_id.is_empty() {
+                warnings.push(warning(
+                    endpoint,
+                    "missing_client_id",
+                    "Client row is missing client_id; using unknown.",
+                    Some(format!("{path}.client_id")),
+                ));
+                "unknown".to_string()
+            } else {
+                client_id
+            };
+
+            Some(DailyClientUsage {
+                client_id,
+                totals: parse_daily_totals(client),
+            })
+        })
+        .collect()
+}
+
+fn parse_model_rows(
+    endpoint: &EndpointDefinition,
+    value: Option<&Value>,
+    parent_path: &str,
+    warnings: &mut Vec<ParserWarning>,
+) -> Vec<DailyModelUsage> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+
+    let Some(items) = value.as_array() else {
+        warnings.push(warning(
+            endpoint,
+            "models_not_array",
+            "Expected models to be an array.",
+            Some(format!("{parent_path}.models")),
+        ));
+        return Vec::new();
+    };
+
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let path = format!("{parent_path}.models[{index}]");
+            let Some(model) = item.as_object() else {
+                warnings.push(warning(
+                    endpoint,
+                    "model_row_not_object",
+                    "Expected model row to be an object.",
+                    Some(path),
+                ));
+                return None;
+            };
+
+            let model_name = string_field(model, "model");
+            let model_name = if model_name.is_empty() {
+                warnings.push(warning(
+                    endpoint,
+                    "missing_model",
+                    "Model row is missing model; using unknown.",
+                    Some(format!("{path}.model")),
+                ));
+                "unknown".to_string()
+            } else {
+                model_name
+            };
+
+            Some(DailyModelUsage {
+                model: model_name,
+                totals: parse_model_totals(model),
+            })
+        })
+        .collect()
+}
+
+fn parse_daily_totals(value: &Map<String, Value>) -> DailyUsageTotals {
+    DailyUsageTotals {
+        users: number_i64(value.get("users")).unwrap_or_default(),
+        threads: number_i64(value.get("threads")).unwrap_or_default(),
+        turns: number_i64(value.get("turns")).unwrap_or_default(),
+        credits: number_f64(value.get("credits")).unwrap_or_default(),
+        uncached_text_input_tokens: number_i64(value.get("uncached_text_input_tokens"))
+            .unwrap_or_default(),
+        cached_text_input_tokens: number_i64(value.get("cached_text_input_tokens"))
+            .unwrap_or_default(),
+        text_output_tokens: number_i64(value.get("text_output_tokens")).unwrap_or_default(),
+        text_total_tokens: number_i64(value.get("text_total_tokens")).unwrap_or_default(),
+    }
+}
+
+fn parse_model_totals(value: &Map<String, Value>) -> DailyModelTotals {
+    DailyModelTotals {
+        users: number_i64(value.get("users")).unwrap_or_default(),
+        threads: number_i64(value.get("threads")).unwrap_or_default(),
+        turns: number_i64(value.get("turns")).unwrap_or_default(),
+        credits: number_f64(value.get("credits")).unwrap_or_default(),
+    }
+}
+
+fn object_field<'a>(record: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, Value>> {
+    record.get(key).and_then(Value::as_object)
+}
+
+fn string_field(record: &Map<String, Value>, key: &str) -> String {
+    record
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn number_i64(value: Option<&Value>) -> Option<i64> {
+    match value {
+        Some(Value::Number(number)) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|value| value.round() as i64)),
+        Some(Value::String(text)) => text.parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn number_f64(value: Option<&Value>) -> Option<f64> {
+    match value {
+        Some(Value::Number(number)) => number.as_f64(),
+        Some(Value::String(text)) => text.parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn epoch_to_ms(value: Option<i64>) -> Option<i64> {
+    value.map(|epoch| {
+        if epoch > 0 && epoch < 10_000_000_000 {
+            epoch * 1000
+        } else {
+            epoch
+        }
+    })
+}
+
+fn warn_if_missing(
+    endpoint: &EndpointDefinition,
+    record: &Map<String, Value>,
+    key: &str,
+    parent_path: &str,
+    warnings: &mut Vec<ParserWarning>,
+) {
+    if !record.contains_key(key) {
+        warnings.push(warning(
+            endpoint,
+            "missing_field",
+            format!("Missing field {key}."),
+            Some(format!("{parent_path}.{key}")),
+        ));
+    }
+}
+
+fn warning(
+    endpoint: &EndpointDefinition,
+    warning_key: &str,
+    message: impl Into<String>,
+    json_path: Option<impl Into<String>>,
+) -> ParserWarning {
+    ParserWarning {
+        parser_name: endpoint.parser.name.to_string(),
+        parser_version: endpoint.parser.version,
+        warning_key: warning_key.to_string(),
+        message: message.into(),
+        json_path: json_path.map(Into::into),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_wham_usage_windows() {
+        let raw = json!({
+            "rate_limit": {
+                "primary_window": {
+                    "used_percent": 12.5,
+                    "limit_window_seconds": 18000,
+                    "reset_at": 1800000000,
+                    "reset_after_seconds": 300
+                },
+                "secondary_window": {
+                    "used_percent": 50,
+                    "limit_window_seconds": 604800,
+                    "reset_at": 1_800_000_000_000i64
+                }
+            }
+        });
+
+        let (parsed, warnings) = parse_endpoint(&WHAM_USAGE, &raw);
+        assert!(warnings.is_empty());
+        let Some(ParsedEndpointData::WhamUsage { windows }) = parsed else {
+            panic!("expected wham usage parsed data");
+        };
+
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].window_key, "primary");
+        assert_eq!(windows[0].used_percent, Some(12.5));
+        assert_eq!(windows[0].reset_at_ms, Some(1_800_000_000_000));
+        assert_eq!(windows[1].window_key, "secondary");
+        assert_eq!(windows[1].reset_at_ms, Some(1_800_000_000_000));
+    }
+
+    #[test]
+    fn parses_daily_workspace_rows_with_clients_and_models() {
+        let raw = json!({
+            "data": [{
+                "date": "2026-06-17",
+                "totals": {
+                    "users": 1,
+                    "threads": 2,
+                    "turns": 3,
+                    "credits": 4.5,
+                    "uncached_text_input_tokens": 100,
+                    "cached_text_input_tokens": 50,
+                    "text_output_tokens": 25,
+                    "text_total_tokens": 175
+                },
+                "clients": [{
+                    "client_id": "codex",
+                    "users": 1,
+                    "threads": 2,
+                    "turns": 3,
+                    "credits": 4,
+                    "uncached_text_input_tokens": 10,
+                    "cached_text_input_tokens": 5,
+                    "text_output_tokens": 2,
+                    "text_total_tokens": 17
+                }],
+                "models": [{
+                    "model": "gpt-5.5",
+                    "users": 1,
+                    "threads": 2,
+                    "turns": 3,
+                    "credits": 4
+                }]
+            }]
+        });
+
+        let (parsed, warnings) = parse_endpoint(&DAILY_WORKSPACE_USAGE, &raw);
+        assert!(warnings.is_empty());
+        let Some(ParsedEndpointData::DailyWorkspaceUsage { rows }) = parsed else {
+            panic!("expected daily workspace parsed data");
+        };
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].date, "2026-06-17");
+        assert_eq!(rows[0].totals.text_total_tokens, 175);
+        assert_eq!(rows[0].clients[0].client_id, "codex");
+        assert_eq!(rows[0].models[0].model, "gpt-5.5");
+    }
+
+    #[test]
+    fn emits_warnings_for_shape_drift() {
+        let raw = json!({ "unexpected": true });
+
+        let (parsed, warnings) = parse_endpoint(&DAILY_WORKSPACE_USAGE, &raw);
+        assert!(matches!(
+            parsed,
+            Some(ParsedEndpointData::DailyWorkspaceUsage { .. })
+        ));
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].warning_key, "missing_data");
+        assert_eq!(warnings[0].parser_name, "daily_workspace_usage");
+        assert_eq!(warnings[0].parser_version, 1);
+    }
+}

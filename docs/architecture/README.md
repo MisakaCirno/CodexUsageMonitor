@@ -1,0 +1,71 @@
+# Architecture Map
+
+This directory is the architecture entry point for Codex Usage Monitor. The
+Mermaid map gives a quick shape of the project; the linked map below it is the
+canonical navigation because Markdown links are stable on GitHub.
+
+## Visual Map
+
+```mermaid
+mindmap
+  root((Codex Usage Monitor))
+    Foundation
+      Product Goals
+      Data Flow
+      Versioning
+    Collection
+      Credential Provider
+      Endpoint Registry
+      API Client
+    Data Processing
+      Parser Contract
+      Derived Metric Engine
+    Storage
+      Snapshot Store
+      Raw Endpoint Samples
+      Structured Parsed Rows
+      Parser Warnings
+    Product Surfaces
+      Dashboard Boundary
+      History Cache
+      Reports
+    Research
+      Request Analysis
+```
+
+## Linked Map
+
+- [Foundation](./foundation.md)
+  - Product goals
+  - End-to-end data flow
+  - Versioning strategy
+  - Initial build order
+- Collection
+  - [Credential Provider](./credential-provider.md)
+  - [Endpoint Registry](./endpoint-registry.md)
+  - [API Client](./api-client.md)
+- Data Processing
+  - [Parser Contract](./parser-contract.md)
+  - [Derived Metric Engine](./derived-metric-engine.md)
+- Storage
+  - [Snapshot Store](./snapshot-store.md)
+  - [SQLite Schema Draft](./storage-schema.sql)
+- Product Surfaces
+  - [Frontend Boundary](./frontend-boundary.md)
+  - [History Cache](./history-cache.md)
+- Research
+  - [Request Analysis](../request-analysis/README.md)
+
+## Module Rule
+
+Each major module should have a Markdown document that answers:
+
+- What does this module own?
+- What does it explicitly not own?
+- What are its inputs and outputs?
+- What versioning or migration rules apply?
+- Which source files currently implement it?
+
+If a module grows enough to need sub-pages, keep the top-level module document as
+the index and link sub-pages from there.
+

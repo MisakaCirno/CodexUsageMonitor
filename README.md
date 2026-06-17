@@ -41,6 +41,11 @@ Run the desktop app:
 npm run tauri:dev
 ```
 
+## Architecture
+
+Start from [docs/architecture/README.md](docs/architecture/README.md) for the
+project mind map and module documents.
+
 ## Next
 
 The next stage should persist successful snapshots into SQLite, then chart the

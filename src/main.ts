@@ -6,11 +6,73 @@ type CredentialStatus = "valid" | "expired" | "not_found" | "parse_error" | "uns
 type EndpointResult = {
   key: string;
   endpoint: string;
+  method: string;
+  parserName: string;
+  parserVersion: number;
+  purpose: string;
   ok: boolean;
   status: number | null;
   durationMs: number;
   rawResponse: unknown | null;
+  parsedResponse: ParsedEndpointData | null;
+  parserWarnings: ParserWarning[];
   error: string | null;
+};
+
+type ParserWarning = {
+  parserName: string;
+  parserVersion: number;
+  warningKey: string;
+  message: string;
+  jsonPath: string | null;
+};
+
+type ParsedEndpointData =
+  | { kind: "wham_usage"; windows: ParsedUsageWindow[] }
+  | { kind: "daily_workspace_usage"; rows: ParsedDailyUsageRow[] };
+
+type ParsedUsageWindow = {
+  windowKey: string;
+  usedPercent: number | null;
+  limitWindowSeconds: number | null;
+  resetAt: number | null;
+  resetAtMs: number | null;
+  resetAfterSeconds: number | null;
+};
+
+type ParsedDailyUsageRow = {
+  date: string;
+  totals: ParsedDailyUsageTotals;
+  clients: ParsedDailyClientUsage[];
+  models: ParsedDailyModelUsage[];
+};
+
+type ParsedDailyUsageTotals = {
+  users: number;
+  threads: number;
+  turns: number;
+  credits: number;
+  uncachedTextInputTokens: number;
+  cachedTextInputTokens: number;
+  textOutputTokens: number;
+  textTotalTokens: number;
+};
+
+type ParsedDailyClientUsage = {
+  clientId: string;
+  totals: ParsedDailyUsageTotals;
+};
+
+type ParsedDailyModelUsage = {
+  model: string;
+  totals: ParsedDailyModelTotals;
+};
+
+type ParsedDailyModelTotals = {
+  users: number;
+  threads: number;
+  turns: number;
+  credits: number;
 };
 
 type DashboardResult = {
@@ -28,7 +90,7 @@ type DashboardResult = {
 };
 
 type QuotaWindow = {
-  key: "primary" | "secondary";
+  key: string;
   label: string;
   usedPercent: number | null;
   remainingPercent: number | null;
@@ -240,10 +302,8 @@ function setLoading(loading: boolean): void {
 }
 
 function renderDashboard(result: DashboardResult): void {
-  const usagePayload = asRecord(result.usage.rawResponse);
-  const dailyPayload = asRecord(result.dailyWorkspace.rawResponse);
-  const quotaWindows = parseQuotaWindows(usagePayload);
-  const dailyRows = parseDailyRows(dailyPayload);
+  const quotaWindows = quotaWindowsFromParsed(result.usage.parsedResponse);
+  const dailyRows = dailyRowsFromParsed(result.dailyWorkspace.parsedResponse);
   const recentRows = dailyRows.slice(-30);
   const totals = sumDailyRows(recentRows);
   const allTotals = sumDailyRows(dailyRows);
@@ -278,9 +338,15 @@ function renderEndpointHealth(result: DashboardResult): string {
         <span>${escapeHtml(endpoint.key)}</span>
       </div>
       <strong>${endpoint.status ?? "ERR"}</strong>
-      <em>${escapeHtml(endpoint.ok ? `${endpoint.durationMs} ms` : endpoint.error ?? "请求失败")}</em>
+      <em>${escapeHtml(renderEndpointMeta(endpoint))}</em>
     </article>
   `).join("");
+}
+
+function renderEndpointMeta(endpoint: EndpointResult): string {
+  if (!endpoint.ok) return endpoint.error ?? "请求失败";
+  const warnings = endpoint.parserWarnings.length ? ` · ${endpoint.parserWarnings.length} warnings` : "";
+  return `${endpoint.durationMs} ms · ${endpoint.parserName}@${endpoint.parserVersion}${warnings}`;
 }
 
 function renderQuotaCard(window: QuotaWindow): string {
@@ -547,85 +613,60 @@ function renderFatalError(error: unknown): void {
   remainingPanelNode.innerHTML = "";
 }
 
-function parseQuotaWindows(payload: Record<string, unknown> | null): QuotaWindow[] {
-  const rateLimit = asRecord(payload?.rate_limit);
-  if (!rateLimit) return [];
+function quotaWindowsFromParsed(parsed: ParsedEndpointData | null): QuotaWindow[] {
+  if (!parsed || parsed.kind !== "wham_usage") return [];
 
-  return [
-    parseQuotaWindow("primary", "5 小时窗口", asRecord(rateLimit.primary_window)),
-    parseQuotaWindow("secondary", "每周窗口", asRecord(rateLimit.secondary_window))
-  ].filter((window): window is QuotaWindow => Boolean(window));
+  return parsed.windows.map((window) => {
+    const usedPercent = clampPercent(window.usedPercent);
+    const fallbackLabel = window.windowKey === "primary"
+      ? "主窗口"
+      : window.windowKey === "secondary"
+        ? "次窗口"
+        : window.windowKey;
+
+    return {
+      key: window.windowKey,
+      label: formatWindowLabel(window.limitWindowSeconds, fallbackLabel),
+      usedPercent,
+      remainingPercent: usedPercent === null ? null : Math.max(0, 100 - usedPercent),
+      resetAtMs: window.resetAtMs,
+      resetAfterSeconds: window.resetAfterSeconds,
+      windowSeconds: window.limitWindowSeconds
+    };
+  });
 }
 
-function parseQuotaWindow(
-  key: "primary" | "secondary",
-  fallbackLabel: string,
-  payload: Record<string, unknown> | null
-): QuotaWindow | null {
-  if (!payload) return null;
-  const usedPercent = toNumberOrNull(payload.used_percent);
-  const windowSeconds = toNumberOrNull(payload.limit_window_seconds);
-  const resetAt = toNumberOrNull(payload.reset_at);
+function dailyRowsFromParsed(parsed: ParsedEndpointData | null): DailyRow[] {
+  if (!parsed || parsed.kind !== "daily_workspace_usage") return [];
+
+  return parsed.rows.map((row) => ({
+    date: row.date,
+    ...dailyTotalsToRowFields(row.totals),
+    clients: row.clients.map((client) => ({
+      clientId: client.clientId,
+      ...dailyTotalsToRowFields(client.totals)
+    })),
+    models: row.models.map((model) => ({
+      model: model.model,
+      credits: model.totals.credits,
+      users: model.totals.users,
+      threads: model.totals.threads,
+      turns: model.totals.turns
+    }))
+  }));
+}
+
+function dailyTotalsToRowFields(totals: ParsedDailyUsageTotals): Omit<DailyRow, "date" | "clients" | "models"> {
   return {
-    key,
-    label: windowSeconds ? formatWindowLabel(windowSeconds, fallbackLabel) : fallbackLabel,
-    usedPercent,
-    remainingPercent: usedPercent === null ? null : Math.max(0, 100 - usedPercent),
-    resetAtMs: epochToMs(resetAt),
-    resetAfterSeconds: toNumberOrNull(payload.reset_after_seconds),
-    windowSeconds
+    users: totals.users,
+    threads: totals.threads,
+    turns: totals.turns,
+    credits: totals.credits,
+    uncachedInputTokens: totals.uncachedTextInputTokens,
+    cachedInputTokens: totals.cachedTextInputTokens,
+    outputTokens: totals.textOutputTokens,
+    totalTokens: totals.textTotalTokens
   };
-}
-
-function parseDailyRows(payload: Record<string, unknown> | null): DailyRow[] {
-  const rows = Array.isArray(payload?.data) ? payload.data : [];
-  return rows
-    .map((item) => asRecord(item))
-    .filter((item): item is Record<string, unknown> => Boolean(item))
-    .map((item) => {
-      const totals = asRecord(item.totals) ?? item;
-      return {
-        date: String(item.date ?? ""),
-        users: toNumber(totals.users),
-        threads: toNumber(totals.threads),
-        turns: toNumber(totals.turns),
-        credits: toNumber(totals.credits),
-        uncachedInputTokens: toNumber(totals.uncached_text_input_tokens),
-        cachedInputTokens: toNumber(totals.cached_text_input_tokens),
-        outputTokens: toNumber(totals.text_output_tokens),
-        totalTokens: toNumber(totals.text_total_tokens),
-        clients: parseClients(item.clients),
-        models: parseModels(item.models)
-      };
-    })
-    .filter((row) => row.date)
-    .sort((a, b) => a.date.localeCompare(b.date));
-}
-
-function parseClients(value: unknown): ClientRow[] {
-  if (!Array.isArray(value)) return [];
-  return value.map((item) => asRecord(item)).filter(Boolean).map((item) => ({
-    clientId: String(item?.client_id ?? "unknown"),
-    users: toNumber(item?.users),
-    threads: toNumber(item?.threads),
-    turns: toNumber(item?.turns),
-    credits: toNumber(item?.credits),
-    uncachedInputTokens: toNumber(item?.uncached_text_input_tokens),
-    cachedInputTokens: toNumber(item?.cached_text_input_tokens),
-    outputTokens: toNumber(item?.text_output_tokens),
-    totalTokens: toNumber(item?.text_total_tokens)
-  }));
-}
-
-function parseModels(value: unknown): ModelRow[] {
-  if (!Array.isArray(value)) return [];
-  return value.map((item) => asRecord(item)).filter(Boolean).map((item) => ({
-    model: String(item?.model ?? "unknown"),
-    credits: toNumber(item?.credits),
-    users: toNumber(item?.users),
-    threads: toNumber(item?.threads),
-    turns: toNumber(item?.turns)
-  }));
 }
 
 function sumDailyRows(rows: DailyRow[]): Totals {
@@ -746,33 +787,12 @@ function estimateCost(totals: Totals, profile: PriceProfile): { total: number } 
   return { total };
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : null;
-}
-
-function toNumber(value: unknown): number {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : 0;
-}
-
-function toNumberOrNull(value: unknown): number | null {
-  const number = Number(value);
-  return Number.isFinite(number) ? number : null;
-}
-
-function epochToMs(value: number | null): number | null {
-  if (!value) return null;
-  return value > 0 && value < 10_000_000_000 ? value * 1000 : value;
-}
-
 function clampPercent(value: number | null | undefined): number | null {
   if (value === null || value === undefined || !Number.isFinite(value)) return null;
   return Math.max(0, Math.min(100, value));
 }
 
-function formatWindowLabel(seconds: number, fallback: string): string {
+function formatWindowLabel(seconds: number | null, fallback: string): string {
   if (seconds === 18_000) return "5 小时窗口";
   if (seconds === 604_800) return "每周窗口";
   return fallback;

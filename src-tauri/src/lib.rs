@@ -1,7 +1,9 @@
 mod endpoints;
+mod parsers;
 mod storage;
 
 use endpoints::{core_endpoints, EndpointDefinition, DAILY_WORKSPACE_USAGE, WHAM_USAGE};
+use parsers::{ParsedEndpointData, ParserWarning};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -67,6 +69,8 @@ struct EndpointResult {
     status: Option<u16>,
     duration_ms: i64,
     raw_response: Option<Value>,
+    parsed_response: Option<ParsedEndpointData>,
+    parser_warnings: Vec<ParserWarning>,
     error: Option<String>,
 }
 
@@ -300,6 +304,8 @@ fn empty_endpoint_result(endpoint: &EndpointDefinition, error: Option<String>) -
         status: None,
         duration_ms: 0,
         raw_response: None,
+        parsed_response: None,
+        parser_warnings: Vec::new(),
         error,
     }
 }
@@ -511,6 +517,8 @@ async fn query_json_endpoint(
                 status: None,
                 duration_ms: now_ms() - started_at,
                 raw_response: None,
+                parsed_response: None,
+                parser_warnings: Vec::new(),
                 error: Some(format!("Network error: {error}")),
             };
         }
@@ -518,7 +526,7 @@ async fn query_json_endpoint(
 
     let status = response.status();
     let raw_response = match response.json::<Value>().await {
-        Ok(value) => Some(value),
+        Ok(value) => value,
         Err(error) => {
             return EndpointResult {
                 key: endpoint.key.to_string(),
@@ -531,9 +539,17 @@ async fn query_json_endpoint(
                 status: Some(status.as_u16()),
                 duration_ms: now_ms() - started_at,
                 raw_response: None,
+                parsed_response: None,
+                parser_warnings: Vec::new(),
                 error: Some(format!("Failed to parse JSON: {error}")),
             };
         }
+    };
+
+    let (parsed_response, parser_warnings) = if status.is_success() {
+        parsers::parse_endpoint(endpoint, &raw_response)
+    } else {
+        (None, Vec::new())
     };
 
     EndpointResult {
@@ -546,7 +562,9 @@ async fn query_json_endpoint(
         ok: status.is_success(),
         status: Some(status.as_u16()),
         duration_ms: now_ms() - started_at,
-        raw_response,
+        raw_response: Some(raw_response),
+        parsed_response,
+        parser_warnings,
         error: if status.is_success() {
             None
         } else {
