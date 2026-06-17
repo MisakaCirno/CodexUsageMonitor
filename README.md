@@ -39,6 +39,7 @@ Run the Windows desktop smoke test:
 
 ```powershell
 npm run smoke:desktop
+npm run smoke:single-instance
 ```
 
 Run the desktop app:

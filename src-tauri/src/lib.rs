@@ -39,7 +39,10 @@ struct CodexDashboardResult {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main_window(app);
+        }))
         .manage(scheduler::SchedulerState::default())
         .manage(tray::AppExitState::default())
         .setup(|app| {
@@ -66,8 +69,12 @@ pub fn run() {
             get_snapshot_detail,
             get_usage_report
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run Codex Usage Monitor");
+        .build(tauri::generate_context!())
+        .expect("failed to build Codex Usage Monitor");
+
+    app.run(|app, event| {
+        tray::handle_run_event(app, &event);
+    });
 }
 
 #[tauri::command]

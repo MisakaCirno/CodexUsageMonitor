@@ -25,6 +25,10 @@ pub struct AppExitState {
     should_exit: Arc<AtomicBool>,
 }
 
+pub struct TrayIconState {
+    _icon: tauri::tray::TrayIcon,
+}
+
 impl AppExitState {
     pub fn request_exit(&self) {
         self.should_exit.store(true, Ordering::SeqCst);
@@ -93,7 +97,8 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
         builder = builder.icon(icon);
     }
 
-    builder.build(app)?;
+    let icon = builder.build(app)?;
+    app.manage(TrayIconState { _icon: icon });
     Ok(())
 }
 
@@ -106,8 +111,10 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         return;
     }
 
-    let exit_state = window.state::<AppExitState>();
-    if exit_state.should_exit() {
+    if window
+        .try_state::<AppExitState>()
+        .is_some_and(|state| state.should_exit())
+    {
         return;
     }
 
@@ -115,11 +122,57 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     let _ = window.hide();
 }
 
-fn show_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-        let _ = window.show();
-        let _ = window.set_focus();
+pub fn handle_run_event(app: &tauri::AppHandle, event: &tauri::RunEvent) {
+    let tauri::RunEvent::ExitRequested { api, .. } = event else {
+        return;
+    };
+
+    if app
+        .try_state::<AppExitState>()
+        .is_some_and(|state| state.should_exit())
+    {
+        return;
     }
+
+    api.prevent_exit();
+}
+
+pub fn show_main_window(app: &tauri::AppHandle) {
+    let app_handle = app.clone();
+    let window_app = app_handle.clone();
+    let _ = app_handle.run_on_main_thread(move || {
+        show_or_create_main_window(&window_app);
+    });
+}
+
+fn show_or_create_main_window(app: &tauri::AppHandle) {
+    let window = match app.get_webview_window(MAIN_WINDOW_LABEL) {
+        Some(window) => window,
+        None => {
+            let Some(config) = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == MAIN_WINDOW_LABEL)
+                .cloned()
+            else {
+                return;
+            };
+
+            let Ok(builder) = tauri::WebviewWindowBuilder::from_config(app, &config) else {
+                return;
+            };
+            let Ok(window) = builder.build() else {
+                return;
+            };
+            window
+        }
+    };
+
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
 }
 
 fn run_scheduler_now(app: &tauri::AppHandle) {

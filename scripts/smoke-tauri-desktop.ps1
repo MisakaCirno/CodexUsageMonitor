@@ -21,6 +21,17 @@ using System.Runtime.InteropServices;
 
 public static class CodexUsageMonitorSmokeUser32
 {
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int count);
+
     [DllImport("user32.dll")]
     public static extern bool PostMessage(IntPtr hWnd, UInt32 msg, IntPtr wParam, IntPtr lParam);
 
@@ -53,13 +64,35 @@ function Stop-ProcessTree {
 function Get-MonitorWindowProcess {
   param([string]$Title)
 
-  $matches = foreach ($process in Get-Process -ErrorAction SilentlyContinue) {
-    if ($process.MainWindowTitle -like "*$Title*" -and $process.MainWindowHandle -ne 0) {
-      $process
-    }
-  }
+  $matches = New-Object System.Collections.Generic.List[object]
+  $callback = [CodexUsageMonitorSmokeUser32+EnumWindowsProc]{
+    param([IntPtr]$hWnd, [IntPtr]$lParam)
 
-  return $matches | Sort-Object Id -Descending | Select-Object -First 1
+    if (-not [CodexUsageMonitorSmokeUser32]::IsWindowVisible($hWnd)) {
+      return $true
+    }
+
+    $text = New-Object System.Text.StringBuilder 512
+    [CodexUsageMonitorSmokeUser32]::GetWindowText($hWnd, $text, 512) | Out-Null
+    if ($text.ToString() -notlike "*$Title*") {
+      return $true
+    }
+
+    $processId = 0
+    [CodexUsageMonitorSmokeUser32]::GetWindowThreadProcessId($hWnd, [ref]$processId) | Out-Null
+    $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
+    if ($null -ne $process) {
+      $matches.Add([pscustomobject]@{
+        Handle = $hWnd
+        Process = $process
+      }) | Out-Null
+    }
+
+    return $true
+  }
+  [CodexUsageMonitorSmokeUser32]::EnumWindows($callback, [IntPtr]::Zero) | Out-Null
+
+  return $matches | Sort-Object { $_.Process.Id } -Descending | Select-Object -First 1
 }
 
 function New-SmokeFailure {
@@ -112,8 +145,9 @@ try {
     throw (New-SmokeFailure "Timed out waiting for a '$WindowTitle' desktop window.")
   }
 
-  $windowHandle = $windowProcess.MainWindowHandle
-  Write-Host "Found desktop window in PID $($windowProcess.Id). Sending WM_CLOSE..."
+  $windowHandle = $windowProcess.Handle
+  $processId = $windowProcess.Process.Id
+  Write-Host "Found desktop window in PID $processId. Sending WM_CLOSE..."
 
   $wmClose = 0x0010
   if (-not [CodexUsageMonitorSmokeUser32]::PostMessage($windowHandle, $wmClose, [IntPtr]::Zero, [IntPtr]::Zero)) {
@@ -122,7 +156,7 @@ try {
 
   Start-Sleep -Seconds $CloseWaitSeconds
 
-  $runningProcess = Get-Process -Id $windowProcess.Id -ErrorAction SilentlyContinue
+  $runningProcess = Get-Process -Id $processId -ErrorAction SilentlyContinue
   if ($null -eq $runningProcess) {
     throw "The desktop process exited after WM_CLOSE; close-to-tray did not keep it alive."
   }
@@ -135,7 +169,7 @@ try {
 }
 finally {
   if ($null -ne $windowProcess) {
-    Stop-Process -Id $windowProcess.Id -Force -ErrorAction SilentlyContinue
+    Stop-Process -Id $windowProcess.Process.Id -Force -ErrorAction SilentlyContinue
   }
 
   if ($null -ne $devProcess) {

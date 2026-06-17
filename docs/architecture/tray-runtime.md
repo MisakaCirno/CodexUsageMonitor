@@ -9,6 +9,7 @@ the same backend commands and scheduler state as the window UI.
 - Create the system tray icon and context menu during Tauri startup.
 - Reopen and focus the main window from tray interactions.
 - Hide the main window on close instead of terminating the process.
+- Keep the app single-instance so repeated launches reuse the existing process.
 - Expose tray actions for immediate collection and scheduler start/stop.
 - Provide a real quit path that bypasses close-to-tray interception.
 
@@ -49,6 +50,23 @@ keeps the scheduler and tray icon alive for long-running quota observation.
 
 Left-clicking or double-clicking the tray icon reopens and focuses the main
 window. Right-clicking shows the context menu.
+
+The app also prevents Tauri `ExitRequested` events unless the tray exit command
+has set the explicit exit flag. This protects the tray process from ending when
+the last visible window is hidden.
+
+## Single Instance
+
+The app registers Tauri's single-instance plugin during startup. When a second
+instance is launched, the plugin keeps the original process alive, terminates the
+secondary launch, and calls back into the tray runtime to reopen and focus the
+main window.
+
+This prevents duplicate tray icons, duplicate schedulers, and duplicate snapshot
+writes from multiple app processes.
+
+The tray icon handle is retained in managed state so hiding the last visible
+window does not drop the tray icon resource.
 
 ## Current Implementation
 
