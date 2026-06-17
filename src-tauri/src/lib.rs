@@ -74,6 +74,7 @@ pub fn run() {
             stop_scheduler,
             run_scheduler_now,
             storage_foundation_status,
+            storage_maintenance_status,
             get_settings,
             save_settings,
             reset_settings,
@@ -95,6 +96,15 @@ pub fn run() {
 #[tauri::command]
 fn storage_foundation_status() -> storage::StorageFoundationStatus {
     storage::foundation_status()
+}
+
+#[tauri::command]
+fn storage_maintenance_status(
+    app: tauri::AppHandle,
+) -> Result<storage::StorageMaintenanceStatus, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    storage::maintenance_status(&db_path)
 }
 
 #[tauri::command]

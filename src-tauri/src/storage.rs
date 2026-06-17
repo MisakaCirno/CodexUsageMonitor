@@ -34,6 +34,28 @@ pub struct StorageFoundationStatus {
     pub planned_tables: Vec<&'static str>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageTableCount {
+    pub table_name: String,
+    pub row_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageMaintenanceStatus {
+    pub database_path: String,
+    pub existed_before_open: bool,
+    pub file_size_bytes: i64,
+    pub schema_version: u16,
+    pub latest_schema_version: u16,
+    pub table_counts: Vec<StorageTableCount>,
+    pub raw_response_count: i64,
+    pub raw_response_chars: i64,
+    pub latest_snapshot_collected_at_ms: Option<i64>,
+    pub latest_collection_run_started_at_ms: Option<i64>,
+}
+
 #[derive(Debug)]
 pub struct NewSnapshot {
     pub id: String,
@@ -440,6 +462,65 @@ pub fn foundation_status() -> StorageFoundationStatus {
         database_file_name: DEFAULT_DATABASE_FILE_NAME,
         planned_tables: PLANNED_TABLES.to_vec(),
     }
+}
+
+pub fn maintenance_status(db_path: &Path) -> Result<StorageMaintenanceStatus, String> {
+    let existed_before_open = db_path.exists();
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+
+    let schema_version = migrations::user_version(&connection)?;
+    let table_counts = PLANNED_TABLES
+        .iter()
+        .map(|table_name| {
+            count_table_rows(&connection, table_name).map(|row_count| StorageTableCount {
+                table_name: (*table_name).to_string(),
+                row_count,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let raw_response_count = connection
+        .query_row(
+            "SELECT COALESCE(SUM(CASE WHEN raw_json IS NOT NULL THEN 1 ELSE 0 END), 0) FROM endpoint_samples",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|error| format!("Failed to count stored raw responses: {error}"))?;
+    let raw_response_chars = connection
+        .query_row(
+            "SELECT COALESCE(SUM(LENGTH(raw_json)), 0) FROM endpoint_samples",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|error| format!("Failed to measure stored raw responses: {error}"))?;
+    let latest_snapshot_collected_at_ms = connection
+        .query_row("SELECT MAX(collected_at_ms) FROM snapshots", [], |row| {
+            row.get::<_, Option<i64>>(0)
+        })
+        .map_err(|error| format!("Failed to read latest snapshot time: {error}"))?;
+    let latest_collection_run_started_at_ms = connection
+        .query_row(
+            "SELECT MAX(started_at_ms) FROM collection_runs",
+            [],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+        .map_err(|error| format!("Failed to read latest collection run time: {error}"))?;
+    let file_size_bytes = fs::metadata(db_path)
+        .map(|metadata| metadata.len().min(i64::MAX as u64) as i64)
+        .unwrap_or(0);
+
+    Ok(StorageMaintenanceStatus {
+        database_path: db_path.display().to_string(),
+        existed_before_open,
+        file_size_bytes,
+        schema_version,
+        latest_schema_version: STORAGE_SCHEMA_VERSION,
+        table_counts,
+        raw_response_count,
+        raw_response_chars,
+        latest_snapshot_collected_at_ms,
+        latest_collection_run_started_at_ms,
+    })
 }
 
 pub fn next_id(prefix: &str, timestamp_ms: i64) -> String {
@@ -1623,6 +1704,14 @@ fn initialize_schema(connection: &Connection) -> Result<(), String> {
     migrations::migrate(connection)
 }
 
+fn count_table_rows(connection: &Connection, table_name: &str) -> Result<i64, String> {
+    connection
+        .query_row(&format!("SELECT COUNT(*) FROM {table_name}"), [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(|error| format!("Failed to count rows in '{table_name}': {error}"))
+}
+
 fn snapshot_summary_from_row(row: &Row<'_>) -> rusqlite::Result<SnapshotSummary> {
     Ok(SnapshotSummary {
         id: row.get(0)?,
@@ -1854,6 +1943,83 @@ mod tests {
         assert!(status.planned_tables.contains(&"endpoint_samples"));
         assert!(status.planned_tables.contains(&"collection_runs"));
         assert!(status.planned_tables.contains(&"parser_warnings"));
+    }
+
+    #[test]
+    fn maintenance_status_reports_counts_sizes_and_latest_times() {
+        let db_path = temp_database_path("maintenance-status-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+        let now_ms = 1_800_000_000_000;
+        let raw_json = r#"{"ok":true}"#;
+        let snapshot = NewSnapshot {
+            id: "snapshot-maintenance".to_string(),
+            collected_at_ms: now_ms,
+            account_id: Some("acct_maintenance".to_string()),
+            credential_status: "valid".to_string(),
+            overall_status: "success".to_string(),
+            created_at_ms: now_ms,
+        };
+        let samples = vec![NewEndpointSample {
+            id: "sample-maintenance".to_string(),
+            snapshot_id: snapshot.id.clone(),
+            endpoint_key: "wham_usage".to_string(),
+            method: "GET".to_string(),
+            url: "https://example.test/usage".to_string(),
+            status_code: Some(200),
+            duration_ms: 12,
+            ok: true,
+            raw_json: Some(raw_json.to_string()),
+            error: None,
+            parser_name: "wham_usage".to_string(),
+            parser_version: 1,
+            schema_hash: None,
+            collected_at_ms: now_ms,
+        }];
+        write_snapshot(
+            &db_path,
+            &snapshot,
+            &samples,
+            &NewSnapshotProjection::default(),
+        )
+        .expect("write snapshot");
+        start_collection_run(
+            &db_path,
+            &NewCollectionRun {
+                id: "run-maintenance".to_string(),
+                trigger: "manual".to_string(),
+                started_at_ms: now_ms,
+                created_at_ms: now_ms,
+            },
+        )
+        .expect("start run");
+        finish_collection_run(
+            &db_path,
+            "run-maintenance",
+            &CollectionRunFinish {
+                finished_at_ms: now_ms + 250,
+                success: true,
+                snapshot_id: Some(snapshot.id.clone()),
+                error: None,
+            },
+        )
+        .expect("finish run");
+
+        let status = maintenance_status(&db_path).expect("maintenance status");
+
+        assert!(status.existed_before_open);
+        assert!(status.file_size_bytes > 0);
+        assert_eq!(status.schema_version, STORAGE_SCHEMA_VERSION);
+        assert_eq!(status.latest_schema_version, STORAGE_SCHEMA_VERSION);
+        assert_eq!(status.raw_response_count, 1);
+        assert_eq!(status.raw_response_chars, raw_json.len() as i64);
+        assert_eq!(status.latest_snapshot_collected_at_ms, Some(now_ms));
+        assert_eq!(status.latest_collection_run_started_at_ms, Some(now_ms));
+        assert_eq!(status.table_counts.len(), PLANNED_TABLES.len());
+        assert_eq!(row_count_for(&status, "snapshots"), 1);
+        assert_eq!(row_count_for(&status, "endpoint_samples"), 1);
+        assert_eq!(row_count_for(&status, "collection_runs"), 1);
+
+        let _ = fs::remove_file(db_path);
     }
 
     #[test]
@@ -2359,6 +2525,15 @@ mod tests {
             .query_row(&format!("SELECT COUNT(*) FROM {table_name}"), [], |row| {
                 row.get(0)
             })
+            .expect("table count")
+    }
+
+    fn row_count_for(status: &StorageMaintenanceStatus, table_name: &str) -> i64 {
+        status
+            .table_counts
+            .iter()
+            .find(|count| count.table_name == table_name)
+            .map(|count| count.row_count)
             .expect("table count")
     }
 }

@@ -445,6 +445,24 @@ type SchedulerRunResult = {
   error: string | null;
 };
 
+type StorageTableCount = {
+  tableName: string;
+  rowCount: number;
+};
+
+type StorageMaintenanceStatus = {
+  databasePath: string;
+  existedBeforeOpen: boolean;
+  fileSizeBytes: number;
+  schemaVersion: number;
+  latestSchemaVersion: number;
+  tableCounts: StorageTableCount[];
+  rawResponseCount: number;
+  rawResponseChars: number;
+  latestSnapshotCollectedAtMs: number | null;
+  latestCollectionRunStartedAtMs: number | null;
+};
+
 type ViewKey = "overview" | "report" | "history" | "settings";
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -1029,13 +1047,14 @@ async function refreshSettings(): Promise<void> {
   setSettingsBusy(true, "正在读取");
 
   try {
-    const [settingsState, schedulerStatus] = await Promise.all([
+    const [settingsState, schedulerStatus, storageStatus] = await Promise.all([
       invoke<SettingsState>("get_settings"),
-      invoke<SchedulerStatus>("scheduler_status")
+      invoke<SchedulerStatus>("scheduler_status"),
+      invoke<StorageMaintenanceStatus>("storage_maintenance_status")
     ]);
     settingsLoaded = true;
     currentSettingsState = settingsState;
-    renderSettings(settingsState);
+    renderSettings(settingsState, storageStatus);
     renderSchedulerStatus(schedulerStatus);
     settingsStatusNode.textContent = "已加载";
   } catch (error) {
@@ -1060,8 +1079,11 @@ async function saveSettings(): Promise<void> {
       appSettings: settingsFromForm(currentSettingsState.settings)
     });
     currentSettingsState = state;
-    renderSettings(state);
-    const schedulerStatus = await invoke<SchedulerStatus>("scheduler_status");
+    const [schedulerStatus, storageStatus] = await Promise.all([
+      invoke<SchedulerStatus>("scheduler_status"),
+      invoke<StorageMaintenanceStatus>("storage_maintenance_status")
+    ]);
+    renderSettings(state, storageStatus);
     renderSchedulerStatus(schedulerStatus);
     settingsStatusNode.textContent = "已保存";
   } catch (error) {
@@ -1076,8 +1098,11 @@ async function resetSettings(): Promise<void> {
   try {
     const state = await invoke<SettingsState>("reset_settings");
     currentSettingsState = state;
-    renderSettings(state);
-    const schedulerStatus = await invoke<SchedulerStatus>("scheduler_status");
+    const [schedulerStatus, storageStatus] = await Promise.all([
+      invoke<SchedulerStatus>("scheduler_status"),
+      invoke<StorageMaintenanceStatus>("storage_maintenance_status")
+    ]);
+    renderSettings(state, storageStatus);
     renderSchedulerStatus(schedulerStatus);
     settingsStatusNode.textContent = "已重置";
   } catch (error) {
@@ -1244,7 +1269,7 @@ function renderReportModels(rows: ReportModelUsageTotal[]): string {
   });
 }
 
-function renderSettings(state: SettingsState): void {
+function renderSettings(state: SettingsState, storageStatus: StorageMaintenanceStatus): void {
   const settings = state.settings;
   settingsAuthPathInput.value = settings.codexAuthPathOverride ?? "";
   settingsDbPathInput.value = settings.databasePathOverride ?? "";
@@ -1260,10 +1285,10 @@ function renderSettings(state: SettingsState): void {
       ${escapeHtml(profile.label)}
     </option>
   `).join("");
-  settingsDetailNode.innerHTML = renderSettingsDetail(state);
+  settingsDetailNode.innerHTML = renderSettingsDetail(state, storageStatus);
 }
 
-function renderSettingsDetail(state: SettingsState): string {
+function renderSettingsDetail(state: SettingsState, storageStatus: StorageMaintenanceStatus): string {
   return `
     <dl class="settings-detail-list">
       <div>
@@ -1301,7 +1326,44 @@ function renderSettingsDetail(state: SettingsState): string {
         </tbody>
       </table>
     </div>
+    ${renderStorageDiagnostics(storageStatus)}
   `;
+}
+
+function renderStorageDiagnostics(status: StorageMaintenanceStatus): string {
+  return historySubsection("storage_diagnostics", `${formatNumber(status.tableCounts.length)} tables`, `
+    <section class="projection-grid storage-diagnostics-grid">
+      ${projectionMetric("file_size", formatBytes(status.fileSizeBytes), status.existedBeforeOpen ? "existing database" : "created on inspection")}
+      ${projectionMetric("schema", status.schemaVersion, `latest ${status.latestSchemaVersion}`)}
+      ${projectionMetric("raw_responses", status.rawResponseCount, `${formatNumber(status.rawResponseChars)} chars`)}
+      ${projectionMetric("latest_snapshot", formatDateTime(status.latestSnapshotCollectedAtMs), "collected_at")}
+      ${projectionMetric("latest_run", formatDateTime(status.latestCollectionRunStartedAtMs), "started_at")}
+    </section>
+    <dl class="settings-detail-list compact-detail">
+      <div>
+        <dt>database_path</dt>
+        <dd>${escapeHtml(status.databasePath)}</dd>
+      </div>
+    </dl>
+    <div class="history-table-wrap">
+      <table class="history-table compact">
+        <thead>
+          <tr>
+            <th>table</th>
+            <th>rows</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${status.tableCounts.map((count) => `
+            <tr>
+              <td>${escapeHtml(count.tableName)}</td>
+              <td>${formatNumber(count.rowCount)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `);
 }
 
 function renderSchedulerStatus(status: SchedulerStatus, runResult?: SchedulerRunResult): void {
@@ -2278,6 +2340,22 @@ function formatRawJson(rawJson: string | null): string {
 function formatRawSize(rawJson: string | null): string {
   if (!rawJson) return "0 chars";
   return `${formatNumber(rawJson.length)} chars`;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes;
+  let unitIndex = 0;
+
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+
+  return `${value.toLocaleString("zh-CN", {
+    maximumFractionDigits: unitIndex === 0 ? 0 : 1
+  })} ${units[unitIndex]}`;
 }
 
 function formatError(error: unknown): string {

@@ -76,10 +76,12 @@ Implemented after v2:
 - Expose [Report Queries](./report-queries.md) backed by structured tables.
 - Prune old snapshots and collection run logs after collection according to
   `history_retention_days`.
+- Expose [Storage Diagnostics](./storage-diagnostics.md) for database file
+  size, schema version, table counts, and raw response volume.
 
 Dashboard refresh is not blocked by storage failure. If writing fails, the
 dashboard still returns live API data and includes `storageError`.
 
 ## Future Work
 
-- Add database maintenance diagnostics for storage size and prune results.
+- Add explicit prune result history if users need to audit cleanup decisions.
