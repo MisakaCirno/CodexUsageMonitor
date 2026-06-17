@@ -111,5 +111,4 @@ Current code lives in [settings.rs](../../src-tauri/src/settings.rs).
 
 ## Future Work
 
-- Add a simple settings view.
 - Add import/export for settings backup.

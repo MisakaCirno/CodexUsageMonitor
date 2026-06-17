@@ -1,23 +1,31 @@
 # Codex Usage Monitor
 
-Small Tauri desktop prototype for reading local Codex OAuth credentials and
-querying Codex usage quota from the ChatGPT backend.
+Codex Usage Monitor is a Tauri desktop app for tracking Codex usage from local
+Codex ChatGPT OAuth credentials. It is being built as a long-running Windows
+tray utility with local SQLite history, quota charts, derived token metrics, and
+API-equivalent cost estimates.
 
-## Stage 1
+The app reads Codex OAuth credentials from the local Codex `auth.json` file and
+requests the ChatGPT backend usage endpoints used by Codex. Access tokens stay
+inside the Rust backend and are never returned to the frontend.
 
-Implemented:
+## Current Capabilities
 
-- Reads Codex OAuth credentials from `%USERPROFILE%\.codex\auth.json`.
-- Supports `CODEX_AUTH_PATH` and `CODEX_HOME` overrides for development.
-- Requires `auth_mode: "chatgpt"`.
-- Requests `https://chatgpt.com/backend-api/wham/usage`.
-- Sends `Authorization: Bearer ...`, `User-Agent: codex-cli`, and
-  `ChatGPT-Account-Id` when available.
-- Parses primary and secondary `rate_limit` windows.
-- Exposes the result through the Tauri command `refresh_codex_usage`.
-- Shows a minimal desktop verification panel.
-
-The access token is never returned to the frontend.
+- Reads Codex ChatGPT OAuth credentials from the default Codex auth path or a
+  user-configured override.
+- Collects `wham_usage` and `daily_workspace_usage`.
+- Parses quota windows, daily token totals, client usage, and model usage into
+  stable backend models.
+- Stores snapshots, endpoint samples, optional raw JSON, parser warnings,
+  structured projection rows, and derived metric snapshots in SQLite.
+- Keeps collection run logs for manual, startup, and scheduled collection.
+- Shows overview, report, history, and settings views.
+- Estimates remaining quota and API-equivalent cost from local derived metrics.
+- Supports scheduler controls, close-to-tray, single instance, autostart, and
+  start-minimized behavior.
+- Exposes storage diagnostics for database path, schema version, file size,
+  table counts, and raw response volume.
+- Builds Windows release artifacts as MSI and NSIS installers.
 
 ## Commands
 
@@ -49,6 +57,12 @@ Run the production build smoke test:
 npm run smoke:release
 ```
 
+Build release artifacts directly:
+
+```powershell
+npm run tauri:build
+```
+
 Run the desktop app:
 
 ```bash
@@ -66,5 +80,6 @@ project mind map and module documents.
 
 ## Next
 
-The next stage should persist successful snapshots into SQLite, then chart the
-quota history and add tray/autostart behavior.
+The current priority is MVP readiness: improve first-run/error UX, reshape the
+overview dashboard around quota/token/cost answers, and validate the installed
+Windows app lifecycle.
