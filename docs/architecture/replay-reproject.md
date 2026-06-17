@@ -53,8 +53,11 @@ derived_metric_snapshots
 
 Current code lives in [replay.rs](../../src-tauri/src/replay.rs).
 
+The History view exposes maintenance actions for the selected snapshot and for
+recent snapshots in batch. The UI refreshes snapshot detail after reprojecting
+and shows skipped samples, parser warnings, and replaced projection row counts.
+
 ## Future Work
 
-- Add a maintenance UI action for one snapshot and all snapshots.
 - Add dry-run mode to preview parser warnings before replacing projections.
 - Add replay progress events for large databases.

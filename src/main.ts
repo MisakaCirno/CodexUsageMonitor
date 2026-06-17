@@ -203,6 +203,34 @@ type DerivedMetricSnapshotRecord = {
   createdAtMs: number;
 };
 
+type SkippedSample = {
+  endpointSampleId: string;
+  endpointKey: string;
+  reason: string;
+};
+
+type ReprojectSnapshotResult = {
+  snapshotId: string;
+  endpointSampleCount: number;
+  parsedEndpointCount: number;
+  skippedSamples: SkippedSample[];
+  parserWarningCount: number;
+  usageWindowCount: number;
+  dailyUsageRowCount: number;
+  dailyClientRowCount: number;
+  dailyModelRowCount: number;
+  derivedMetricSnapshotCount: number;
+};
+
+type ReprojectBatchResult = {
+  requestedLimit: number;
+  foundSnapshotCount: number;
+  reprojectedSnapshotCount: number;
+  missingSnapshotCount: number;
+  skippedSampleCount: number;
+  results: ReprojectSnapshotResult[];
+};
+
 type SnapshotDetail = {
   snapshot: SnapshotSummary;
   endpointSamples: EndpointSampleRecord[];
@@ -673,6 +701,7 @@ app.innerHTML = `
           <div class="history-actions">
             <span id="history-status" class="refresh-status">未加载</span>
             <button id="history-refresh" type="button">同步历史</button>
+            <button id="history-reproject-all" type="button" class="secondary-button">重解析最近</button>
           </div>
         </div>
 
@@ -705,7 +734,10 @@ app.innerHTML = `
                 <h2>Snapshot Detail</h2>
                 <p>结构化投影与 raw response</p>
               </div>
-              ${sourceBadge("meta", "Detail")}
+              <div class="panel-meta">
+                ${sourceBadge("meta", "Detail")}
+                <button id="history-reproject-current" type="button" class="secondary-button" disabled>重解析当前</button>
+              </div>
             </div>
             <div id="history-detail" class="snapshot-detail"></div>
           </article>
@@ -828,6 +860,8 @@ const clientPanelNode = document.querySelector<HTMLElement>("#client-panel")!;
 const modelPanelNode = document.querySelector<HTMLElement>("#model-panel")!;
 const remainingPanelNode = document.querySelector<HTMLElement>("#remaining-panel")!;
 const historyRefreshButton = document.querySelector<HTMLButtonElement>("#history-refresh")!;
+const historyReprojectAllButton = document.querySelector<HTMLButtonElement>("#history-reproject-all")!;
+const historyReprojectCurrentButton = document.querySelector<HTMLButtonElement>("#history-reproject-current")!;
 const historyStatusNode = document.querySelector<HTMLElement>("#history-status")!;
 const historyListNode = document.querySelector<HTMLElement>("#history-list")!;
 const historyDetailNode = document.querySelector<HTMLElement>("#history-detail")!;
@@ -895,6 +929,14 @@ refreshButton.addEventListener("click", () => {
 
 historyRefreshButton.addEventListener("click", () => {
   void refreshHistory(selectedSnapshotId ?? undefined);
+});
+
+historyReprojectCurrentButton.addEventListener("click", () => {
+  if (selectedSnapshotId) void reprojectCurrentSnapshot(selectedSnapshotId);
+});
+
+historyReprojectAllButton.addEventListener("click", () => {
+  void reprojectRecentSnapshots();
 });
 
 reportRefreshButton.addEventListener("click", () => {
@@ -998,9 +1040,11 @@ async function refreshHistory(preferredSnapshotId?: string): Promise<void> {
     renderHistoryList(snapshots, selectedSnapshotId);
 
     if (selectedSnapshotId) {
+      historyReprojectCurrentButton.disabled = false;
       await loadSnapshotDetail(selectedSnapshotId);
     } else {
       historyStatusNode.textContent = "无历史";
+      historyReprojectCurrentButton.disabled = true;
       historyDetailNode.innerHTML = renderGuidancePanel(
         "还没有缓存快照",
         "刷新一次用量概览会写入第一份 snapshot；也可以在设置里开启启动采集或自动后台刷新。",
@@ -1012,6 +1056,7 @@ async function refreshHistory(preferredSnapshotId?: string): Promise<void> {
   } catch (error) {
     historyLoaded = false;
     historyStatusNode.textContent = "历史读取失败";
+    historyReprojectCurrentButton.disabled = true;
     historyListNode.innerHTML = renderGuidancePanel(
       "历史读取失败",
       formatError(error),
@@ -1028,6 +1073,7 @@ async function refreshHistory(preferredSnapshotId?: string): Promise<void> {
 
 async function loadSnapshotDetail(snapshotId: string): Promise<void> {
   selectedSnapshotId = snapshotId;
+  historyReprojectCurrentButton.disabled = false;
   renderHistoryList(latestSnapshots, selectedSnapshotId);
   historyStatusNode.textContent = "正在读取详情";
   historyDetailNode.innerHTML = renderEmpty("正在读取快照详情。");
@@ -1037,6 +1083,7 @@ async function loadSnapshotDetail(snapshotId: string): Promise<void> {
 
     if (!detail) {
       historyStatusNode.textContent = "快照不存在";
+      historyReprojectCurrentButton.disabled = true;
       historyDetailNode.innerHTML = renderEmpty("没有找到这个 snapshot。");
       return;
     }
@@ -1047,6 +1094,64 @@ async function loadSnapshotDetail(snapshotId: string): Promise<void> {
   } catch (error) {
     historyStatusNode.textContent = "详情读取失败";
     historyDetailNode.innerHTML = renderEmpty(formatError(error));
+  }
+}
+
+async function reprojectCurrentSnapshot(snapshotId: string): Promise<void> {
+  setHistoryMaintenanceBusy(true, "正在重解析当前 snapshot");
+
+  try {
+    const result = await invoke<ReprojectSnapshotResult | null>("reproject_snapshot", { snapshotId });
+    reportLoaded = false;
+
+    if (!result) {
+      historyStatusNode.textContent = "snapshot 不存在";
+      historyDetailNode.innerHTML = renderGuidancePanel(
+        "无法重解析当前 snapshot",
+        `没有找到 snapshot: ${snapshotId}`,
+        ["请先同步历史列表，再选择仍然存在的 snapshot。"],
+        "warning"
+      );
+      return;
+    }
+
+    await loadSnapshotDetail(result.snapshotId);
+    historyStatusNode.textContent = `已重解析 ${result.snapshotId}`;
+    historyDetailNode.insertAdjacentHTML("afterbegin", renderReprojectSnapshotResult(result));
+  } catch (error) {
+    historyStatusNode.textContent = "重解析失败";
+    historyDetailNode.insertAdjacentHTML("afterbegin", renderGuidancePanel(
+      "重解析失败",
+      formatError(error),
+      ["Replay/Reproject 依赖保存的 raw_json。", "如果关闭了保存 raw response，旧样本只能保留采集时生成的结构化投影。"],
+      "error"
+    ));
+  } finally {
+    setHistoryMaintenanceBusy(false);
+  }
+}
+
+async function reprojectRecentSnapshots(): Promise<void> {
+  setHistoryMaintenanceBusy(true, "正在批量重解析");
+
+  try {
+    const result = await invoke<ReprojectBatchResult>("reproject_all_snapshots", { limit: 500 });
+    reportLoaded = false;
+    historyLoaded = false;
+    await refreshHistory(selectedSnapshotId ?? undefined);
+    historyStatusNode.textContent = `已重解析 ${result.reprojectedSnapshotCount}/${result.foundSnapshotCount} snapshots`;
+    historyDetailNode.insertAdjacentHTML("afterbegin", renderReprojectBatchResult(result));
+  } catch (error) {
+    historyStatusNode.textContent = "批量重解析失败";
+    historyDetailNode.insertAdjacentHTML("afterbegin", renderGuidancePanel(
+      "批量重解析失败",
+      formatError(error),
+      ["批量重解析会逐个读取最近 snapshots 的 raw_json 并替换结构化投影。", "如果数据库路径不可写或 raw_json 不存在，请先检查设置与存储诊断。"],
+      "error",
+      [{ label: "打开设置", view: "settings" }]
+    ));
+  } finally {
+    setHistoryMaintenanceBusy(false);
   }
 }
 
@@ -1959,6 +2064,87 @@ function renderRunSnapshotLink(snapshotId: string | null): string {
   `;
 }
 
+function renderReprojectSnapshotResult(result: ReprojectSnapshotResult): string {
+  return historySubsection("reproject_result", result.snapshotId, `
+    <section class="projection-grid">
+      ${projectionMetric("endpoint_samples", result.endpointSampleCount, `${result.parsedEndpointCount} parsed`)}
+      ${projectionMetric("skipped_samples", result.skippedSamples.length, "raw replay skips")}
+      ${projectionMetric("usage_windows", result.usageWindowCount, "rows")}
+      ${projectionMetric("daily_usage_rows", result.dailyUsageRowCount, "rows")}
+      ${projectionMetric("parser_warnings", result.parserWarningCount, "warnings")}
+      ${projectionMetric("derived_metrics", result.derivedMetricSnapshotCount, "metric snapshots")}
+    </section>
+    ${renderSkippedSamples(result.skippedSamples)}
+  `);
+}
+
+function renderReprojectBatchResult(result: ReprojectBatchResult): string {
+  const recentResults = result.results.slice(0, 12);
+
+  return historySubsection("reproject_batch", `${result.reprojectedSnapshotCount}/${result.foundSnapshotCount} snapshots`, `
+    <section class="projection-grid">
+      ${projectionMetric("requested_limit", result.requestedLimit, "snapshots")}
+      ${projectionMetric("found", result.foundSnapshotCount, "snapshots")}
+      ${projectionMetric("reprojected", result.reprojectedSnapshotCount, "snapshots")}
+      ${projectionMetric("missing", result.missingSnapshotCount, "snapshots")}
+      ${projectionMetric("skipped_samples", result.skippedSampleCount, "samples")}
+    </section>
+    ${recentResults.length ? `
+      <div class="history-table-wrap">
+        <table class="history-table compact">
+          <thead>
+            <tr>
+              <th>snapshot_id</th>
+              <th>parsed</th>
+              <th>skipped</th>
+              <th>warnings</th>
+              <th>daily_rows</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${recentResults.map((row) => `
+              <tr>
+                <td>${escapeHtml(row.snapshotId)}</td>
+                <td>${formatNumber(row.parsedEndpointCount)}</td>
+                <td>${formatNumber(row.skippedSamples.length)}</td>
+                <td>${formatNumber(row.parserWarningCount)}</td>
+                <td>${formatNumber(row.dailyUsageRowCount)}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    ` : renderEmpty("没有 snapshot 被重解析。")}
+  `);
+}
+
+function renderSkippedSamples(samples: SkippedSample[]): string {
+  if (!samples.length) return `<div class="history-note ok">0 skipped samples</div>`;
+
+  return `
+    <div class="history-table-wrap">
+      <table class="history-table compact">
+        <thead>
+          <tr>
+            <th>endpoint_sample_id</th>
+            <th>endpoint_key</th>
+            <th>reason</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${samples.map((sample) => `
+            <tr>
+              <td>${escapeHtml(sample.endpointSampleId)}</td>
+              <td>${escapeHtml(sample.endpointKey)}</td>
+              <td>${escapeHtml(sample.reason)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
 function renderSnapshotDetail(detail: SnapshotDetail): string {
   return `
     <section class="snapshot-summary">
@@ -2407,6 +2593,13 @@ function setSettingsBusy(busy: boolean, status?: string): void {
   settingsSaveButton.disabled = busy;
   settingsResetButton.disabled = busy;
   if (status) settingsStatusNode.textContent = status;
+}
+
+function setHistoryMaintenanceBusy(busy: boolean, status?: string): void {
+  historyRefreshButton.disabled = busy;
+  historyReprojectAllButton.disabled = busy;
+  historyReprojectCurrentButton.disabled = busy || !selectedSnapshotId;
+  if (status) historyStatusNode.textContent = status;
 }
 
 function setSchedulerBusy(busy: boolean): void {

@@ -26,7 +26,7 @@ care about.
 | Response parsing | Ready | Parsers produce stable typed models and warnings for shape drift. |
 | Snapshot storage | Ready | SQLite snapshots store endpoint samples, raw JSON when enabled, structured projections, parser warnings, and derived metric snapshots. |
 | Schema migration | Ready | Empty, v1, and newer-than-supported schema cases are covered by tests. |
-| Parser evolution path | Mostly ready | Replay/Reproject exists, but there is no maintenance UI action yet. |
+| Parser evolution path | Ready | Replay/Reproject exists and the History view exposes current-snapshot and recent-snapshot maintenance actions. |
 | Derived metrics | Ready | Recent totals, token shares, remaining estimates, weekly estimate, and API-equivalent costs are backend-derived. |
 | History cache | Ready | History page shows collection runs, snapshots, structured tables, parser warnings, derived metrics, and raw JSON detail. |
 | Report queries | Ready | Reports deduplicate historical daily rows and provide chart-ready daily/client/model/window summaries. |
@@ -34,10 +34,10 @@ care about.
 | Settings | Ready | Paths, scheduler options, retention, raw response storage, startup behavior, and price profiles are persisted. |
 | Storage maintenance visibility | Ready | Settings page exposes DB path, file size, schema version, table counts, raw response volume, and latest times. |
 | Release build | Ready for local packaging | `smoke:release` builds release exe plus MSI and NSIS installer artifacts. |
-| Dashboard UX | Needs MVP pass | Data exists, but the first screen should be reorganized around quota, recent token usage, remaining estimate, and cost. |
-| First-run UX | Needs MVP pass | Errors exist, but the app should guide users through missing/invalid `auth.json`, empty history, and first successful collection. |
-| Installed app QA | Not yet done | Release artifacts build, but the installed app lifecycle still needs manual verification. |
-| Documentation entry point | Needs cleanup | README still describes an early Stage 1 prototype and should be updated before broader use. |
+| Dashboard UX | Mostly ready | The first screen now has MVP summary cards for status, quota, recent token usage, remaining estimate, cost, and cache state. |
+| First-run UX | Mostly ready | Overview, history, report, and settings surfaces show actionable guidance for common empty/error states. |
+| Installed app QA | Not yet done | Release artifacts build and a QA checklist exists, but the installed app lifecycle still needs manual verification. |
+| Documentation entry point | Ready | README now describes the current MVP state and links architecture and review docs. |
 
 ## Release Blockers
 
@@ -114,7 +114,7 @@ care about.
 5. Report and history refinements
 
    After the first screen is useful, improve report filtering, export, snapshot
-   comparison, failed run detail, and reproject actions.
+   comparison, and failed run detail.
 
 ## MVP Done Definition
 
