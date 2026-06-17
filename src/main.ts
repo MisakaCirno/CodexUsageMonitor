@@ -298,7 +298,141 @@ type Totals = {
   totalTokens: number;
 };
 
-type ViewKey = "overview" | "history";
+type UsageReport = {
+  range: UsageReportRange;
+  snapshotStats: ReportSnapshotStats;
+  latestSnapshot: SnapshotSummary | null;
+  latestUsageWindows: ReportUsageWindow[];
+  dailyTotals: ReportDailyUsageTotal[];
+  clientTotals: ReportClientUsageTotal[];
+  modelTotals: ReportModelUsageTotal[];
+};
+
+type UsageReportRange = {
+  fromDate: string | null;
+  toDate: string | null;
+  topN: number;
+};
+
+type ReportSnapshotStats = {
+  totalSnapshots: number;
+  successSnapshots: number;
+  partialFailureSnapshots: number;
+  failedSnapshots: number;
+  firstCollectedAtMs: number | null;
+  lastCollectedAtMs: number | null;
+};
+
+type ReportUsageWindow = {
+  sourceSnapshotId: string;
+  sourceCollectedAtMs: number;
+  windowKey: string;
+  usedPercent: number | null;
+  limitWindowSeconds: number | null;
+  resetAt: number | null;
+  resetAtMs: number | null;
+  resetAfterSeconds: number | null;
+  parserVersion: number;
+};
+
+type ReportDailyUsageTotal = {
+  usageDate: string;
+  sourceSnapshotId: string;
+  sourceCollectedAtMs: number;
+  users: number;
+  threads: number;
+  turns: number;
+  credits: number;
+  uncachedTextInputTokens: number;
+  cachedTextInputTokens: number;
+  textOutputTokens: number;
+  textTotalTokens: number;
+};
+
+type ReportClientUsageTotal = {
+  clientId: string;
+  days: number;
+  firstDate: string;
+  lastDate: string;
+  users: number;
+  threads: number;
+  turns: number;
+  credits: number;
+  uncachedTextInputTokens: number;
+  cachedTextInputTokens: number;
+  textOutputTokens: number;
+  textTotalTokens: number;
+};
+
+type ReportModelUsageTotal = {
+  model: string;
+  days: number;
+  firstDate: string;
+  lastDate: string;
+  users: number;
+  threads: number;
+  turns: number;
+  credits: number;
+};
+
+type SettingsState = {
+  settings: AppSettings;
+  settingsPath: string;
+  effectiveCodexAuthPath: string;
+  effectiveDatabasePath: string;
+};
+
+type AppSettings = {
+  schemaVersion: number;
+  codexAuthPathOverride: string | null;
+  databasePathOverride: string | null;
+  autoRefreshEnabled: boolean;
+  collectOnStartup: boolean;
+  autoRefreshIntervalMinutes: number;
+  historyRetentionDays: number | null;
+  saveRawResponses: boolean;
+  activePriceProfileId: string;
+  priceProfiles: PriceProfileSetting[];
+  weeklyQuota: WeeklyQuotaSettings;
+};
+
+type PriceProfileSetting = {
+  id: string;
+  label: string;
+  inputPerMillion: number;
+  cachedInputPerMillion: number;
+  outputPerMillion: number;
+};
+
+type WeeklyQuotaSettings = {
+  enabled: boolean;
+  minObservedTokens: number;
+  fallbackTotalTokens: number | null;
+};
+
+type SchedulerStatus = {
+  enabled: boolean;
+  running: boolean;
+  generation: number;
+  intervalMinutes: number;
+  runCount: number;
+  lastStartedAtMs: number | null;
+  lastFinishedAtMs: number | null;
+  nextRunAtMs: number | null;
+  lastSuccess: boolean | null;
+  lastSnapshotId: string | null;
+  lastError: string | null;
+};
+
+type SchedulerRunResult = {
+  startedAtMs: number;
+  finishedAtMs: number;
+  success: boolean;
+  snapshotId: string | null;
+  error: string | null;
+};
+
+type ViewKey = "overview" | "report" | "history" | "settings";
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("App mount node not found.");
@@ -318,7 +452,9 @@ app.innerHTML = `
 
     <nav class="view-tabs" aria-label="主视图">
       <button class="view-tab active" type="button" data-view="overview">用量概览</button>
+      <button class="view-tab" type="button" data-view="report">报表</button>
       <button class="view-tab" type="button" data-view="history">采集历史</button>
+      <button class="view-tab" type="button" data-view="settings">设置</button>
     </nav>
 
     <section id="overview-view" class="view-panel active">
@@ -409,6 +545,84 @@ app.innerHTML = `
       </section>
     </section>
 
+    <section id="report-view" class="view-panel">
+      <section class="data-group">
+        <div class="group-title">
+          <div>
+            ${sourceBadge("computed", "SQLite 汇总")}
+            <h2>报表</h2>
+            <p>从结构化缓存表读取，按日期去重后聚合。</p>
+          </div>
+          <div class="report-actions">
+            <label>
+              <span>from</span>
+              <input id="report-from" type="date" />
+            </label>
+            <label>
+              <span>to</span>
+              <input id="report-to" type="date" />
+            </label>
+            <label>
+              <span>top</span>
+              <input id="report-top" type="number" min="1" max="100" value="10" />
+            </label>
+            <button id="report-refresh" type="button">刷新报表</button>
+          </div>
+        </div>
+
+        <section id="report-summary" class="metric-grid"></section>
+
+        <section class="layout-grid">
+          <article class="panel panel-wide">
+            <div class="panel-title">
+              <div>
+                <h2>历史 Token 趋势</h2>
+                <p id="report-daily-subtitle"></p>
+              </div>
+              <div class="panel-meta">
+                ${sourceBadge("computed", "DB-backed")}
+                <span id="report-status">未加载</span>
+              </div>
+            </div>
+            <div id="report-daily-chart" class="chart-wrap"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div>
+                <h2>额度窗口</h2>
+                <p>最近一次已缓存额度样本</p>
+              </div>
+              ${sourceBadge("api", "wham_usage")}
+            </div>
+            <div id="report-window-panel"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div>
+                <h2>Client Top</h2>
+                <p>按去重后的 text_total_tokens 排序</p>
+              </div>
+              ${sourceBadge("computed", "SQLite")}
+            </div>
+            <div id="report-client-panel"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div>
+                <h2>Model Top</h2>
+                <p>按去重后的 turns 排序</p>
+              </div>
+              ${sourceBadge("computed", "SQLite")}
+            </div>
+            <div id="report-model-panel"></div>
+          </article>
+        </section>
+      </section>
+    </section>
+
     <section id="history-view" class="view-panel">
       <section class="data-group">
         <div class="group-title">
@@ -448,12 +662,98 @@ app.innerHTML = `
         </section>
       </section>
     </section>
+
+    <section id="settings-view" class="view-panel">
+      <section class="settings-grid">
+        <article class="panel settings-panel">
+          <div class="panel-title">
+            <div>
+              <h2>设置</h2>
+              <p>保存到 Tauri app config 目录</p>
+            </div>
+            ${sourceBadge("meta", "SettingsStore")}
+          </div>
+          <form id="settings-form" class="settings-form">
+            <label class="field-row">
+              <span>Codex auth path override</span>
+              <input id="setting-auth-path" type="text" placeholder="留空使用默认 auth.json" />
+            </label>
+            <label class="field-row">
+              <span>Database path override</span>
+              <input id="setting-db-path" type="text" placeholder="留空使用默认 SQLite 路径" />
+            </label>
+            <section class="toggle-grid">
+              <label class="toggle-row">
+                <input id="setting-auto-refresh" type="checkbox" />
+                <span>自动后台刷新</span>
+              </label>
+              <label class="toggle-row">
+                <input id="setting-collect-startup" type="checkbox" />
+                <span>启动时采集一次</span>
+              </label>
+              <label class="toggle-row">
+                <input id="setting-save-raw" type="checkbox" />
+                <span>保存 raw response</span>
+              </label>
+            </section>
+            <section class="settings-number-grid">
+              <label class="field-row">
+                <span>刷新间隔（分钟）</span>
+                <input id="setting-refresh-interval" type="number" min="1" max="1440" />
+              </label>
+              <label class="field-row">
+                <span>历史保留天数</span>
+                <input id="setting-retention-days" type="number" min="1" max="3650" />
+              </label>
+              <label class="field-row">
+                <span>价格 profile</span>
+                <select id="setting-active-price"></select>
+              </label>
+            </section>
+            <div class="settings-actions">
+              <span id="settings-status" class="refresh-status">未加载</span>
+              <button id="settings-save" type="submit">保存设置</button>
+              <button id="settings-reset" type="button" class="secondary-button">重置</button>
+            </div>
+          </form>
+        </article>
+
+        <article class="panel settings-side-panel">
+          <div class="panel-title">
+            <div>
+              <h2>调度器</h2>
+              <p>当前进程内后台采集状态</p>
+            </div>
+            ${sourceBadge("meta", "Runtime")}
+          </div>
+          <div id="scheduler-panel" class="scheduler-panel"></div>
+          <div class="scheduler-actions">
+            <button id="scheduler-start" type="button">启动</button>
+            <button id="scheduler-stop" type="button" class="secondary-button">停止</button>
+            <button id="scheduler-run-now" type="button" class="secondary-button">立即采集</button>
+          </div>
+        </article>
+
+        <article class="panel settings-side-panel">
+          <div class="panel-title">
+            <div>
+              <h2>路径与价格</h2>
+              <p>当前生效路径和 API 等价价格配置</p>
+            </div>
+            ${sourceBadge("meta", "Resolved")}
+          </div>
+          <div id="settings-detail" class="settings-detail"></div>
+        </article>
+      </section>
+    </section>
   </section>
 `;
 
 const viewTabNodes = document.querySelectorAll<HTMLButtonElement>(".view-tab");
 const overviewViewNode = document.querySelector<HTMLElement>("#overview-view")!;
+const reportViewNode = document.querySelector<HTMLElement>("#report-view")!;
 const historyViewNode = document.querySelector<HTMLElement>("#history-view")!;
+const settingsViewNode = document.querySelector<HTMLElement>("#settings-view")!;
 const refreshButton = document.querySelector<HTMLButtonElement>("#refresh")!;
 const refreshStatusNode = document.querySelector<HTMLElement>("#refresh-status")!;
 const endpointHealthNode = document.querySelector<HTMLElement>("#endpoint-health")!;
@@ -471,11 +771,42 @@ const historyRefreshButton = document.querySelector<HTMLButtonElement>("#history
 const historyStatusNode = document.querySelector<HTMLElement>("#history-status")!;
 const historyListNode = document.querySelector<HTMLElement>("#history-list")!;
 const historyDetailNode = document.querySelector<HTMLElement>("#history-detail")!;
+const reportFromInput = document.querySelector<HTMLInputElement>("#report-from")!;
+const reportToInput = document.querySelector<HTMLInputElement>("#report-to")!;
+const reportTopInput = document.querySelector<HTMLInputElement>("#report-top")!;
+const reportRefreshButton = document.querySelector<HTMLButtonElement>("#report-refresh")!;
+const reportStatusNode = document.querySelector<HTMLElement>("#report-status")!;
+const reportSummaryNode = document.querySelector<HTMLElement>("#report-summary")!;
+const reportDailySubtitleNode = document.querySelector<HTMLElement>("#report-daily-subtitle")!;
+const reportDailyChartNode = document.querySelector<HTMLElement>("#report-daily-chart")!;
+const reportWindowPanelNode = document.querySelector<HTMLElement>("#report-window-panel")!;
+const reportClientPanelNode = document.querySelector<HTMLElement>("#report-client-panel")!;
+const reportModelPanelNode = document.querySelector<HTMLElement>("#report-model-panel")!;
+const settingsFormNode = document.querySelector<HTMLFormElement>("#settings-form")!;
+const settingsAuthPathInput = document.querySelector<HTMLInputElement>("#setting-auth-path")!;
+const settingsDbPathInput = document.querySelector<HTMLInputElement>("#setting-db-path")!;
+const settingsAutoRefreshInput = document.querySelector<HTMLInputElement>("#setting-auto-refresh")!;
+const settingsCollectStartupInput = document.querySelector<HTMLInputElement>("#setting-collect-startup")!;
+const settingsSaveRawInput = document.querySelector<HTMLInputElement>("#setting-save-raw")!;
+const settingsRefreshIntervalInput = document.querySelector<HTMLInputElement>("#setting-refresh-interval")!;
+const settingsRetentionDaysInput = document.querySelector<HTMLInputElement>("#setting-retention-days")!;
+const settingsActivePriceSelect = document.querySelector<HTMLSelectElement>("#setting-active-price")!;
+const settingsStatusNode = document.querySelector<HTMLElement>("#settings-status")!;
+const settingsSaveButton = document.querySelector<HTMLButtonElement>("#settings-save")!;
+const settingsResetButton = document.querySelector<HTMLButtonElement>("#settings-reset")!;
+const schedulerPanelNode = document.querySelector<HTMLElement>("#scheduler-panel")!;
+const schedulerStartButton = document.querySelector<HTMLButtonElement>("#scheduler-start")!;
+const schedulerStopButton = document.querySelector<HTMLButtonElement>("#scheduler-stop")!;
+const schedulerRunNowButton = document.querySelector<HTMLButtonElement>("#scheduler-run-now")!;
+const settingsDetailNode = document.querySelector<HTMLElement>("#settings-detail")!;
 
 let activeView: ViewKey = "overview";
 let historyLoaded = false;
+let reportLoaded = false;
+let settingsLoaded = false;
 let latestSnapshots: SnapshotSummary[] = [];
 let selectedSnapshotId: string | null = null;
+let currentSettingsState: SettingsState | null = null;
 
 viewTabNodes.forEach((node) => {
   node.addEventListener("click", () => {
@@ -492,6 +823,31 @@ historyRefreshButton.addEventListener("click", () => {
   void refreshHistory(selectedSnapshotId ?? undefined);
 });
 
+reportRefreshButton.addEventListener("click", () => {
+  void refreshReport();
+});
+
+settingsFormNode.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void saveSettings();
+});
+
+settingsResetButton.addEventListener("click", () => {
+  void resetSettings();
+});
+
+schedulerStartButton.addEventListener("click", () => {
+  void startScheduler();
+});
+
+schedulerStopButton.addEventListener("click", () => {
+  void stopScheduler();
+});
+
+schedulerRunNowButton.addEventListener("click", () => {
+  void runSchedulerNow();
+});
+
 switchView("overview");
 void refreshDashboard();
 
@@ -505,10 +861,18 @@ function switchView(view: ViewKey): void {
   });
 
   overviewViewNode.classList.toggle("active", view === "overview");
+  reportViewNode.classList.toggle("active", view === "report");
   historyViewNode.classList.toggle("active", view === "history");
+  settingsViewNode.classList.toggle("active", view === "settings");
 
+  if (view === "report" && !reportLoaded) {
+    void refreshReport();
+  }
   if (view === "history" && !historyLoaded) {
     void refreshHistory(selectedSnapshotId ?? undefined);
+  }
+  if (view === "settings" && !settingsLoaded) {
+    void refreshSettings();
   }
 }
 
@@ -522,6 +886,9 @@ async function refreshDashboard(): Promise<void> {
       void refreshHistory(result.snapshot?.id ?? undefined);
     } else if (result.snapshot) {
       historyLoaded = false;
+    }
+    if (result.snapshot) {
+      reportLoaded = false;
     }
   } catch (error) {
     renderFatalError(error);
@@ -592,6 +959,135 @@ async function loadSnapshotDetail(snapshotId: string): Promise<void> {
   }
 }
 
+async function refreshReport(): Promise<void> {
+  reportRefreshButton.disabled = true;
+  reportStatusNode.textContent = "正在读取";
+
+  try {
+    const report = await invoke<UsageReport>("get_usage_report", {
+      fromDate: normalizedInputValue(reportFromInput.value),
+      toDate: normalizedInputValue(reportToInput.value),
+      topN: Number(reportTopInput.value) || 10
+    });
+    reportLoaded = true;
+    renderReport(report);
+  } catch (error) {
+    reportLoaded = false;
+    reportStatusNode.textContent = "读取失败";
+    reportSummaryNode.innerHTML = "";
+    reportDailySubtitleNode.textContent = "";
+    reportDailyChartNode.innerHTML = renderEmpty(formatError(error));
+    reportWindowPanelNode.innerHTML = "";
+    reportClientPanelNode.innerHTML = "";
+    reportModelPanelNode.innerHTML = "";
+  } finally {
+    reportRefreshButton.disabled = false;
+  }
+}
+
+async function refreshSettings(): Promise<void> {
+  setSettingsBusy(true, "正在读取");
+
+  try {
+    const [settingsState, schedulerStatus] = await Promise.all([
+      invoke<SettingsState>("get_settings"),
+      invoke<SchedulerStatus>("scheduler_status")
+    ]);
+    settingsLoaded = true;
+    currentSettingsState = settingsState;
+    renderSettings(settingsState);
+    renderSchedulerStatus(schedulerStatus);
+    settingsStatusNode.textContent = "已加载";
+  } catch (error) {
+    settingsLoaded = false;
+    settingsStatusNode.textContent = "读取失败";
+    settingsDetailNode.innerHTML = renderEmpty(formatError(error));
+    schedulerPanelNode.innerHTML = "";
+  } finally {
+    setSettingsBusy(false);
+  }
+}
+
+async function saveSettings(): Promise<void> {
+  if (!currentSettingsState) {
+    await refreshSettings();
+    if (!currentSettingsState) return;
+  }
+
+  setSettingsBusy(true, "正在保存");
+  try {
+    const state = await invoke<SettingsState>("save_settings", {
+      appSettings: settingsFromForm(currentSettingsState.settings)
+    });
+    currentSettingsState = state;
+    renderSettings(state);
+    const schedulerStatus = await invoke<SchedulerStatus>("scheduler_status");
+    renderSchedulerStatus(schedulerStatus);
+    settingsStatusNode.textContent = "已保存";
+  } catch (error) {
+    settingsStatusNode.textContent = `保存失败：${formatError(error)}`;
+  } finally {
+    setSettingsBusy(false);
+  }
+}
+
+async function resetSettings(): Promise<void> {
+  setSettingsBusy(true, "正在重置");
+  try {
+    const state = await invoke<SettingsState>("reset_settings");
+    currentSettingsState = state;
+    renderSettings(state);
+    const schedulerStatus = await invoke<SchedulerStatus>("scheduler_status");
+    renderSchedulerStatus(schedulerStatus);
+    settingsStatusNode.textContent = "已重置";
+  } catch (error) {
+    settingsStatusNode.textContent = `重置失败：${formatError(error)}`;
+  } finally {
+    setSettingsBusy(false);
+  }
+}
+
+async function startScheduler(): Promise<void> {
+  setSchedulerBusy(true);
+  try {
+    const status = await invoke<SchedulerStatus>("start_scheduler");
+    renderSchedulerStatus(status);
+  } catch (error) {
+    schedulerPanelNode.innerHTML = renderEmpty(formatError(error));
+  } finally {
+    setSchedulerBusy(false);
+  }
+}
+
+async function stopScheduler(): Promise<void> {
+  setSchedulerBusy(true);
+  try {
+    const status = await invoke<SchedulerStatus>("stop_scheduler");
+    renderSchedulerStatus(status);
+  } catch (error) {
+    schedulerPanelNode.innerHTML = renderEmpty(formatError(error));
+  } finally {
+    setSchedulerBusy(false);
+  }
+}
+
+async function runSchedulerNow(): Promise<void> {
+  setSchedulerBusy(true);
+  try {
+    const result = await invoke<SchedulerRunResult>("run_scheduler_now");
+    const status = await invoke<SchedulerStatus>("scheduler_status");
+    renderSchedulerStatus(status, result);
+    if (result.snapshotId) {
+      historyLoaded = false;
+      reportLoaded = false;
+    }
+  } catch (error) {
+    schedulerPanelNode.innerHTML = renderEmpty(formatError(error));
+  } finally {
+    setSchedulerBusy(false);
+  }
+}
+
 function setLoading(loading: boolean): void {
   refreshButton.disabled = loading;
   refreshButton.textContent = loading ? "刷新中..." : "刷新";
@@ -626,6 +1122,186 @@ function renderDashboard(result: DashboardResult): void {
   clientPanelNode.innerHTML = renderRankList(derived.clients, "totalTokens", (row) => row.clientId, renderClientDetail);
   modelPanelNode.innerHTML = renderRankList(derived.models, "turns", (row) => row.model, renderModelDetail);
   remainingPanelNode.innerHTML = renderRemainingPanel(derived.remaining);
+}
+
+function renderReport(report: UsageReport): void {
+  const dailyRows = report.dailyTotals.map(reportDailyToChartRow);
+  const totals = sumReportDailyRows(report.dailyTotals);
+  const successRate = report.snapshotStats.totalSnapshots > 0
+    ? report.snapshotStats.successSnapshots / report.snapshotStats.totalSnapshots * 100
+    : null;
+
+  reportStatusNode.textContent = `${formatReportRange(report.range)} · ${report.dailyTotals.length} days`;
+  reportDailySubtitleNode.textContent = report.dailyTotals.length
+    ? `${formatCompact(totals.totalTokens)} tokens · ${formatCompact(totals.turns)} turns`
+    : "没有可聚合的 daily usage rows";
+  reportSummaryNode.innerHTML = [
+    metricCard("Snapshots", formatNumber(report.snapshotStats.totalSnapshots), `${formatNullablePercent(successRate)} success`),
+    metricCard("Date Range", report.dailyTotals.length ? formatDateRange(dailyRows) : "-", "usage_date"),
+    metricCard("Total Tokens", formatCompact(totals.totalTokens), `${formatCompact(totals.outputTokens)} output`),
+    metricCard("Turns", formatCompact(totals.turns), `${formatCompact(totals.threads)} threads`),
+    metricCard("Credits", formatCompact(totals.credits), `${formatNumber(report.dailyTotals.length)} days`),
+    metricCard("Latest Snapshot", report.latestSnapshot ? formatDateTime(report.latestSnapshot.collectedAtMs) : "-", report.latestSnapshot?.overallStatus ?? "none")
+  ].join("");
+  reportDailyChartNode.innerHTML = renderDailyChart(dailyRows);
+  reportWindowPanelNode.innerHTML = renderReportWindows(report.latestUsageWindows);
+  reportClientPanelNode.innerHTML = renderReportClients(report.clientTotals);
+  reportModelPanelNode.innerHTML = renderReportModels(report.modelTotals);
+}
+
+function renderReportWindows(windows: ReportUsageWindow[]): string {
+  if (!windows.length) return renderEmpty("还没有缓存额度窗口。");
+
+  return `
+    <div class="remaining-list">
+      ${windows.map((window) => `
+        <article class="remaining-row">
+          <span>${escapeHtml(formatWindowLabel(window.limitWindowSeconds, window.windowKey))}</span>
+          <strong>${formatNullablePercent(window.usedPercent)}</strong>
+          <em>${escapeHtml(`reset ${formatDateTime(window.resetAtMs)} · ${formatWindowSeconds(window.limitWindowSeconds)}`)}</em>
+        </article>
+      `).join("")}
+      <article class="estimate-box">
+        <span>source snapshot</span>
+        <strong>${escapeHtml(formatDateTime(windows[0].sourceCollectedAtMs))}</strong>
+        <em>${escapeHtml(windows[0].sourceSnapshotId)}</em>
+      </article>
+    </div>
+  `;
+}
+
+function renderReportClients(rows: ReportClientUsageTotal[]): string {
+  const clients = rows.map((row): ClientRow => ({
+    clientId: row.clientId,
+    users: row.users,
+    threads: row.threads,
+    turns: row.turns,
+    credits: row.credits,
+    uncachedInputTokens: row.uncachedTextInputTokens,
+    cachedInputTokens: row.cachedTextInputTokens,
+    outputTokens: row.textOutputTokens,
+    totalTokens: row.textTotalTokens
+  }));
+
+  return renderRankList(clients, "totalTokens", (row) => row.clientId, (row) => {
+    const source = rows.find((candidate) => candidate.clientId === row.clientId);
+    return `${formatCompact(row.turns)} turns · ${source?.firstDate ?? "-"} - ${source?.lastDate ?? "-"}`;
+  });
+}
+
+function renderReportModels(rows: ReportModelUsageTotal[]): string {
+  const models = rows.map((row): ModelRow => ({
+    model: row.model,
+    credits: row.credits,
+    users: row.users,
+    threads: row.threads,
+    turns: row.turns
+  }));
+
+  return renderRankList(models, "turns", (row) => row.model, (row) => {
+    const source = rows.find((candidate) => candidate.model === row.model);
+    return `${formatCompact(row.credits)} credits · ${source?.firstDate ?? "-"} - ${source?.lastDate ?? "-"}`;
+  });
+}
+
+function renderSettings(state: SettingsState): void {
+  const settings = state.settings;
+  settingsAuthPathInput.value = settings.codexAuthPathOverride ?? "";
+  settingsDbPathInput.value = settings.databasePathOverride ?? "";
+  settingsAutoRefreshInput.checked = settings.autoRefreshEnabled;
+  settingsCollectStartupInput.checked = settings.collectOnStartup;
+  settingsSaveRawInput.checked = settings.saveRawResponses;
+  settingsRefreshIntervalInput.value = String(settings.autoRefreshIntervalMinutes);
+  settingsRetentionDaysInput.value = settings.historyRetentionDays === null ? "" : String(settings.historyRetentionDays);
+  settingsActivePriceSelect.innerHTML = settings.priceProfiles.map((profile) => `
+    <option value="${escapeHtml(profile.id)}" ${profile.id === settings.activePriceProfileId ? "selected" : ""}>
+      ${escapeHtml(profile.label)}
+    </option>
+  `).join("");
+  settingsDetailNode.innerHTML = renderSettingsDetail(state);
+}
+
+function renderSettingsDetail(state: SettingsState): string {
+  return `
+    <dl class="settings-detail-list">
+      <div>
+        <dt>settings_path</dt>
+        <dd>${escapeHtml(state.settingsPath)}</dd>
+      </div>
+      <div>
+        <dt>effective_codex_auth_path</dt>
+        <dd>${escapeHtml(state.effectiveCodexAuthPath)}</dd>
+      </div>
+      <div>
+        <dt>effective_database_path</dt>
+        <dd>${escapeHtml(state.effectiveDatabasePath)}</dd>
+      </div>
+    </dl>
+    <div class="history-table-wrap">
+      <table class="history-table compact">
+        <thead>
+          <tr>
+            <th>profile</th>
+            <th>input/M</th>
+            <th>cached/M</th>
+            <th>output/M</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${state.settings.priceProfiles.map((profile) => `
+            <tr>
+              <td>${escapeHtml(profile.label)}</td>
+              <td>${formatCurrency(profile.inputPerMillion)}</td>
+              <td>${formatCurrency(profile.cachedInputPerMillion)}</td>
+              <td>${formatCurrency(profile.outputPerMillion)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function renderSchedulerStatus(status: SchedulerStatus, runResult?: SchedulerRunResult): void {
+  schedulerPanelNode.innerHTML = `
+    <section class="scheduler-status-grid">
+      ${projectionMetric("enabled", status.enabled ? "1" : "0", status.enabled ? "running interval" : "stopped")}
+      ${projectionMetric("running", status.running ? "1" : "0", status.running ? "collection in progress" : "idle")}
+      ${projectionMetric("interval", status.intervalMinutes || 0, "minutes")}
+      ${projectionMetric("run_count", status.runCount, `generation ${status.generation}`)}
+    </section>
+    <dl class="settings-detail-list compact-detail">
+      <div>
+        <dt>next_run_at</dt>
+        <dd>${escapeHtml(formatFullDateTime(status.nextRunAtMs))}</dd>
+      </div>
+      <div>
+        <dt>last_started_at</dt>
+        <dd>${escapeHtml(formatFullDateTime(status.lastStartedAtMs))}</dd>
+      </div>
+      <div>
+        <dt>last_finished_at</dt>
+        <dd>${escapeHtml(formatFullDateTime(status.lastFinishedAtMs))}</dd>
+      </div>
+      <div>
+        <dt>last_snapshot_id</dt>
+        <dd>${escapeHtml(status.lastSnapshotId ?? "-")}</dd>
+      </div>
+      <div>
+        <dt>last_success</dt>
+        <dd>${escapeHtml(status.lastSuccess === null ? "-" : String(status.lastSuccess))}</dd>
+      </div>
+      <div>
+        <dt>last_error</dt>
+        <dd>${escapeHtml(status.lastError ?? "-")}</dd>
+      </div>
+    </dl>
+    ${runResult ? `
+      <div class="history-note ${runResult.success ? "ok" : ""}">
+        run_now: ${runResult.success ? "success" : "failed"} · ${escapeHtml(runResult.snapshotId ?? runResult.error ?? "-")}
+      </div>
+    ` : ""}
+  `;
 }
 
 function renderEndpointHealth(result: DashboardResult): string {
@@ -1000,11 +1676,11 @@ function renderStructuredProjection(detail: SnapshotDetail): string {
   `;
 }
 
-function projectionMetric(label: string, value: number, detail: string): string {
+function projectionMetric(label: string, value: number | string, detail: string): string {
   return `
     <article class="projection-card">
       <span>${escapeHtml(label)}</span>
-      <strong>${formatNumber(value)}</strong>
+      <strong>${escapeHtml(typeof value === "number" ? formatNumber(value) : value)}</strong>
       <em>${escapeHtml(detail)}</em>
     </article>
   `;
@@ -1253,6 +1929,83 @@ function renderFatalError(error: unknown): void {
   remainingPanelNode.innerHTML = "";
 }
 
+function reportDailyToChartRow(row: ReportDailyUsageTotal): DailyRow {
+  return {
+    date: row.usageDate,
+    users: row.users,
+    threads: row.threads,
+    turns: row.turns,
+    credits: row.credits,
+    uncachedInputTokens: row.uncachedTextInputTokens,
+    cachedInputTokens: row.cachedTextInputTokens,
+    outputTokens: row.textOutputTokens,
+    totalTokens: row.textTotalTokens,
+    clients: [],
+    models: []
+  };
+}
+
+function sumReportDailyRows(rows: ReportDailyUsageTotal[]): Totals {
+  return rows.reduce((totals, row) => {
+    totals.users += row.users;
+    totals.threads += row.threads;
+    totals.turns += row.turns;
+    totals.credits += row.credits;
+    totals.uncachedInputTokens += row.uncachedTextInputTokens;
+    totals.cachedInputTokens += row.cachedTextInputTokens;
+    totals.outputTokens += row.textOutputTokens;
+    totals.totalTokens += row.textTotalTokens;
+    return totals;
+  }, {
+    users: 0,
+    threads: 0,
+    turns: 0,
+    credits: 0,
+    uncachedInputTokens: 0,
+    cachedInputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0
+  });
+}
+
+function settingsFromForm(previous: AppSettings): AppSettings {
+  return {
+    ...previous,
+    codexAuthPathOverride: normalizedInputValue(settingsAuthPathInput.value),
+    databasePathOverride: normalizedInputValue(settingsDbPathInput.value),
+    autoRefreshEnabled: settingsAutoRefreshInput.checked,
+    collectOnStartup: settingsCollectStartupInput.checked,
+    autoRefreshIntervalMinutes: readNumberInput(settingsRefreshIntervalInput, previous.autoRefreshIntervalMinutes),
+    historyRetentionDays: normalizedInputValue(settingsRetentionDaysInput.value) === null
+      ? null
+      : readNumberInput(settingsRetentionDaysInput, previous.historyRetentionDays ?? 180),
+    saveRawResponses: settingsSaveRawInput.checked,
+    activePriceProfileId: settingsActivePriceSelect.value || previous.activePriceProfileId
+  };
+}
+
+function readNumberInput(input: HTMLInputElement, fallback: number): number {
+  const value = Number(input.value);
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function normalizedInputValue(value: string): string | null {
+  const trimmed = value.trim();
+  return trimmed.length ? trimmed : null;
+}
+
+function setSettingsBusy(busy: boolean, status?: string): void {
+  settingsSaveButton.disabled = busy;
+  settingsResetButton.disabled = busy;
+  if (status) settingsStatusNode.textContent = status;
+}
+
+function setSchedulerBusy(busy: boolean): void {
+  schedulerStartButton.disabled = busy;
+  schedulerStopButton.disabled = busy;
+  schedulerRunNowButton.disabled = busy;
+}
+
 function quotaWindowsFromParsed(parsed: ParsedEndpointData | null): QuotaWindow[] {
   if (!parsed || parsed.kind !== "wham_usage") return [];
 
@@ -1362,6 +2115,12 @@ function formatFullDateTime(value: number | null): string {
 function formatDateRange(rows: DailyRow[]): string {
   if (!rows.length) return "-";
   return `${rows[0].date} - ${rows[rows.length - 1].date}`;
+}
+
+function formatReportRange(range: UsageReportRange): string {
+  const from = range.fromDate ?? "begin";
+  const to = range.toDate ?? "latest";
+  return `${from} - ${to} · top ${range.topN}`;
 }
 
 function formatNullablePercent(value: number | null): string {

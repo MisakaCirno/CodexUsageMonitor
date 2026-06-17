@@ -93,8 +93,18 @@ fn save_settings(
 }
 
 #[tauri::command]
-fn reset_settings(app: tauri::AppHandle) -> Result<settings::SettingsState, String> {
-    settings::reset_settings(&app)
+fn reset_settings(
+    app: tauri::AppHandle,
+    scheduler_state: tauri::State<scheduler::SchedulerState>,
+) -> Result<settings::SettingsState, String> {
+    let settings_state = settings::reset_settings(&app)?;
+    scheduler::configure_with_settings(
+        app,
+        scheduler_state.inner().clone(),
+        &settings_state.settings,
+        false,
+    )?;
+    Ok(settings_state)
 }
 
 #[tauri::command]

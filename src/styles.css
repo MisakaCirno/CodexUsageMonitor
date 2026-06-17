@@ -96,6 +96,49 @@ h3 {
   gap: 10px;
 }
 
+.report-actions {
+  align-items: flex-end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.report-actions label,
+.field-row {
+  display: grid;
+  gap: 5px;
+}
+
+.report-actions label span,
+.field-row span {
+  color: #607282;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+input,
+select {
+  background: #fff;
+  border: 1px solid rgba(108, 124, 139, 0.35);
+  border-radius: 6px;
+  color: #18242f;
+  font: inherit;
+  height: 36px;
+  min-width: 0;
+  padding: 0 10px;
+}
+
+input[type="checkbox"] {
+  height: 16px;
+  width: 16px;
+}
+
+.secondary-button {
+  background: #e8f0f4;
+  color: #164e63;
+}
+
 .refresh-status {
   color: #607282;
   font-size: 0.86rem;
@@ -192,6 +235,16 @@ h3 {
   display: grid;
   gap: 12px;
   grid-template-columns: 380px minmax(0, 1fr);
+}
+
+.settings-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.8fr);
+}
+
+.settings-panel {
+  grid-row: span 2;
 }
 
 .panel-wide {
@@ -577,6 +630,84 @@ h3 {
   padding: 14px;
 }
 
+.settings-form,
+.settings-detail,
+.scheduler-panel {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+}
+
+.settings-form .field-row input,
+.settings-form .field-row select {
+  width: 100%;
+}
+
+.toggle-grid,
+.settings-number-grid,
+.scheduler-status-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.toggle-row {
+  align-items: center;
+  background: #f4f7f9;
+  border-radius: 7px;
+  display: flex;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px;
+}
+
+.toggle-row span {
+  color: #18242f;
+  font-weight: 800;
+}
+
+.settings-actions,
+.scheduler-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.scheduler-actions {
+  border-top: 1px solid rgba(108, 124, 139, 0.2);
+  padding: 14px;
+}
+
+.settings-detail-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.settings-detail-list div {
+  background: #f4f7f9;
+  border-radius: 7px;
+  min-width: 0;
+  padding: 10px;
+}
+
+.settings-detail-list dt {
+  color: #607282;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.settings-detail-list dd {
+  font-weight: 800;
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.compact-detail {
+  padding: 0 14px 14px;
+}
+
 .snapshot-list {
   max-height: 660px;
   overflow: auto;
@@ -947,7 +1078,8 @@ h3 {
 
   .layout-grid,
   .quota-grid,
-  .history-grid {
+  .history-grid,
+  .settings-grid {
     grid-template-columns: 1fr;
   }
 
@@ -958,6 +1090,10 @@ h3 {
   .history-two-col {
     grid-template-columns: 1fr;
   }
+
+  .settings-panel {
+    grid-row: auto;
+  }
 }
 
 @media (max-width: 760px) {
@@ -967,7 +1103,10 @@ h3 {
 
   .app-header,
   .header-actions,
-  .history-actions {
+  .history-actions,
+  .report-actions,
+  .settings-actions,
+  .scheduler-actions {
     align-items: flex-start;
     flex-direction: column;
   }
@@ -1003,5 +1142,18 @@ h3 {
 
   .projection-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .toggle-grid,
+  .settings-number-grid,
+  .scheduler-status-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .report-actions label,
+  .report-actions button,
+  .settings-actions button,
+  .scheduler-actions button {
+    width: 100%;
   }
 }
