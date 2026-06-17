@@ -10,6 +10,7 @@ canonical navigation because Markdown links are stable on GitHub.
 mindmap
   root((Codex Usage Monitor))
     Foundation
+      App Identity
       Product Goals
       Data Flow
       Versioning
@@ -50,6 +51,8 @@ mindmap
   - End-to-end data flow
   - Versioning strategy
   - Initial build order
+- [App Identity](./app-identity.md)
+  - Tauri product name, bundle identifier, and release identity policy
 - [Settings Store](./settings-store.md)
   - User-controlled paths, refresh options, retention, and price profiles
 - [Background Scheduler](./scheduler.md)
