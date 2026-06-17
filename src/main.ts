@@ -2128,6 +2128,11 @@ function renderRemainingPanel(remaining: RemainingMetrics, usageEstimate: UsageE
         <strong>${usageEstimate.alerts.length ? `${usageEstimate.alerts.length} 条` : "无"}</strong>
         <em>${usageEstimate.alerts.length ? usageEstimate.alerts.map(renderUsageAlertText).join(" · ") : "当前没有触发提醒阈值。"}</em>
       </article>
+      <article class="estimate-box">
+        <span>可信度</span>
+        <strong>${escapeHtml(usageEstimate.confidence)}</strong>
+        <em>${usageEstimate.warnings.length ? usageEstimate.warnings.map(renderUsageEstimateWarningText).join(" · ") : "当前没有估算警告。"}</em>
+      </article>
     </div>
   `;
 }
@@ -2136,6 +2141,10 @@ function renderUsageAlertText(alert: UsageAlert): string {
   const value = alert.value === null ? "-" : formatNullablePercent(alert.value);
   const threshold = alert.threshold === null ? "-" : formatNullablePercent(alert.threshold);
   return `${escapeHtml(alert.alertKey)} ${escapeHtml(alert.severity)} ${value}/${threshold}`;
+}
+
+function renderUsageEstimateWarningText(warning: UsageEstimateWarning): string {
+  return `${escapeHtml(warning.warningKey)}: ${escapeHtml(warning.message)}`;
 }
 
 function renderHistoryList(snapshots: SnapshotSummary[], activeSnapshotId: string | null): void {
