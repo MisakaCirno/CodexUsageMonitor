@@ -160,7 +160,8 @@ pub fn run() {
             reproject_snapshot,
             reproject_all_snapshots,
             list_snapshots,
-            get_snapshot_detail
+            get_snapshot_detail,
+            get_usage_report
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Codex Usage Monitor");
@@ -237,6 +238,25 @@ fn get_snapshot_detail(
     let app_settings = settings::load_settings(&app)?;
     let db_path = settings::resolve_database_path(&app, &app_settings)?;
     storage::get_snapshot_detail(&db_path, &snapshot_id)
+}
+
+#[tauri::command]
+fn get_usage_report(
+    app: tauri::AppHandle,
+    from_date: Option<String>,
+    to_date: Option<String>,
+    top_n: Option<u32>,
+) -> Result<storage::UsageReport, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    storage::get_usage_report(
+        &db_path,
+        storage::UsageReportQuery {
+            from_date,
+            to_date,
+            top_n: top_n.unwrap_or(10),
+        },
+    )
 }
 
 #[tauri::command]

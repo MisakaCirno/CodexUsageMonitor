@@ -1,0 +1,78 @@
+# Report Queries
+
+Report Queries provide read-optimized summaries from the SQLite structured
+tables. They are the backend contract for charts, exports, and long-term usage
+reports.
+
+## Responsibilities
+
+- Read from structured tables instead of raw JSON.
+- Deduplicate repeated daily API rows across snapshots.
+- Return chart-ready daily totals.
+- Return top client and model aggregates.
+- Return latest quota window values from stored `wham_usage` projections.
+- Return collection health stats from stored snapshots.
+
+## Non-Responsibilities
+
+- Fetching fresh API data.
+- Parsing raw endpoint responses.
+- Reprojecting older raw samples.
+- Choosing chart rendering, colors, or layout.
+- Calculating API-equivalent prices beyond values already projected elsewhere.
+
+Those belong to collection, parser/projector, replay, metrics, and frontend
+modules.
+
+## Snapshot Deduplication Rule
+
+`daily_workspace_usage` returns historical daily rows. Because the app stores a
+new snapshot for every collection batch, the same `usage_date` can appear many
+times over long-term use.
+
+Report queries therefore treat structured daily tables as an observed history
+and select the newest row per key before aggregating:
+
+```text
+daily_usage_rows
+  -> latest row per usage_date
+
+daily_client_rows
+  -> latest row per usage_date + client_id
+
+daily_model_rows
+  -> latest row per usage_date + model
+```
+
+Newest means highest `snapshots.collected_at_ms`, with `snapshot_id` as a stable
+tie-breaker.
+
+## Tauri Command
+
+```text
+get_usage_report(fromDate?: string, toDate?: string, topN?: number)
+```
+
+The command resolves the effective database path from SettingsStore and returns:
+
+```text
+range
+snapshot_stats
+latest_snapshot
+latest_usage_windows
+daily_totals
+client_totals
+model_totals
+```
+
+Date filters apply to usage dates, not snapshot collection timestamps.
+
+`topN` applies to client and model aggregate lists and is clamped to 1-100.
+
+## Current Implementation
+
+Current code lives in [storage.rs](../../src-tauri/src/storage.rs).
+
+The implementation currently stays in `storage.rs` because it is still a thin
+set of SQLite read queries. If reporting grows export formats, saved report
+presets, or more formulas, split it into a dedicated Rust module.

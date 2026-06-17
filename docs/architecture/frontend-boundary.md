@@ -29,6 +29,16 @@ DashboardResult
   dailyWorkspace.parsedResponse
   derivedMetrics
   parserWarnings
+
+SnapshotSummary[]
+SnapshotDetail
+
+UsageReport
+  dailyTotals
+  clientTotals
+  modelTotals
+  latestUsageWindows
+  snapshotStats
 ```
 
 Dashboard-level derived metrics such as 30-day totals, shares, aggregated
@@ -48,5 +58,4 @@ This prevents users from confusing upstream facts with local interpretation.
 
 ## Future Work
 
-- Add a history page backed by `SnapshotStore`.
-- Add parser warning surfaces for endpoint shape drift.
+- Add export and printable report surfaces.

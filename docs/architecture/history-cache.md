@@ -57,7 +57,10 @@ Current history commands:
 The frontend history page displays structured projection data before raw JSON so
 normal inspection does not require expanding full endpoint responses.
 
+Trend and report summaries are provided by
+[Report Queries](./report-queries.md), which deduplicate repeated historical API
+rows before aggregation.
+
 ## Future Work
 
-- Add trend/report queries backed by structured tables.
 - Add export path for report generation.

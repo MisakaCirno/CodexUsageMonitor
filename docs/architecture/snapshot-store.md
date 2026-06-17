@@ -73,10 +73,11 @@ Implemented after v2:
 - Migrate empty and v1 databases to the latest supported version.
 - Reject databases with a newer unsupported SQLite `user_version`.
 - Replace structured projection rows for Replay/Reproject.
+- Expose [Report Queries](./report-queries.md) backed by structured tables.
 
 Dashboard refresh is not blocked by storage failure. If writing fails, the
 dashboard still returns live API data and includes `storageError`.
 
 ## Future Work
 
-- Add chart/report query APIs backed by structured tables.
+- Add retention cleanup for old snapshots.

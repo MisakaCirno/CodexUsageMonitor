@@ -33,6 +33,7 @@ mindmap
     Product Surfaces
       Dashboard Boundary
       History Cache
+      Report Queries
       Reports
     Research
       Request Analysis
@@ -65,6 +66,7 @@ mindmap
 - Product Surfaces
   - [Frontend Boundary](./frontend-boundary.md)
   - [History Cache](./history-cache.md)
+  - [Report Queries](./report-queries.md)
 - Research
   - [Request Analysis](../request-analysis/README.md)
 

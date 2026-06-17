@@ -72,6 +72,10 @@ ReplayReproject
 DerivedMetricEngine
   -> computes local metrics from parsed rows
   -> owns formula versions for estimates and price conversions
+
+ReportQueries
+  -> reads structured SQLite rows for chart and report summaries
+  -> deduplicates repeated daily API rows across snapshots before aggregation
 ```
 
 ## Data Flow
@@ -88,6 +92,7 @@ Codex auth.json
   -> Derived Metrics
   -> SnapshotProjector
   -> Structured Usage Rows + Metric Snapshots
+  -> ReportQueries
   -> UI / History / Reports
 ```
 
@@ -250,3 +255,4 @@ This keeps collection useful even when ChatGPT backend responses drift.
 10. Add `SchemaMigrations`.
 11. Add `ReplayReproject`.
 12. Add `BackgroundScheduler`.
+13. Add DB-backed `ReportQueries`.

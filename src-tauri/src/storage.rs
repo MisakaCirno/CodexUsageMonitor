@@ -296,6 +296,104 @@ pub struct SnapshotDetail {
     pub derived_metric_snapshots: Vec<DerivedMetricSnapshotRecord>,
 }
 
+#[derive(Debug, Clone)]
+pub struct UsageReportQuery {
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+    pub top_n: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageReport {
+    pub range: UsageReportRange,
+    pub snapshot_stats: ReportSnapshotStats,
+    pub latest_snapshot: Option<SnapshotSummary>,
+    pub latest_usage_windows: Vec<ReportUsageWindow>,
+    pub daily_totals: Vec<ReportDailyUsageTotal>,
+    pub client_totals: Vec<ReportClientUsageTotal>,
+    pub model_totals: Vec<ReportModelUsageTotal>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageReportRange {
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+    pub top_n: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportSnapshotStats {
+    pub total_snapshots: i64,
+    pub success_snapshots: i64,
+    pub partial_failure_snapshots: i64,
+    pub failed_snapshots: i64,
+    pub first_collected_at_ms: Option<i64>,
+    pub last_collected_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportUsageWindow {
+    pub source_snapshot_id: String,
+    pub source_collected_at_ms: i64,
+    pub window_key: String,
+    pub used_percent: Option<f64>,
+    pub limit_window_seconds: Option<i64>,
+    pub reset_at: Option<i64>,
+    pub reset_at_ms: Option<i64>,
+    pub reset_after_seconds: Option<i64>,
+    pub parser_version: u16,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportDailyUsageTotal {
+    pub usage_date: String,
+    pub source_snapshot_id: String,
+    pub source_collected_at_ms: i64,
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+    pub uncached_text_input_tokens: i64,
+    pub cached_text_input_tokens: i64,
+    pub text_output_tokens: i64,
+    pub text_total_tokens: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportClientUsageTotal {
+    pub client_id: String,
+    pub days: i64,
+    pub first_date: String,
+    pub last_date: String,
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+    pub uncached_text_input_tokens: i64,
+    pub cached_text_input_tokens: i64,
+    pub text_output_tokens: i64,
+    pub text_total_tokens: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportModelUsageTotal {
+    pub model: String,
+    pub days: i64,
+    pub first_date: String,
+    pub last_date: String,
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+}
+
 pub fn foundation_status() -> StorageFoundationStatus {
     StorageFoundationStatus {
         schema_version: STORAGE_SCHEMA_VERSION,
@@ -816,6 +914,299 @@ pub fn get_snapshot_detail(
     }))
 }
 
+pub fn get_usage_report(db_path: &Path, query: UsageReportQuery) -> Result<UsageReport, String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+    let range = normalize_report_query(query);
+
+    Ok(UsageReport {
+        snapshot_stats: query_report_snapshot_stats(&connection)?,
+        latest_snapshot: query_latest_snapshot(&connection)?,
+        latest_usage_windows: query_report_latest_usage_windows(&connection)?,
+        daily_totals: query_report_daily_totals(&connection, &range)?,
+        client_totals: query_report_client_totals(&connection, &range)?,
+        model_totals: query_report_model_totals(&connection, &range)?,
+        range,
+    })
+}
+
+fn normalize_report_query(query: UsageReportQuery) -> UsageReportRange {
+    let mut from_date = normalize_optional_filter(query.from_date);
+    let mut to_date = normalize_optional_filter(query.to_date);
+    if let (Some(from), Some(to)) = (&from_date, &to_date) {
+        if from > to {
+            std::mem::swap(&mut from_date, &mut to_date);
+        }
+    }
+
+    UsageReportRange {
+        from_date,
+        to_date,
+        top_n: query.top_n.clamp(1, 100),
+    }
+}
+
+fn normalize_optional_filter(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn query_report_snapshot_stats(connection: &Connection) -> Result<ReportSnapshotStats, String> {
+    connection
+        .query_row(
+            r#"
+            SELECT
+              COUNT(*) AS total_snapshots,
+              COALESCE(SUM(CASE WHEN overall_status = 'success' THEN 1 ELSE 0 END), 0)
+                AS success_snapshots,
+              COALESCE(SUM(CASE WHEN overall_status = 'partial_failure' THEN 1 ELSE 0 END), 0)
+                AS partial_failure_snapshots,
+              COALESCE(SUM(CASE WHEN overall_status NOT IN ('success', 'partial_failure') THEN 1 ELSE 0 END), 0)
+                AS failed_snapshots,
+              MIN(collected_at_ms) AS first_collected_at_ms,
+              MAX(collected_at_ms) AS last_collected_at_ms
+            FROM snapshots
+            "#,
+            [],
+            |row| {
+                Ok(ReportSnapshotStats {
+                    total_snapshots: row.get(0)?,
+                    success_snapshots: row.get(1)?,
+                    partial_failure_snapshots: row.get(2)?,
+                    failed_snapshots: row.get(3)?,
+                    first_collected_at_ms: row.get(4)?,
+                    last_collected_at_ms: row.get(5)?,
+                })
+            },
+        )
+        .map_err(|error| format!("Failed to query report snapshot stats: {error}"))
+}
+
+fn query_latest_snapshot(connection: &Connection) -> Result<Option<SnapshotSummary>, String> {
+    connection
+        .query_row(
+            r#"
+            SELECT
+              s.id,
+              s.collected_at_ms,
+              s.account_id,
+              s.credential_status,
+              s.overall_status,
+              s.created_at_ms,
+              COUNT(e.id) AS endpoint_sample_count
+            FROM snapshots s
+            LEFT JOIN endpoint_samples e ON e.snapshot_id = s.id
+            GROUP BY s.id
+            ORDER BY s.collected_at_ms DESC, s.id DESC
+            LIMIT 1
+            "#,
+            [],
+            snapshot_summary_from_row,
+        )
+        .optional()
+        .map_err(|error| format!("Failed to query latest report snapshot: {error}"))
+}
+
+fn query_report_latest_usage_windows(
+    connection: &Connection,
+) -> Result<Vec<ReportUsageWindow>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            WITH latest_window_snapshot AS (
+              SELECT s.id, s.collected_at_ms
+              FROM snapshots s
+              JOIN usage_windows w ON w.snapshot_id = s.id
+              GROUP BY s.id
+              ORDER BY s.collected_at_ms DESC, s.id DESC
+              LIMIT 1
+            )
+            SELECT
+              w.snapshot_id,
+              latest_window_snapshot.collected_at_ms,
+              w.window_key,
+              w.used_percent,
+              w.limit_window_seconds,
+              w.reset_at,
+              w.reset_at_ms,
+              w.reset_after_seconds,
+              w.parser_version
+            FROM usage_windows w
+            JOIN latest_window_snapshot ON latest_window_snapshot.id = w.snapshot_id
+            ORDER BY w.window_key ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare latest usage window report query: {error}"))?;
+
+    let rows = statement
+        .query_map([], report_usage_window_from_row)
+        .map_err(|error| format!("Failed to query latest usage window report rows: {error}"))?;
+
+    collect_rows(rows, "latest usage window report rows")
+}
+
+fn query_report_daily_totals(
+    connection: &Connection,
+    range: &UsageReportRange,
+) -> Result<Vec<ReportDailyUsageTotal>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            WITH ranked_daily AS (
+              SELECT
+                d.*,
+                s.collected_at_ms AS source_collected_at_ms,
+                ROW_NUMBER() OVER (
+                  PARTITION BY d.usage_date
+                  ORDER BY s.collected_at_ms DESC, d.snapshot_id DESC
+                ) AS row_rank
+              FROM daily_usage_rows d
+              JOIN snapshots s ON s.id = d.snapshot_id
+              WHERE (?1 IS NULL OR d.usage_date >= ?1)
+                AND (?2 IS NULL OR d.usage_date <= ?2)
+            )
+            SELECT
+              usage_date,
+              snapshot_id,
+              source_collected_at_ms,
+              users,
+              threads,
+              turns,
+              credits,
+              uncached_text_input_tokens,
+              cached_text_input_tokens,
+              text_output_tokens,
+              text_total_tokens
+            FROM ranked_daily
+            WHERE row_rank = 1
+            ORDER BY usage_date ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare daily report query: {error}"))?;
+
+    let rows = statement
+        .query_map(
+            params![range.from_date.as_deref(), range.to_date.as_deref()],
+            report_daily_usage_total_from_row,
+        )
+        .map_err(|error| format!("Failed to query daily report rows: {error}"))?;
+
+    collect_rows(rows, "daily report rows")
+}
+
+fn query_report_client_totals(
+    connection: &Connection,
+    range: &UsageReportRange,
+) -> Result<Vec<ReportClientUsageTotal>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            WITH ranked_clients AS (
+              SELECT
+                c.*,
+                s.collected_at_ms AS source_collected_at_ms,
+                ROW_NUMBER() OVER (
+                  PARTITION BY c.usage_date, c.client_id
+                  ORDER BY s.collected_at_ms DESC, c.snapshot_id DESC
+                ) AS row_rank
+              FROM daily_client_rows c
+              JOIN snapshots s ON s.id = c.snapshot_id
+              WHERE (?1 IS NULL OR c.usage_date >= ?1)
+                AND (?2 IS NULL OR c.usage_date <= ?2)
+            ),
+            latest_clients AS (
+              SELECT * FROM ranked_clients WHERE row_rank = 1
+            )
+            SELECT
+              client_id,
+              COUNT(*) AS days,
+              MIN(usage_date) AS first_date,
+              MAX(usage_date) AS last_date,
+              SUM(users) AS users,
+              SUM(threads) AS threads,
+              SUM(turns) AS turns,
+              SUM(credits) AS credits,
+              SUM(uncached_text_input_tokens) AS uncached_text_input_tokens,
+              SUM(cached_text_input_tokens) AS cached_text_input_tokens,
+              SUM(text_output_tokens) AS text_output_tokens,
+              SUM(text_total_tokens) AS text_total_tokens
+            FROM latest_clients
+            GROUP BY client_id
+            ORDER BY text_total_tokens DESC, turns DESC, client_id ASC
+            LIMIT ?3
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare client report query: {error}"))?;
+
+    let rows = statement
+        .query_map(
+            params![
+                range.from_date.as_deref(),
+                range.to_date.as_deref(),
+                i64::from(range.top_n)
+            ],
+            report_client_usage_total_from_row,
+        )
+        .map_err(|error| format!("Failed to query client report rows: {error}"))?;
+
+    collect_rows(rows, "client report rows")
+}
+
+fn query_report_model_totals(
+    connection: &Connection,
+    range: &UsageReportRange,
+) -> Result<Vec<ReportModelUsageTotal>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            WITH ranked_models AS (
+              SELECT
+                m.*,
+                s.collected_at_ms AS source_collected_at_ms,
+                ROW_NUMBER() OVER (
+                  PARTITION BY m.usage_date, m.model
+                  ORDER BY s.collected_at_ms DESC, m.snapshot_id DESC
+                ) AS row_rank
+              FROM daily_model_rows m
+              JOIN snapshots s ON s.id = m.snapshot_id
+              WHERE (?1 IS NULL OR m.usage_date >= ?1)
+                AND (?2 IS NULL OR m.usage_date <= ?2)
+            ),
+            latest_models AS (
+              SELECT * FROM ranked_models WHERE row_rank = 1
+            )
+            SELECT
+              model,
+              COUNT(*) AS days,
+              MIN(usage_date) AS first_date,
+              MAX(usage_date) AS last_date,
+              SUM(users) AS users,
+              SUM(threads) AS threads,
+              SUM(turns) AS turns,
+              SUM(credits) AS credits
+            FROM latest_models
+            GROUP BY model
+            ORDER BY turns DESC, credits DESC, model ASC
+            LIMIT ?3
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare model report query: {error}"))?;
+
+    let rows = statement
+        .query_map(
+            params![
+                range.from_date.as_deref(),
+                range.to_date.as_deref(),
+                i64::from(range.top_n)
+            ],
+            report_model_usage_total_from_row,
+        )
+        .map_err(|error| format!("Failed to query model report rows: {error}"))?;
+
+    collect_rows(rows, "model report rows")
+}
+
 fn query_endpoint_samples(
     connection: &Connection,
     snapshot_id: &str,
@@ -1196,6 +1587,66 @@ fn derived_metric_snapshot_from_row(
     })
 }
 
+fn report_usage_window_from_row(row: &Row<'_>) -> rusqlite::Result<ReportUsageWindow> {
+    Ok(ReportUsageWindow {
+        source_snapshot_id: row.get(0)?,
+        source_collected_at_ms: row.get(1)?,
+        window_key: row.get(2)?,
+        used_percent: row.get(3)?,
+        limit_window_seconds: row.get(4)?,
+        reset_at: row.get(5)?,
+        reset_at_ms: row.get(6)?,
+        reset_after_seconds: row.get(7)?,
+        parser_version: parser_version_from_row(row, 8)?,
+    })
+}
+
+fn report_daily_usage_total_from_row(row: &Row<'_>) -> rusqlite::Result<ReportDailyUsageTotal> {
+    Ok(ReportDailyUsageTotal {
+        usage_date: row.get(0)?,
+        source_snapshot_id: row.get(1)?,
+        source_collected_at_ms: row.get(2)?,
+        users: row.get(3)?,
+        threads: row.get(4)?,
+        turns: row.get(5)?,
+        credits: row.get(6)?,
+        uncached_text_input_tokens: row.get(7)?,
+        cached_text_input_tokens: row.get(8)?,
+        text_output_tokens: row.get(9)?,
+        text_total_tokens: row.get(10)?,
+    })
+}
+
+fn report_client_usage_total_from_row(row: &Row<'_>) -> rusqlite::Result<ReportClientUsageTotal> {
+    Ok(ReportClientUsageTotal {
+        client_id: row.get(0)?,
+        days: row.get(1)?,
+        first_date: row.get(2)?,
+        last_date: row.get(3)?,
+        users: row.get(4)?,
+        threads: row.get(5)?,
+        turns: row.get(6)?,
+        credits: row.get(7)?,
+        uncached_text_input_tokens: row.get(8)?,
+        cached_text_input_tokens: row.get(9)?,
+        text_output_tokens: row.get(10)?,
+        text_total_tokens: row.get(11)?,
+    })
+}
+
+fn report_model_usage_total_from_row(row: &Row<'_>) -> rusqlite::Result<ReportModelUsageTotal> {
+    Ok(ReportModelUsageTotal {
+        model: row.get(0)?,
+        days: row.get(1)?,
+        first_date: row.get(2)?,
+        last_date: row.get(3)?,
+        users: row.get(4)?,
+        threads: row.get(5)?,
+        turns: row.get(6)?,
+        credits: row.get(7)?,
+    })
+}
+
 fn parser_version_from_row(row: &Row<'_>, index: usize) -> rusqlite::Result<u16> {
     let value: i64 = row.get(index)?;
     Ok(value as u16)
@@ -1212,7 +1663,10 @@ fn collect_rows<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, path::PathBuf};
+    use std::{
+        env,
+        path::{Path, PathBuf},
+    };
 
     #[test]
     fn foundation_status_tracks_raw_response_storage_tables() {
@@ -1399,6 +1853,201 @@ mod tests {
         assert!(detail.parser_warnings.is_empty());
 
         let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn usage_report_uses_latest_rows_without_double_counting_snapshots() {
+        let db_path = temp_database_path("usage-report-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+
+        write_report_fixture_snapshot(
+            &db_path,
+            "snapshot-report-1",
+            1_800_000_000_000,
+            vec![("2026-06-16", 100, 1, "codex", "gpt-a")],
+            vec![("primary", 20.0)],
+        );
+        write_report_fixture_snapshot(
+            &db_path,
+            "snapshot-report-2",
+            1_800_000_100_000,
+            vec![
+                ("2026-06-16", 250, 2, "codex", "gpt-a"),
+                ("2026-06-17", 300, 3, "cli", "gpt-b"),
+            ],
+            vec![("primary", 40.0), ("secondary", 70.0)],
+        );
+
+        let report = get_usage_report(
+            &db_path,
+            UsageReportQuery {
+                from_date: Some("2026-06-16".to_string()),
+                to_date: Some("2026-06-17".to_string()),
+                top_n: 10,
+            },
+        )
+        .expect("usage report");
+
+        assert_eq!(report.snapshot_stats.total_snapshots, 2);
+        assert_eq!(report.snapshot_stats.success_snapshots, 2);
+        assert_eq!(
+            report
+                .latest_snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.id.as_str()),
+            Some("snapshot-report-2")
+        );
+        assert_eq!(report.daily_totals.len(), 2);
+        assert_eq!(report.daily_totals[0].usage_date, "2026-06-16");
+        assert_eq!(
+            report.daily_totals[0].source_snapshot_id,
+            "snapshot-report-2"
+        );
+        assert_eq!(report.daily_totals[0].text_total_tokens, 250);
+        assert_eq!(report.daily_totals[1].text_total_tokens, 300);
+        assert_eq!(report.client_totals.len(), 2);
+        assert_eq!(report.client_totals[0].client_id, "cli");
+        assert_eq!(report.client_totals[0].text_total_tokens, 300);
+        assert_eq!(report.client_totals[1].client_id, "codex");
+        assert_eq!(report.client_totals[1].text_total_tokens, 250);
+        assert_eq!(report.model_totals[0].model, "gpt-b");
+        assert_eq!(report.model_totals[0].turns, 3);
+        assert_eq!(report.latest_usage_windows.len(), 2);
+        assert_eq!(
+            report.latest_usage_windows[0].source_snapshot_id,
+            "snapshot-report-2"
+        );
+        assert_eq!(report.latest_usage_windows[0].used_percent, Some(40.0));
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    fn write_report_fixture_snapshot(
+        db_path: &Path,
+        snapshot_id: &str,
+        collected_at_ms: i64,
+        rows: Vec<(&str, i64, i64, &str, &str)>,
+        windows: Vec<(&str, f64)>,
+    ) {
+        let sample_id = format!("sample-{snapshot_id}");
+        let snapshot = NewSnapshot {
+            id: snapshot_id.to_string(),
+            collected_at_ms,
+            account_id: Some("acct_report".to_string()),
+            credential_status: "valid".to_string(),
+            overall_status: "success".to_string(),
+            created_at_ms: collected_at_ms,
+        };
+        let samples = vec![NewEndpointSample {
+            id: sample_id.clone(),
+            snapshot_id: snapshot_id.to_string(),
+            endpoint_key: "daily_workspace_usage".to_string(),
+            method: "GET".to_string(),
+            url: "https://example.test/daily".to_string(),
+            status_code: Some(200),
+            duration_ms: 10,
+            ok: true,
+            raw_json: None,
+            error: None,
+            parser_name: "daily_workspace_usage".to_string(),
+            parser_version: 1,
+            schema_hash: None,
+            collected_at_ms,
+        }];
+        let mut projection = NewSnapshotProjection::default();
+
+        for (usage_date, total_tokens, turns, client_id, model) in rows {
+            projection.daily_usage_rows.push(report_daily_row(
+                snapshot_id,
+                &sample_id,
+                usage_date,
+                total_tokens,
+                turns,
+            ));
+            projection.daily_client_rows.push(report_client_row(
+                snapshot_id,
+                &sample_id,
+                usage_date,
+                client_id,
+                total_tokens,
+                turns,
+            ));
+            projection.daily_model_rows.push(NewDailyModelRow {
+                snapshot_id: snapshot_id.to_string(),
+                endpoint_sample_id: sample_id.clone(),
+                usage_date: usage_date.to_string(),
+                model: model.to_string(),
+                users: 1,
+                threads: 1,
+                turns,
+                credits: turns as f64,
+                parser_version: 1,
+            });
+        }
+
+        for (window_key, used_percent) in windows {
+            projection.usage_windows.push(NewUsageWindow {
+                snapshot_id: snapshot_id.to_string(),
+                endpoint_sample_id: sample_id.clone(),
+                window_key: window_key.to_string(),
+                used_percent: Some(used_percent),
+                limit_window_seconds: Some(18_000),
+                reset_at: None,
+                reset_at_ms: None,
+                reset_after_seconds: None,
+                parser_version: 1,
+            });
+        }
+
+        write_snapshot(db_path, &snapshot, &samples, &projection).expect("write report fixture");
+    }
+
+    fn report_daily_row(
+        snapshot_id: &str,
+        sample_id: &str,
+        usage_date: &str,
+        total_tokens: i64,
+        turns: i64,
+    ) -> NewDailyUsageRow {
+        NewDailyUsageRow {
+            snapshot_id: snapshot_id.to_string(),
+            endpoint_sample_id: sample_id.to_string(),
+            usage_date: usage_date.to_string(),
+            users: 1,
+            threads: 1,
+            turns,
+            credits: turns as f64,
+            uncached_text_input_tokens: total_tokens / 2,
+            cached_text_input_tokens: 0,
+            text_output_tokens: total_tokens - total_tokens / 2,
+            text_total_tokens: total_tokens,
+            parser_version: 1,
+        }
+    }
+
+    fn report_client_row(
+        snapshot_id: &str,
+        sample_id: &str,
+        usage_date: &str,
+        client_id: &str,
+        total_tokens: i64,
+        turns: i64,
+    ) -> NewDailyClientRow {
+        NewDailyClientRow {
+            snapshot_id: snapshot_id.to_string(),
+            endpoint_sample_id: sample_id.to_string(),
+            usage_date: usage_date.to_string(),
+            client_id: client_id.to_string(),
+            users: 1,
+            threads: 1,
+            turns,
+            credits: turns as f64,
+            uncached_text_input_tokens: total_tokens / 2,
+            cached_text_input_tokens: 0,
+            text_output_tokens: total_tokens - total_tokens / 2,
+            text_total_tokens: total_tokens,
+            parser_version: 1,
+        }
     }
 
     fn temp_database_path(file_name: &str) -> PathBuf {
