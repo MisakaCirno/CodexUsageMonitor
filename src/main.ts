@@ -950,6 +950,22 @@ app.innerHTML = `
                 <select id="setting-active-price"></select>
               </label>
               <label class="field-row">
+                <span>profile 名称</span>
+                <input id="setting-price-label" type="text" />
+              </label>
+              <label class="field-row">
+                <span>input $/M</span>
+                <input id="setting-price-input" type="number" min="0" step="0.0001" />
+              </label>
+              <label class="field-row">
+                <span>cached input $/M</span>
+                <input id="setting-price-cached" type="number" min="0" step="0.0001" />
+              </label>
+              <label class="field-row">
+                <span>output $/M</span>
+                <input id="setting-price-output" type="number" min="0" step="0.0001" />
+              </label>
+              <label class="field-row">
                 <span>周额度最小观测 tokens</span>
                 <input id="setting-weekly-min-tokens" type="number" min="1" />
               </label>
@@ -1071,6 +1087,10 @@ const settingsEstimateAlertInput = document.querySelector<HTMLInputElement>("#se
 const settingsRefreshIntervalInput = document.querySelector<HTMLInputElement>("#setting-refresh-interval")!;
 const settingsRetentionDaysInput = document.querySelector<HTMLInputElement>("#setting-retention-days")!;
 const settingsActivePriceSelect = document.querySelector<HTMLSelectElement>("#setting-active-price")!;
+const settingsPriceLabelInput = document.querySelector<HTMLInputElement>("#setting-price-label")!;
+const settingsPriceInputInput = document.querySelector<HTMLInputElement>("#setting-price-input")!;
+const settingsPriceCachedInput = document.querySelector<HTMLInputElement>("#setting-price-cached")!;
+const settingsPriceOutputInput = document.querySelector<HTMLInputElement>("#setting-price-output")!;
 const settingsWeeklyMinTokensInput = document.querySelector<HTMLInputElement>("#setting-weekly-min-tokens")!;
 const settingsWeeklyFallbackTotalInput = document.querySelector<HTMLInputElement>("#setting-weekly-fallback-total")!;
 const settingsPrimaryAlertThresholdInput = document.querySelector<HTMLInputElement>("#setting-primary-alert-threshold")!;
@@ -1092,6 +1112,7 @@ let settingsLoaded = false;
 let latestSnapshots: SnapshotSummary[] = [];
 let selectedSnapshotId: string | null = null;
 let currentSettingsState: SettingsState | null = null;
+let editingPriceProfileId: string | null = null;
 
 viewTabNodes.forEach((node) => {
   node.addEventListener("click", () => {
@@ -1142,6 +1163,15 @@ reportExportCsvButton.addEventListener("click", () => {
 settingsFormNode.addEventListener("submit", (event) => {
   event.preventDefault();
   void saveSettings();
+});
+
+settingsActivePriceSelect.addEventListener("change", () => {
+  if (currentSettingsState) {
+    persistCurrentPriceProfileDraft();
+    currentSettingsState.settings.activePriceProfileId = settingsActivePriceSelect.value
+      || currentSettingsState.settings.activePriceProfileId;
+    populatePriceProfileForm(currentSettingsState.settings);
+  }
 });
 
 settingsResetButton.addEventListener("click", () => {
@@ -1732,7 +1762,31 @@ function renderSettings(state: SettingsState, storageStatus: StorageMaintenanceS
       ${escapeHtml(profile.label)}
     </option>
   `).join("");
+  populatePriceProfileForm(settings);
   settingsDetailNode.innerHTML = renderSettingsDetail(state, storageStatus);
+}
+
+function populatePriceProfileForm(settings: AppSettings): void {
+  const profile = findPriceProfile(settings, settingsActivePriceSelect.value || settings.activePriceProfileId);
+  editingPriceProfileId = profile?.id ?? null;
+  settingsPriceLabelInput.value = profile?.label ?? "";
+  settingsPriceInputInput.value = profile ? String(profile.inputPerMillion) : "";
+  settingsPriceCachedInput.value = profile ? String(profile.cachedInputPerMillion) : "";
+  settingsPriceOutputInput.value = profile ? String(profile.outputPerMillion) : "";
+}
+
+function persistCurrentPriceProfileDraft(): void {
+  if (!currentSettingsState || !editingPriceProfileId) return;
+  currentSettingsState.settings.priceProfiles = priceProfilesFromForm(
+    currentSettingsState.settings.priceProfiles,
+    editingPriceProfileId
+  );
+}
+
+function findPriceProfile(settings: AppSettings, profileId: string): PriceProfileSetting | undefined {
+  return settings.priceProfiles.find((profile) => profile.id === profileId)
+    ?? settings.priceProfiles.find((profile) => profile.id === settings.activePriceProfileId)
+    ?? settings.priceProfiles[0];
 }
 
 function renderSettingsDetail(state: SettingsState, storageStatus: StorageMaintenanceStatus): string {
@@ -1764,6 +1818,7 @@ function renderSettingsDetail(state: SettingsState, storageStatus: StorageMainte
         <thead>
           <tr>
             <th>profile</th>
+            <th>id</th>
             <th>input/M</th>
             <th>cached/M</th>
             <th>output/M</th>
@@ -1772,7 +1827,8 @@ function renderSettingsDetail(state: SettingsState, storageStatus: StorageMainte
         <tbody>
           ${state.settings.priceProfiles.map((profile) => `
             <tr>
-              <td>${escapeHtml(profile.label)}</td>
+              <td>${escapeHtml(profile.label)}${profile.id === state.settings.activePriceProfileId ? " · active" : ""}</td>
+              <td class="mono-cell">${escapeHtml(profile.id)}</td>
               <td>${formatCurrency(profile.inputPerMillion)}</td>
               <td>${formatCurrency(profile.cachedInputPerMillion)}</td>
               <td>${formatCurrency(profile.outputPerMillion)}</td>
@@ -2937,6 +2993,7 @@ function sumReportDailyRows(rows: ReportDailyUsageTotal[]): Totals {
 }
 
 function settingsFromForm(previous: AppSettings): AppSettings {
+  const activePriceProfileId = settingsActivePriceSelect.value || previous.activePriceProfileId;
   return {
     ...previous,
     codexAuthPathOverride: normalizedInputValue(settingsAuthPathInput.value),
@@ -2950,7 +3007,8 @@ function settingsFromForm(previous: AppSettings): AppSettings {
       ? null
       : readNumberInput(settingsRetentionDaysInput, previous.historyRetentionDays ?? 180),
     saveRawResponses: settingsSaveRawInput.checked,
-    activePriceProfileId: settingsActivePriceSelect.value || previous.activePriceProfileId,
+    activePriceProfileId,
+    priceProfiles: priceProfilesFromForm(previous.priceProfiles, activePriceProfileId),
     weeklyQuota: {
       ...previous.weeklyQuota,
       enabled: settingsWeeklyQuotaEnabledInput.checked,
@@ -2967,9 +3025,31 @@ function settingsFromForm(previous: AppSettings): AppSettings {
   };
 }
 
+function priceProfilesFromForm(
+  previousProfiles: PriceProfileSetting[],
+  activePriceProfileId: string
+): PriceProfileSetting[] {
+  const label = normalizedInputValue(settingsPriceLabelInput.value);
+  return previousProfiles.map((profile) => {
+    if (profile.id !== activePriceProfileId) return profile;
+
+    return {
+      ...profile,
+      label: label ?? profile.label,
+      inputPerMillion: readNonNegativeNumberInput(settingsPriceInputInput, profile.inputPerMillion),
+      cachedInputPerMillion: readNonNegativeNumberInput(settingsPriceCachedInput, profile.cachedInputPerMillion),
+      outputPerMillion: readNonNegativeNumberInput(settingsPriceOutputInput, profile.outputPerMillion)
+    };
+  });
+}
+
 function readNumberInput(input: HTMLInputElement, fallback: number): number {
   const value = Number(input.value);
   return Number.isFinite(value) ? value : fallback;
+}
+
+function readNonNegativeNumberInput(input: HTMLInputElement, fallback: number): number {
+  return Math.max(0, readNumberInput(input, fallback));
 }
 
 function readOptionalNumberInput(input: HTMLInputElement): number | null {

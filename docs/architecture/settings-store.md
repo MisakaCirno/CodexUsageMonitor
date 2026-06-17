@@ -100,6 +100,9 @@ effective_database_path
 - `price_profiles` drive API-equivalent cost estimates.
 - `active_price_profile_id` marks the price profile used by primary cost
   summaries.
+  The Settings UI can edit the active profile label and per-million token
+  prices. These values are user assumptions for API-equivalent reporting, not
+  live pricing fetched from OpenAI.
 - `weekly_quota` controls local weekly token quota estimation:
 
 ```text
