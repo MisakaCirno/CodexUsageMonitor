@@ -9,6 +9,7 @@ mod replay;
 mod scheduler;
 mod settings;
 mod storage;
+mod tray;
 
 use api_client::{CodexUsageResult, EndpointResult};
 use credentials::{CodexCredentials, CredentialStatus};
@@ -40,11 +41,14 @@ struct CodexDashboardResult {
 pub fn run() {
     tauri::Builder::default()
         .manage(scheduler::SchedulerState::default())
+        .manage(tray::AppExitState::default())
         .setup(|app| {
+            tray::setup(app)?;
             let scheduler_state = app.state::<scheduler::SchedulerState>().inner().clone();
             scheduler::start_if_configured(app.handle().clone(), scheduler_state);
             Ok(())
         })
+        .on_window_event(tray::handle_window_event)
         .invoke_handler(tauri::generate_handler![
             refresh_codex_usage,
             refresh_dashboard,

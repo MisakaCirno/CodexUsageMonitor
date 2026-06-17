@@ -15,6 +15,7 @@ mindmap
       Versioning
       Settings Store
       Background Scheduler
+      Tray Runtime
     Collection
       Credential Provider
       Endpoint Registry
@@ -50,6 +51,8 @@ mindmap
   - User-controlled paths, refresh options, retention, and price profiles
 - [Background Scheduler](./scheduler.md)
   - Periodic collection state, startup behavior, and scheduler commands
+- [Tray Runtime](./tray-runtime.md)
+  - System tray menu, close-to-tray behavior, and runtime entry points
 - Collection
   - [Credential Provider](./credential-provider.md)
   - [Endpoint Registry](./endpoint-registry.md)
