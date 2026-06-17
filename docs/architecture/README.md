@@ -19,6 +19,7 @@ mindmap
       Notification Center
       Tray Runtime
       Startup Runtime
+      Usage Trends
     Collection
       Credential Provider
       Endpoint Registry
@@ -64,6 +65,8 @@ mindmap
   - System tray menu, close-to-tray behavior, and runtime entry points
 - [Startup Runtime](./startup-runtime.md)
   - Autostart synchronization and start-minimized behavior
+- [Usage Trends](./usage-trends.md)
+  - Daily burn summaries and quota depletion estimates from cached history
 - Collection
   - [Credential Provider](./credential-provider.md)
   - [Endpoint Registry](./endpoint-registry.md)

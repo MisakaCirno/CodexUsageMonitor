@@ -753,7 +753,7 @@ fn default_price_profiles() -> Vec<PriceProfileConfig> {
         .collect()
 }
 
-fn date_to_epoch_ms(date: &str) -> Option<i64> {
+pub(crate) fn date_to_epoch_ms(date: &str) -> Option<i64> {
     let mut parts = date.split('-');
     let year = parts.next()?.parse::<i32>().ok()?;
     let month = parts.next()?.parse::<i32>().ok()?;

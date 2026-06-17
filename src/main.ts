@@ -385,6 +385,57 @@ type UsageReport = {
   modelTotals: ReportModelUsageTotal[];
 };
 
+type UsageTrends = {
+  generatedAtMs: number;
+  sampleDayCount: number;
+  firstDate: string | null;
+  lastDate: string | null;
+  totalTokens: number;
+  totalTurns: number;
+  activeDailyBurnTokens: number | null;
+  activeDailyBurnSampleDays: number;
+  recentWindows: TrendWindowSummary[];
+  quotaProjections: QuotaDepletionProjection[];
+  warnings: UsageTrendWarning[];
+};
+
+type TrendWindowSummary = {
+  windowKey: string;
+  label: string;
+  days: number;
+  firstDate: string | null;
+  lastDate: string | null;
+  totalTokens: number;
+  totalTurns: number;
+  avgTokensPerDay: number | null;
+  avgTurnsPerDay: number | null;
+};
+
+type QuotaDepletionProjection = {
+  windowKey: string;
+  usedPercent: number | null;
+  remainingPercent: number | null;
+  resetAtMs: number | null;
+  limitWindowSeconds: number | null;
+  usedTokens: number | null;
+  totalQuotaTokens: number | null;
+  remainingTokens: number | null;
+  dailyBurnTokens: number | null;
+  daysUntilEmpty: number | null;
+  projectedEmptyAtMs: number | null;
+  daysUntilReset: number | null;
+  projectedTokensUntilReset: number | null;
+  status: string;
+  confidence: string;
+  source: string;
+  warning: string | null;
+};
+
+type UsageTrendWarning = {
+  warningKey: string;
+  message: string;
+};
+
 type SavedUsageReportExport = {
   fileName: string;
   filePath: string;
@@ -730,6 +781,17 @@ app.innerHTML = `
             <div id="report-daily-chart" class="chart-wrap"></div>
           </article>
 
+          <article class="panel panel-wide">
+            <div class="panel-title">
+              <div>
+                <h2>耗尽时间估算</h2>
+                <p>基于去重后的历史 daily rows 与最新额度窗口</p>
+              </div>
+              ${sourceBadge("estimate", "本地推测")}
+            </div>
+            <div id="report-trend-panel"></div>
+          </article>
+
           <article class="panel">
             <div class="panel-title">
               <div>
@@ -991,6 +1053,7 @@ const reportStatusNode = document.querySelector<HTMLElement>("#report-status")!;
 const reportSummaryNode = document.querySelector<HTMLElement>("#report-summary")!;
 const reportDailySubtitleNode = document.querySelector<HTMLElement>("#report-daily-subtitle")!;
 const reportDailyChartNode = document.querySelector<HTMLElement>("#report-daily-chart")!;
+const reportTrendPanelNode = document.querySelector<HTMLElement>("#report-trend-panel")!;
 const reportWindowPanelNode = document.querySelector<HTMLElement>("#report-window-panel")!;
 const reportClientPanelNode = document.querySelector<HTMLElement>("#report-client-panel")!;
 const reportModelPanelNode = document.querySelector<HTMLElement>("#report-model-panel")!;
@@ -1292,13 +1355,15 @@ async function refreshReport(): Promise<void> {
   setReportBusy(true, "正在读取");
 
   try {
-    const report = await invoke<UsageReport>("get_usage_report", {
-      fromDate: normalizedInputValue(reportFromInput.value),
-      toDate: normalizedInputValue(reportToInput.value),
-      topN: Number(reportTopInput.value) || 10
-    });
+    const fromDate = normalizedInputValue(reportFromInput.value);
+    const toDate = normalizedInputValue(reportToInput.value);
+    const topN = Number(reportTopInput.value) || 10;
+    const [report, trends] = await Promise.all([
+      invoke<UsageReport>("get_usage_report", { fromDate, toDate, topN }),
+      invoke<UsageTrends>("get_usage_trends", { fromDate, toDate })
+    ]);
     reportLoaded = true;
-    renderReport(report);
+    renderReport(report, trends);
   } catch (error) {
     reportLoaded = false;
     reportStatusNode.textContent = "读取失败";
@@ -1311,6 +1376,7 @@ async function refreshReport(): Promise<void> {
       "error",
       [{ label: "打开历史", view: "history" }]
     );
+    reportTrendPanelNode.innerHTML = "";
     reportWindowPanelNode.innerHTML = "";
     reportClientPanelNode.innerHTML = "";
     reportModelPanelNode.innerHTML = "";
@@ -1505,7 +1571,7 @@ function renderDashboard(result: DashboardResult): void {
   remainingPanelNode.innerHTML = renderRemainingPanel(derived.remaining, derived.usageEstimate);
 }
 
-function renderReport(report: UsageReport): void {
+function renderReport(report: UsageReport, trends: UsageTrends): void {
   const dailyRows = report.dailyTotals.map(reportDailyToChartRow);
   const totals = sumReportDailyRows(report.dailyTotals);
   const successRate = report.snapshotStats.totalSnapshots > 0
@@ -1525,9 +1591,67 @@ function renderReport(report: UsageReport): void {
     metricCard("Latest Snapshot", report.latestSnapshot ? formatDateTime(report.latestSnapshot.collectedAtMs) : "-", report.latestSnapshot?.overallStatus ?? "none")
   ].join("");
   reportDailyChartNode.innerHTML = renderDailyChart(dailyRows);
+  reportTrendPanelNode.innerHTML = renderUsageTrends(trends);
   reportWindowPanelNode.innerHTML = renderReportWindows(report.latestUsageWindows);
   reportClientPanelNode.innerHTML = renderReportClients(report.clientTotals);
   reportModelPanelNode.innerHTML = renderReportModels(report.modelTotals);
+}
+
+function renderUsageTrends(trends: UsageTrends): string {
+  const fastWindow = trends.recentWindows.find((window) => window.windowKey === "recent_7_days");
+  const stableWindow = trends.recentWindows.find((window) => window.windowKey === "recent_30_days");
+
+  return `
+    <section class="projection-grid">
+      ${projectionMetric("sample_days", trends.sampleDayCount, formatNullableDateRange(trends.firstDate, trends.lastDate))}
+      ${projectionMetric("daily_burn", formatNullableCompact(trends.activeDailyBurnTokens), `${trends.activeDailyBurnSampleDays} day sample`)}
+      ${projectionMetric("7d_avg", formatNullableCompact(fastWindow?.avgTokensPerDay ?? null), `${formatCompact(fastWindow?.totalTokens ?? 0)} tokens`)}
+      ${projectionMetric("30d_avg", formatNullableCompact(stableWindow?.avgTokensPerDay ?? null), `${formatCompact(stableWindow?.totalTokens ?? 0)} tokens`)}
+      ${projectionMetric("total_tokens", formatCompact(trends.totalTokens), `${formatCompact(trends.totalTurns)} turns`)}
+      ${projectionMetric("generated", formatDateTime(trends.generatedAtMs), "projection time")}
+    </section>
+    ${trends.quotaProjections.length ? `
+      <div class="remaining-list">
+        ${trends.quotaProjections.map(renderQuotaProjection).join("")}
+      </div>
+    ` : renderEmpty("还没有可用于耗尽估算的额度窗口。")}
+    ${trends.warnings.length ? `
+      <div class="warning-list">
+        ${trends.warnings.map((warning) => `
+          <article class="warning-card">
+            <div>
+              <strong>${escapeHtml(warning.warningKey)}</strong>
+              <span>trend projection</span>
+            </div>
+            <p>${escapeHtml(warning.message)}</p>
+          </article>
+        `).join("")}
+      </div>
+    ` : ""}
+  `;
+}
+
+function renderQuotaProjection(projection: QuotaDepletionProjection): string {
+  const windowLabel = formatWindowLabel(projection.limitWindowSeconds, projection.windowKey);
+  const depletionText = projection.daysUntilEmpty === null
+    ? "无法估算耗尽时间"
+    : `${formatDays(projection.daysUntilEmpty)} 后耗尽`;
+  const resetText = projection.daysUntilReset === null
+    ? "reset -"
+    : `${formatDays(projection.daysUntilReset)} 后 reset`;
+  const warning = projection.warning
+    ? `<em>${escapeHtml(projection.warning)}</em>`
+    : `<em>${escapeHtml(`${resetText} · ${formatTrendStatus(projection.status)} · ${projection.confidence}`)}</em>`;
+
+  return `
+    <article class="remaining-row">
+      <span>${escapeHtml(windowLabel)} · ${escapeHtml(projection.windowKey)}</span>
+      <strong>${escapeHtml(depletionText)}</strong>
+      <em>剩余 ${escapeHtml(formatNullableCompact(projection.remainingTokens))} tokens · ${escapeHtml(formatNullablePercent(projection.remainingPercent))} · 日均 ${escapeHtml(formatNullableCompact(projection.dailyBurnTokens))}</em>
+      ${warning}
+      <em>quota ${escapeHtml(formatNullableCompact(projection.totalQuotaTokens))} · used ${escapeHtml(formatNullableCompact(projection.usedTokens))} · reset ${escapeHtml(formatDateTime(projection.resetAtMs))} · ${escapeHtml(projection.source)}</em>
+    </article>
+  `;
 }
 
 function renderReportWindows(windows: ReportUsageWindow[]): string {
@@ -3000,6 +3124,11 @@ function formatDateRange(rows: DailyRow[]): string {
   return `${rows[0].date} - ${rows[rows.length - 1].date}`;
 }
 
+function formatNullableDateRange(firstDate: string | null, lastDate: string | null): string {
+  if (!firstDate || !lastDate) return "-";
+  return `${firstDate} - ${lastDate}`;
+}
+
 function formatReportRange(range: UsageReportRange): string {
   const from = range.fromDate ?? "begin";
   const to = range.toDate ?? "latest";
@@ -3016,6 +3145,34 @@ function formatCompact(value: number): string {
     notation: "compact",
     maximumFractionDigits: 1
   }).format(value);
+}
+
+function formatNullableCompact(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "-";
+  return formatCompact(value);
+}
+
+function formatDays(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "-";
+  if (value < 1) {
+    return `${Math.max(0, value * 24).toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 小时`;
+  }
+  return `${value.toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 天`;
+}
+
+function formatTrendStatus(status: string): string {
+  switch (status) {
+    case "depleted":
+      return "可能已耗尽";
+    case "may_deplete_before_reset":
+      return "可能早于 reset 耗尽";
+    case "likely_safe_until_reset":
+      return "预计可撑到 reset";
+    case "projected":
+      return "已估算";
+    default:
+      return status;
+  }
 }
 
 function formatNumber(value: number): string {

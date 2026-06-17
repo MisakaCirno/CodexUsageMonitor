@@ -13,6 +13,7 @@ mod settings;
 mod startup;
 mod storage;
 mod tray;
+mod trends;
 
 use api_client::{CodexUsageResult, EndpointResult};
 use credentials::{CodexCredentials, CredentialStatus};
@@ -92,6 +93,7 @@ pub fn run() {
             list_collection_runs,
             get_snapshot_detail,
             get_usage_report,
+            get_usage_trends,
             export_usage_report,
             save_usage_report_export
         ])
@@ -226,6 +228,29 @@ fn get_usage_report(
             top_n: top_n.unwrap_or(10),
         },
     )
+}
+
+#[tauri::command]
+fn get_usage_trends(
+    app: tauri::AppHandle,
+    from_date: Option<String>,
+    to_date: Option<String>,
+) -> Result<trends::UsageTrends, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    let report = storage::get_usage_report(
+        &db_path,
+        storage::UsageReportQuery {
+            from_date,
+            to_date,
+            top_n: 1,
+        },
+    )?;
+    Ok(trends::build_usage_trends(
+        &report.daily_totals,
+        &report.latest_usage_windows,
+        now_ms(),
+    ))
 }
 
 #[tauri::command]
