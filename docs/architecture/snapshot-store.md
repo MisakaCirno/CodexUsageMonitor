@@ -67,11 +67,16 @@ Implemented in v2:
 - Store parser warnings.
 - Store selected derived metric snapshots with formula versions.
 
+Implemented after v2:
+
+- Route schema initialization through [Schema Migrations](./schema-migrations.md).
+- Migrate empty and v1 databases to the latest supported version.
+- Reject databases with a newer unsupported SQLite `user_version`.
+
 Dashboard refresh is not blocked by storage failure. If writing fails, the
 dashboard still returns live API data and includes `storageError`.
 
 ## Future Work
 
-- Add migrations beyond `PRAGMA user_version`.
 - Add replay commands for historical raw samples.
 - Add chart/report query APIs backed by structured tables.

@@ -47,6 +47,10 @@ SnapshotStore
   -> stores raw endpoint samples
   -> stores parsed rows and derived metric snapshots
 
+SchemaMigrations
+  -> upgrades SQLite user_version in order
+  -> rejects newer unsupported database versions
+
 Parser
   -> turns raw JSON into structured rows
   -> emits warnings instead of failing hard on missing optional fields
@@ -232,3 +236,4 @@ This keeps collection useful even when ChatGPT backend responses drift.
 7. Add `SnapshotProjector`.
 8. Add history view backed by stored snapshots.
 9. Add `SettingsStore`.
+10. Add `SchemaMigrations`.

@@ -1,5 +1,6 @@
 mod endpoints;
 mod metrics;
+mod migrations;
 mod parsers;
 mod projector;
 mod settings;

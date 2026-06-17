@@ -23,6 +23,7 @@ mindmap
       Snapshot Projector
       Derived Metric Engine
     Storage
+      Schema Migrations
       Snapshot Store
       Raw Endpoint Samples
       Structured Parsed Rows
@@ -53,6 +54,7 @@ mindmap
   - [Snapshot Projector](./snapshot-projector.md)
   - [Derived Metric Engine](./derived-metric-engine.md)
 - Storage
+  - [Schema Migrations](./schema-migrations.md)
   - [Snapshot Store](./snapshot-store.md)
   - [SQLite Schema Draft](./storage-schema.sql)
 - Product Surfaces
