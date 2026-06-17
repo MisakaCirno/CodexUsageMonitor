@@ -29,6 +29,12 @@ these two are the product-critical collection set for now.
 SettingsStore
   -> reads and writes user configuration
   -> resolves effective auth and database paths
+  -> feeds scheduler, collection, and metric settings
+
+BackgroundScheduler
+  -> starts periodic collection from saved settings
+  -> calls the same dashboard collection path as manual refresh
+  -> reports in-memory scheduler status for tray or settings UI
 
 CredentialProvider
   -> reads Codex auth.json
@@ -73,6 +79,7 @@ DerivedMetricEngine
 ```text
 Codex auth.json
   -> SettingsStore
+  -> BackgroundScheduler or Manual Refresh
   -> CredentialProvider
   -> EndpointRegistry
   -> ApiClient
@@ -242,3 +249,4 @@ This keeps collection useful even when ChatGPT backend responses drift.
 9. Add `SettingsStore`.
 10. Add `SchemaMigrations`.
 11. Add `ReplayReproject`.
+12. Add `BackgroundScheduler`.

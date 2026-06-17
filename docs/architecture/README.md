@@ -14,6 +14,7 @@ mindmap
       Data Flow
       Versioning
       Settings Store
+      Background Scheduler
     Collection
       Credential Provider
       Endpoint Registry
@@ -46,6 +47,8 @@ mindmap
   - Initial build order
 - [Settings Store](./settings-store.md)
   - User-controlled paths, refresh options, retention, and price profiles
+- [Background Scheduler](./scheduler.md)
+  - Periodic collection state, startup behavior, and scheduler commands
 - Collection
   - [Credential Provider](./credential-provider.md)
   - [Endpoint Registry](./endpoint-registry.md)

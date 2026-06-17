@@ -4,6 +4,7 @@ mod migrations;
 mod parsers;
 mod projector;
 mod replay;
+mod scheduler;
 mod settings;
 mod storage;
 
@@ -18,6 +19,7 @@ use std::{
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tauri::Manager;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -138,9 +140,19 @@ struct CodexRateLimitWindow {
 
 pub fn run() {
     tauri::Builder::default()
+        .manage(scheduler::SchedulerState::default())
+        .setup(|app| {
+            let scheduler_state = app.state::<scheduler::SchedulerState>().inner().clone();
+            scheduler::start_if_configured(app.handle().clone(), scheduler_state);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             refresh_codex_usage,
             refresh_dashboard,
+            scheduler_status,
+            start_scheduler,
+            stop_scheduler,
+            run_scheduler_now,
             storage_foundation_status,
             get_settings,
             save_settings,
@@ -167,9 +179,17 @@ fn get_settings(app: tauri::AppHandle) -> Result<settings::SettingsState, String
 #[tauri::command]
 fn save_settings(
     app: tauri::AppHandle,
+    scheduler_state: tauri::State<scheduler::SchedulerState>,
     app_settings: settings::AppSettings,
 ) -> Result<settings::SettingsState, String> {
-    settings::save_settings(&app, app_settings)
+    let settings_state = settings::save_settings(&app, app_settings)?;
+    scheduler::configure_with_settings(
+        app,
+        scheduler_state.inner().clone(),
+        &settings_state.settings,
+        false,
+    )?;
+    Ok(settings_state)
 }
 
 #[tauri::command]
@@ -221,12 +241,42 @@ fn get_snapshot_detail(
 
 #[tauri::command]
 async fn refresh_dashboard(app: tauri::AppHandle) -> CodexDashboardResult {
-    let app_settings = match settings::load_settings(&app) {
+    collect_dashboard(&app).await
+}
+
+#[tauri::command]
+fn scheduler_status(state: tauri::State<scheduler::SchedulerState>) -> scheduler::SchedulerStatus {
+    scheduler::status(state.inner())
+}
+
+#[tauri::command]
+fn start_scheduler(
+    app: tauri::AppHandle,
+    state: tauri::State<scheduler::SchedulerState>,
+) -> Result<scheduler::SchedulerStatus, String> {
+    scheduler::start(app, state.inner().clone())
+}
+
+#[tauri::command]
+fn stop_scheduler(state: tauri::State<scheduler::SchedulerState>) -> scheduler::SchedulerStatus {
+    scheduler::stop(state.inner())
+}
+
+#[tauri::command]
+async fn run_scheduler_now(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, scheduler::SchedulerState>,
+) -> Result<scheduler::SchedulerRunResult, String> {
+    scheduler::run_now(app, state.inner().clone()).await
+}
+
+pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardResult {
+    let app_settings = match settings::load_settings(app) {
         Ok(settings) => settings,
         Err(error) => {
             let credentials = settings_error_credentials(error);
             return finalize_dashboard(
-                &app,
+                app,
                 &settings::AppSettings::default(),
                 &credentials,
                 empty_endpoint_result(&WHAM_USAGE, credentials.message.clone()),
@@ -242,7 +292,7 @@ async fn refresh_dashboard(app: tauri::AppHandle) -> CodexDashboardResult {
         CredentialStatus::Valid | CredentialStatus::Expired
     ) {
         return finalize_dashboard(
-            &app,
+            app,
             &app_settings,
             &credentials,
             empty_endpoint_result(&WHAM_USAGE, credentials.message.clone()),
@@ -256,7 +306,7 @@ async fn refresh_dashboard(app: tauri::AppHandle) -> CodexDashboardResult {
         _ => {
             let error = Some("Codex OAuth access_token is empty.".to_string());
             return finalize_dashboard(
-                &app,
+                app,
                 &app_settings,
                 &credentials,
                 empty_endpoint_result(&WHAM_USAGE, error.clone()),
@@ -284,7 +334,7 @@ async fn refresh_dashboard(app: tauri::AppHandle) -> CodexDashboardResult {
     .await;
 
     finalize_dashboard(
-        &app,
+        app,
         &app_settings,
         &credentials,
         usage,
@@ -918,7 +968,7 @@ fn epoch_to_ms(value: Option<i64>) -> Option<i64> {
     })
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

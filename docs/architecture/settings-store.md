@@ -29,6 +29,7 @@ Those are handled by separate modules.
 schema_version
 codex_auth_path_override
 database_path_override
+auto_refresh_enabled
 collect_on_startup
 auto_refresh_interval_minutes
 history_retention_days
@@ -83,6 +84,9 @@ effective_database_path
 - `refresh_dashboard` reads settings before collecting.
 - `refresh_codex_usage` reads settings before collecting.
 - `list_snapshots` and `get_snapshot_detail` use the effective database path.
+- `save_settings` applies scheduler enable/disable and interval changes.
+- `BackgroundScheduler` consumes `auto_refresh_enabled`, `collect_on_startup`,
+  and `auto_refresh_interval_minutes`.
 - `save_raw_responses = false` stores structured projections without raw JSON.
 - `price_profiles` drive API-equivalent cost estimates.
 
@@ -100,7 +104,5 @@ Current code lives in [settings.rs](../../src-tauri/src/settings.rs).
 ## Future Work
 
 - Add a simple settings view.
-- Let Scheduler consume `collect_on_startup` and
-  `auto_refresh_interval_minutes`.
 - Let retention cleanup consume `history_retention_days`.
 - Add import/export for settings backup.
