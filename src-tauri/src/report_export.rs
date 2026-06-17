@@ -1,7 +1,12 @@
 use serde::Serialize;
 use std::{fs, path::Path};
 
-use crate::storage::{UsageReport, UsageReportRange};
+use crate::{
+    storage::{UsageReport, UsageReportRange},
+    trends::UsageTrends,
+};
+
+const TREND_CSV_FIELD_COUNT: usize = 16;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,20 +25,29 @@ pub struct SavedUsageReportExport {
     pub byte_count: u64,
 }
 
+#[allow(dead_code)]
 pub fn export_usage_report(
     report: &UsageReport,
+    format: &str,
+) -> Result<UsageReportExport, String> {
+    export_usage_report_with_trends(report, None, format)
+}
+
+pub fn export_usage_report_with_trends(
+    report: &UsageReport,
+    trends: Option<&UsageTrends>,
     format: &str,
 ) -> Result<UsageReportExport, String> {
     match format {
         "markdown" => Ok(UsageReportExport {
             file_name: export_file_name(&report.range, "md"),
             mime_type: "text/markdown;charset=utf-8".to_string(),
-            content: export_markdown(report),
+            content: export_markdown(report, trends),
         }),
         "csv" => Ok(UsageReportExport {
             file_name: export_file_name(&report.range, "csv"),
             mime_type: "text/csv;charset=utf-8".to_string(),
-            content: export_csv(report),
+            content: export_csv(report, trends),
         }),
         other => Err(format!(
             "Unsupported report export format '{other}'. Expected 'markdown' or 'csv'."
@@ -41,12 +55,30 @@ pub fn export_usage_report(
     }
 }
 
+#[allow(dead_code)]
 pub fn save_usage_report_export(
     report: &UsageReport,
     format: &str,
     export_dir: &Path,
 ) -> Result<SavedUsageReportExport, String> {
     let export = export_usage_report(report, format)?;
+    save_export_file(export, export_dir)
+}
+
+pub fn save_usage_report_export_with_trends(
+    report: &UsageReport,
+    trends: Option<&UsageTrends>,
+    format: &str,
+    export_dir: &Path,
+) -> Result<SavedUsageReportExport, String> {
+    let export = export_usage_report_with_trends(report, trends, format)?;
+    save_export_file(export, export_dir)
+}
+
+fn save_export_file(
+    export: UsageReportExport,
+    export_dir: &Path,
+) -> Result<SavedUsageReportExport, String> {
     fs::create_dir_all(export_dir).map_err(|error| {
         format!(
             "Failed to create report export directory '{}': {error}",
@@ -73,7 +105,7 @@ pub fn save_usage_report_export(
     })
 }
 
-fn export_markdown(report: &UsageReport) -> String {
+fn export_markdown(report: &UsageReport, trends: Option<&UsageTrends>) -> String {
     let mut output = String::new();
     let success_percent = percent_ratio(
         report.snapshot_stats.success_snapshots,
@@ -130,6 +162,10 @@ fn export_markdown(report: &UsageReport) -> String {
             ));
         }
         output.push('\n');
+    }
+
+    if let Some(trends) = trends {
+        push_trends_markdown(&mut output, trends);
     }
 
     output.push_str("## Daily Totals\n\n");
@@ -197,11 +233,80 @@ fn export_markdown(report: &UsageReport) -> String {
     output
 }
 
+fn push_trends_markdown(output: &mut String, trends: &UsageTrends) {
+    output.push_str("## Usage Trends\n\n");
+    output.push_str("| Metric | Value |\n");
+    output.push_str("| --- | ---: |\n");
+    output.push_str(&format!("| Sample days | {} |\n", trends.sample_day_count));
+    output.push_str(&format!("| Total tokens | {} |\n", trends.total_tokens));
+    output.push_str(&format!("| Total turns | {} |\n", trends.total_turns));
+    output.push_str(&format!(
+        "| Active daily burn tokens | {} |\n\n",
+        optional_f64(trends.active_daily_burn_tokens)
+    ));
+
+    output.push_str("### Recent Windows\n\n");
+    if trends.recent_windows.is_empty() {
+        output.push_str("_No trend windows._\n\n");
+    } else {
+        output.push_str("| Window | Days | First Date | Last Date | Tokens | Avg Tokens/Day | Avg Turns/Day |\n");
+        output.push_str("| --- | ---: | --- | --- | ---: | ---: | ---: |\n");
+        for window in &trends.recent_windows {
+            output.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} |\n",
+                markdown_cell(&window.window_key),
+                window.days,
+                optional_str(window.first_date.as_deref()),
+                optional_str(window.last_date.as_deref()),
+                window.total_tokens,
+                optional_f64(window.avg_tokens_per_day),
+                optional_f64(window.avg_turns_per_day)
+            ));
+        }
+        output.push('\n');
+    }
+
+    output.push_str("### Quota Depletion Projections\n\n");
+    if trends.quota_projections.is_empty() {
+        output.push_str("_No quota projections._\n\n");
+    } else {
+        output.push_str("| Window | Remaining Percent | Remaining Tokens | Daily Burn | Empty In Days | Reset In Days | Status | Confidence | Source |\n");
+        output.push_str("| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |\n");
+        for projection in &trends.quota_projections {
+            output.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+                markdown_cell(&projection.window_key),
+                optional_percent(projection.remaining_percent),
+                optional_f64(projection.remaining_tokens),
+                optional_f64(projection.daily_burn_tokens),
+                optional_f64(projection.days_until_empty),
+                optional_f64(projection.days_until_reset),
+                markdown_cell(&projection.status),
+                markdown_cell(&projection.confidence),
+                markdown_cell(&projection.source)
+            ));
+        }
+        output.push('\n');
+    }
+
+    if !trends.warnings.is_empty() {
+        output.push_str("### Trend Warnings\n\n");
+        for warning in &trends.warnings {
+            output.push_str(&format!(
+                "- **{}**: {}\n",
+                markdown_cell(&warning.warning_key),
+                markdown_cell(&warning.message)
+            ));
+        }
+        output.push('\n');
+    }
+}
+
 fn display_path(path: &Path) -> String {
     path.display().to_string()
 }
 
-fn export_csv(report: &UsageReport) -> String {
+fn export_csv(report: &UsageReport, trends: Option<&UsageTrends>) -> String {
     let mut output = String::new();
     push_csv_row(
         &mut output,
@@ -228,11 +333,27 @@ fn export_csv(report: &UsageReport) -> String {
             "text_output_tokens",
             "text_total_tokens",
             "parser_version",
+            "trend_key",
+            "trend_label",
+            "avg_tokens_per_day",
+            "avg_turns_per_day",
+            "remaining_percent",
+            "remaining_tokens",
+            "total_quota_tokens",
+            "daily_burn_tokens",
+            "days_until_empty",
+            "projected_empty_at_ms",
+            "days_until_reset",
+            "projected_tokens_until_reset",
+            "status",
+            "confidence",
+            "source",
+            "warning",
         ],
     );
 
     for row in &report.daily_totals {
-        push_csv_row(
+        push_csv_base_row(
             &mut output,
             &[
                 "daily",
@@ -262,7 +383,7 @@ fn export_csv(report: &UsageReport) -> String {
     }
 
     for row in &report.client_totals {
-        push_csv_row(
+        push_csv_base_row(
             &mut output,
             &[
                 "client",
@@ -292,7 +413,7 @@ fn export_csv(report: &UsageReport) -> String {
     }
 
     for row in &report.model_totals {
-        push_csv_row(
+        push_csv_base_row(
             &mut output,
             &[
                 "model",
@@ -322,7 +443,7 @@ fn export_csv(report: &UsageReport) -> String {
     }
 
     for row in &report.latest_usage_windows {
-        push_csv_row(
+        push_csv_base_row(
             &mut output,
             &[
                 "usage_window",
@@ -351,7 +472,157 @@ fn export_csv(report: &UsageReport) -> String {
         );
     }
 
+    if let Some(trends) = trends {
+        push_trends_csv(&mut output, trends);
+    }
+
     output
+}
+
+fn push_csv_base_row(output: &mut String, fields: &[&str]) {
+    let mut row = fields.to_vec();
+    row.extend([""; TREND_CSV_FIELD_COUNT]);
+    push_csv_row(output, &row);
+}
+
+fn push_trends_csv(output: &mut String, trends: &UsageTrends) {
+    for row in &trends.recent_windows {
+        push_csv_row(
+            output,
+            &[
+                "trend_window",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                &row.days.to_string(),
+                optional_str(row.first_date.as_deref()),
+                optional_str(row.last_date.as_deref()),
+                "",
+                "",
+                "",
+                "",
+                "",
+                &row.total_turns.to_string(),
+                "",
+                "",
+                "",
+                "",
+                &row.total_tokens.to_string(),
+                "",
+                &row.window_key,
+                &row.label,
+                &optional_f64(row.avg_tokens_per_day),
+                &optional_f64(row.avg_turns_per_day),
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ],
+        );
+    }
+
+    for projection in &trends.quota_projections {
+        push_csv_row(
+            output,
+            &[
+                "quota_projection",
+                "",
+                "",
+                "",
+                &projection.window_key,
+                "",
+                "",
+                "",
+                "",
+                "",
+                &optional_f64(projection.used_percent),
+                &optional_i64(projection.limit_window_seconds),
+                &optional_i64(projection.reset_at_ms),
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                &projection.window_key,
+                "",
+                "",
+                "",
+                &optional_f64(projection.remaining_percent),
+                &optional_f64(projection.remaining_tokens),
+                &optional_f64(projection.total_quota_tokens),
+                &optional_f64(projection.daily_burn_tokens),
+                &optional_f64(projection.days_until_empty),
+                &optional_i64(projection.projected_empty_at_ms),
+                &optional_f64(projection.days_until_reset),
+                &optional_f64(projection.projected_tokens_until_reset),
+                &projection.status,
+                &projection.confidence,
+                &projection.source,
+                optional_str(projection.warning.as_deref()),
+            ],
+        );
+    }
+
+    for warning in &trends.warnings {
+        push_csv_row(
+            output,
+            &[
+                "trend_warning",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                &warning.warning_key,
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                &warning.message,
+            ],
+        );
+    }
 }
 
 fn push_csv_row(output: &mut String, fields: &[&str]) {
@@ -406,6 +677,10 @@ fn optional_f64(value: Option<f64>) -> String {
     value.map(decimal).unwrap_or_default()
 }
 
+fn optional_str(value: Option<&str>) -> &str {
+    value.unwrap_or("-")
+}
+
 fn optional_percent(value: Option<f64>) -> String {
     value
         .map(|value| format!("{}%", decimal(value)))
@@ -431,9 +706,12 @@ fn decimal(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::{
-        ReportClientUsageTotal, ReportDailyUsageTotal, ReportModelUsageTotal, ReportSnapshotStats,
-        ReportUsageWindow, UsageReport, UsageReportRange,
+    use crate::{
+        storage::{
+            ReportClientUsageTotal, ReportDailyUsageTotal, ReportModelUsageTotal,
+            ReportSnapshotStats, ReportUsageWindow, UsageReport, UsageReportRange,
+        },
+        trends::{QuotaDepletionProjection, TrendWindowSummary, UsageTrendWarning, UsageTrends},
     };
     use std::{env, fs};
 
@@ -466,6 +744,22 @@ mod tests {
         assert!(exported.content.contains("daily,2026-06-17"));
         assert!(exported.content.contains("\"codex,cli\""));
         assert!(exported.content.contains("usage_window"));
+    }
+
+    #[test]
+    fn exports_trend_sections_when_provided() {
+        let report = fixture_report();
+        let trends = fixture_trends();
+        let markdown =
+            export_usage_report_with_trends(&report, Some(&trends), "markdown").expect("markdown");
+        let csv = export_usage_report_with_trends(&report, Some(&trends), "csv").expect("csv");
+
+        assert!(markdown.content.contains("## Usage Trends"));
+        assert!(markdown.content.contains("recent_7_days"));
+        assert!(markdown.content.contains("may_deplete_before_reset"));
+        assert!(csv.content.contains("trend_window"));
+        assert!(csv.content.contains("quota_projection"));
+        assert!(csv.content.contains("days_until_empty"));
     }
 
     #[test]
@@ -558,6 +852,53 @@ mod tests {
                 threads: 2,
                 turns: 3,
                 credits: 4.5,
+            }],
+        }
+    }
+
+    fn fixture_trends() -> UsageTrends {
+        UsageTrends {
+            generated_at_ms: 1_800_086_400_000,
+            sample_day_count: 1,
+            first_date: Some("2026-06-17".to_string()),
+            last_date: Some("2026-06-17".to_string()),
+            total_tokens: 300,
+            total_turns: 3,
+            active_daily_burn_tokens: Some(300.0),
+            active_daily_burn_sample_days: 1,
+            recent_windows: vec![TrendWindowSummary {
+                window_key: "recent_7_days".to_string(),
+                label: "最近 7 天".to_string(),
+                days: 1,
+                first_date: Some("2026-06-17".to_string()),
+                last_date: Some("2026-06-17".to_string()),
+                total_tokens: 300,
+                total_turns: 3,
+                avg_tokens_per_day: Some(300.0),
+                avg_turns_per_day: Some(3.0),
+            }],
+            quota_projections: vec![QuotaDepletionProjection {
+                window_key: "secondary".to_string(),
+                used_percent: Some(50.0),
+                remaining_percent: Some(50.0),
+                reset_at_ms: Some(1_800_604_800_000),
+                limit_window_seconds: Some(604_800),
+                used_tokens: Some(300),
+                total_quota_tokens: Some(600.0),
+                remaining_tokens: Some(300.0),
+                daily_burn_tokens: Some(300.0),
+                days_until_empty: Some(1.0),
+                projected_empty_at_ms: Some(1_800_172_800_000),
+                days_until_reset: Some(6.0),
+                projected_tokens_until_reset: Some(1_800.0),
+                status: "may_deplete_before_reset".to_string(),
+                confidence: "low".to_string(),
+                source: "api_percent_and_daily_rows".to_string(),
+                warning: None,
+            }],
+            warnings: vec![UsageTrendWarning {
+                warning_key: "low_sample".to_string(),
+                message: "Only one day of sample data.".to_string(),
             }],
         }
     }

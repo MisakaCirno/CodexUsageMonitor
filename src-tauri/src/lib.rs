@@ -271,8 +271,10 @@ fn export_usage_report(
             top_n: top_n.unwrap_or(10),
         },
     )?;
+    let usage_trends =
+        trends::build_usage_trends(&report.daily_totals, &report.latest_usage_windows, now_ms());
 
-    report_export::export_usage_report(&report, &format)
+    report_export::export_usage_report_with_trends(&report, Some(&usage_trends), &format)
 }
 
 #[tauri::command]
@@ -293,13 +295,20 @@ fn save_usage_report_export(
             top_n: top_n.unwrap_or(10),
         },
     )?;
+    let usage_trends =
+        trends::build_usage_trends(&report.daily_totals, &report.latest_usage_windows, now_ms());
     let export_dir = app
         .path()
         .app_data_dir()
         .map(|path| path.join("exports"))
         .map_err(|error| format!("Failed to resolve report export directory: {error}"))?;
 
-    report_export::save_usage_report_export(&report, &format, &export_dir)
+    report_export::save_usage_report_export_with_trends(
+        &report,
+        Some(&usage_trends),
+        &format,
+        &export_dir,
+    )
 }
 
 #[tauri::command]

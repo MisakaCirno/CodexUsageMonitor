@@ -99,6 +99,10 @@ Markdown export is meant for human-readable notes and reviews. CSV export is a
 single multi-section table with `section` identifying daily, client, model, and
 usage window rows.
 
+Tauri export commands also attach a `UsageTrends` projection built from the
+same report rows. Markdown exports include a `Usage Trends` section, while CSV
+exports add `trend_window`, `quota_projection`, and `trend_warning` sections.
+
 ## Current Implementation
 
 Current query code lives in [storage.rs](../../src-tauri/src/storage.rs).
