@@ -67,6 +67,7 @@ next_run_at_ms
 last_success
 last_snapshot_id
 last_error
+consecutive_failure_count
 recovered_unfinished_run_count
 last_recovery_error
 ```
@@ -105,6 +106,8 @@ Collection result status is derived from the dashboard collection result:
 - `last_snapshot_id` is copied from the saved dashboard snapshot when storage
   succeeds.
 - `last_error` stores collection or storage error text for the latest run.
+- `consecutive_failure_count` increments for failed runs and resets to zero
+  after a successful run.
 
 Run log write failures are intentionally ignored by the scheduler so observability
 does not block the primary collection path.

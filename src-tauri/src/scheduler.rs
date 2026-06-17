@@ -31,6 +31,7 @@ struct SchedulerRuntime {
     last_success: Option<bool>,
     last_snapshot_id: Option<String>,
     last_error: Option<String>,
+    consecutive_failure_count: u64,
     recovered_unfinished_run_count: u64,
     last_recovery_error: Option<String>,
 }
@@ -54,6 +55,7 @@ pub struct SchedulerStatus {
     pub last_success: Option<bool>,
     pub last_snapshot_id: Option<String>,
     pub last_error: Option<String>,
+    pub consecutive_failure_count: u64,
     pub recovered_unfinished_run_count: u64,
     pub last_recovery_error: Option<String>,
 }
@@ -239,6 +241,11 @@ async fn run_collection_once(
         runtime.last_success = Some(success);
         runtime.last_snapshot_id = snapshot_id.clone();
         runtime.last_error = error.clone();
+        if success {
+            runtime.consecutive_failure_count = 0;
+        } else {
+            runtime.consecutive_failure_count = runtime.consecutive_failure_count.saturating_add(1);
+        }
     }
     tray::refresh_status(&app);
 
@@ -324,6 +331,7 @@ fn status_from_runtime(runtime: &SchedulerRuntime) -> SchedulerStatus {
         last_success: runtime.last_success,
         last_snapshot_id: runtime.last_snapshot_id.clone(),
         last_error: runtime.last_error.clone(),
+        consecutive_failure_count: runtime.consecutive_failure_count,
         recovered_unfinished_run_count: runtime.recovered_unfinished_run_count,
         last_recovery_error: runtime.last_recovery_error.clone(),
     }
@@ -350,5 +358,19 @@ mod tests {
         assert!(status.running);
         assert_eq!(status.generation, 8);
         assert_eq!(status.next_run_at_ms, None);
+    }
+
+    #[test]
+    fn status_reports_consecutive_failure_count() {
+        let state = SchedulerState::default();
+        {
+            let mut runtime = state.inner.lock().expect("scheduler state");
+            runtime.last_success = Some(false);
+            runtime.consecutive_failure_count = 3;
+        }
+
+        let status = status(&state);
+
+        assert_eq!(status.consecutive_failure_count, 3);
     }
 }

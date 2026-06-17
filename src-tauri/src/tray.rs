@@ -305,6 +305,10 @@ fn scheduler_status_text(status: &scheduler::SchedulerStatus) -> String {
         return "状态：正在采集".to_string();
     }
 
+    if status.consecutive_failure_count > 1 {
+        return format!("状态：连续失败 {} 次", status.consecutive_failure_count);
+    }
+
     match status.last_success {
         Some(true) => "状态：上次采集成功".to_string(),
         Some(false) => "状态：上次采集失败".to_string(),
