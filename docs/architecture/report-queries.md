@@ -53,6 +53,7 @@ tie-breaker.
 ```text
 get_usage_report(fromDate?: string, toDate?: string, topN?: number)
 export_usage_report(format: "markdown" | "csv", fromDate?: string, toDate?: string, topN?: number)
+save_usage_report_export(format: "markdown" | "csv", fromDate?: string, toDate?: string, topN?: number)
 ```
 
 The command resolves the effective database path from SettingsStore and returns:
@@ -77,6 +78,21 @@ Date filters apply to usage dates, not snapshot collection timestamps.
 file_name
 mime_type
 content
+```
+
+`save_usage_report_export` writes the generated report to:
+
+```text
+Tauri app data dir/exports/
+```
+
+and returns:
+
+```text
+file_name
+file_path
+mime_type
+byte_count
 ```
 
 Markdown export is meant for human-readable notes and reviews. CSV export is a

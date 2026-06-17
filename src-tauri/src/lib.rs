@@ -85,7 +85,8 @@ pub fn run() {
             list_collection_runs,
             get_snapshot_detail,
             get_usage_report,
-            export_usage_report
+            export_usage_report,
+            save_usage_report_export
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Codex Usage Monitor");
@@ -240,6 +241,33 @@ fn export_usage_report(
     )?;
 
     report_export::export_usage_report(&report, &format)
+}
+
+#[tauri::command]
+fn save_usage_report_export(
+    app: tauri::AppHandle,
+    format: String,
+    from_date: Option<String>,
+    to_date: Option<String>,
+    top_n: Option<u32>,
+) -> Result<report_export::SavedUsageReportExport, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    let report = storage::get_usage_report(
+        &db_path,
+        storage::UsageReportQuery {
+            from_date,
+            to_date,
+            top_n: top_n.unwrap_or(10),
+        },
+    )?;
+    let export_dir = app
+        .path()
+        .app_data_dir()
+        .map(|path| path.join("exports"))
+        .map_err(|error| format!("Failed to resolve report export directory: {error}"))?;
+
+    report_export::save_usage_report_export(&report, &format, &export_dir)
 }
 
 #[tauri::command]

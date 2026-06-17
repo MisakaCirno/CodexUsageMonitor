@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::{fs, path::Path};
 
 use crate::storage::{UsageReport, UsageReportRange};
 
@@ -8,6 +9,15 @@ pub struct UsageReportExport {
     pub file_name: String,
     pub mime_type: String,
     pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedUsageReportExport {
+    pub file_name: String,
+    pub file_path: String,
+    pub mime_type: String,
+    pub byte_count: u64,
 }
 
 pub fn export_usage_report(
@@ -29,6 +39,38 @@ pub fn export_usage_report(
             "Unsupported report export format '{other}'. Expected 'markdown' or 'csv'."
         )),
     }
+}
+
+pub fn save_usage_report_export(
+    report: &UsageReport,
+    format: &str,
+    export_dir: &Path,
+) -> Result<SavedUsageReportExport, String> {
+    let export = export_usage_report(report, format)?;
+    fs::create_dir_all(export_dir).map_err(|error| {
+        format!(
+            "Failed to create report export directory '{}': {error}",
+            export_dir.display()
+        )
+    })?;
+
+    let file_path = export_dir.join(&export.file_name);
+    fs::write(&file_path, export.content.as_bytes()).map_err(|error| {
+        format!(
+            "Failed to write report export '{}': {error}",
+            file_path.display()
+        )
+    })?;
+    let byte_count = fs::metadata(&file_path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(export.content.len() as u64);
+
+    Ok(SavedUsageReportExport {
+        file_name: export.file_name,
+        file_path: display_path(&file_path),
+        mime_type: export.mime_type,
+        byte_count,
+    })
 }
 
 fn export_markdown(report: &UsageReport) -> String {
@@ -153,6 +195,10 @@ fn export_markdown(report: &UsageReport) -> String {
     }
 
     output
+}
+
+fn display_path(path: &Path) -> String {
+    path.display().to_string()
 }
 
 fn export_csv(report: &UsageReport) -> String {
@@ -389,6 +435,7 @@ mod tests {
         ReportClientUsageTotal, ReportDailyUsageTotal, ReportModelUsageTotal, ReportSnapshotStats,
         ReportUsageWindow, UsageReport, UsageReportRange,
     };
+    use std::{env, fs};
 
     #[test]
     fn exports_markdown_report_sections() {
@@ -426,6 +473,26 @@ mod tests {
         let error = export_usage_report(&fixture_report(), "pdf").expect_err("unsupported format");
 
         assert!(error.contains("Unsupported report export format"));
+    }
+
+    #[test]
+    fn save_report_export_writes_file() {
+        let export_dir = env::temp_dir().join("codex-usage-monitor-report-export-test");
+        let _ = fs::remove_dir_all(&export_dir);
+
+        let saved = save_usage_report_export(&fixture_report(), "markdown", &export_dir)
+            .expect("save export");
+        let content = fs::read_to_string(export_dir.join(&saved.file_name)).expect("read export");
+
+        assert_eq!(
+            saved.file_name,
+            "codex-usage-report-2026-06-01_to_2026-06-17.md"
+        );
+        assert!(saved.file_path.ends_with(&saved.file_name));
+        assert!(saved.byte_count > 0);
+        assert!(content.contains("# Codex Usage Report"));
+
+        let _ = fs::remove_dir_all(export_dir);
     }
 
     fn fixture_report() -> UsageReport {

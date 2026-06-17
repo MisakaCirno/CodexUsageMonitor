@@ -347,10 +347,11 @@ type UsageReport = {
   modelTotals: ReportModelUsageTotal[];
 };
 
-type UsageReportExport = {
+type SavedUsageReportExport = {
   fileName: string;
+  filePath: string;
   mimeType: string;
-  content: string;
+  byteCount: number;
 };
 
 type UsageReportExportFormat = "markdown" | "csv";
@@ -1211,14 +1212,13 @@ async function exportReport(format: UsageReportExportFormat): Promise<void> {
   setReportBusy(true, `正在导出 ${label}`);
 
   try {
-    const exported = await invoke<UsageReportExport>("export_usage_report", {
+    const exported = await invoke<SavedUsageReportExport>("save_usage_report_export", {
       format,
       fromDate: normalizedInputValue(reportFromInput.value),
       toDate: normalizedInputValue(reportToInput.value),
       topN: Number(reportTopInput.value) || 10
     });
-    downloadReportExport(exported);
-    reportStatusNode.textContent = `已导出 ${exported.fileName} · ${formatBytes(exported.content.length)}`;
+    reportStatusNode.textContent = `已保存 ${exported.fileName} · ${formatBytes(exported.byteCount)} · ${exported.filePath}`;
   } catch (error) {
     reportStatusNode.textContent = `导出失败：${formatError(error)}`;
   } finally {
@@ -2855,20 +2855,6 @@ function formatBytes(bytes: number): string {
   return `${value.toLocaleString("zh-CN", {
     maximumFractionDigits: unitIndex === 0 ? 0 : 1
   })} ${units[unitIndex]}`;
-}
-
-function downloadReportExport(exported: UsageReportExport): void {
-  const blob = new Blob([exported.content], { type: exported.mimeType });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = exported.fileName;
-  link.style.display = "none";
-
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function formatError(error: unknown): string {
