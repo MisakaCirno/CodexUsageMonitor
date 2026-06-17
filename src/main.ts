@@ -98,6 +98,38 @@ type StoredSnapshotInfo = {
   endpointSampleCount: number;
 };
 
+type SnapshotSummary = {
+  id: string;
+  collectedAtMs: number;
+  accountId: string | null;
+  credentialStatus: string;
+  overallStatus: string;
+  createdAtMs: number;
+  endpointSampleCount: number;
+};
+
+type EndpointSampleRecord = {
+  id: string;
+  snapshotId: string;
+  endpointKey: string;
+  method: string;
+  url: string;
+  statusCode: number | null;
+  durationMs: number;
+  ok: boolean;
+  rawJson: string | null;
+  error: string | null;
+  parserName: string;
+  parserVersion: number;
+  schemaHash: string | null;
+  collectedAtMs: number;
+};
+
+type SnapshotDetail = {
+  snapshot: SnapshotSummary;
+  endpointSamples: EndpointSampleRecord[];
+};
+
 type DerivedDashboardMetrics = {
   formulaSetVersion: number;
   recentWindowDays: number;
@@ -193,6 +225,8 @@ type Totals = {
   totalTokens: number;
 };
 
+type ViewKey = "overview" | "history";
+
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("App mount node not found.");
 
@@ -209,94 +243,144 @@ app.innerHTML = `
       </div>
     </header>
 
-    <section class="data-group">
-      <div class="group-title">
-        <div>
-          ${sourceBadge("api", "API 直接返回")}
-          <h2>接口返回字段</h2>
-          <p>usage 与 daily workspace usage 的原始字段，仅做单位与时间格式化。</p>
-        </div>
-      </div>
+    <nav class="view-tabs" aria-label="主视图">
+      <button class="view-tab active" type="button" data-view="overview">用量概览</button>
+      <button class="view-tab" type="button" data-view="history">采集历史</button>
+    </nav>
 
-      <section id="endpoint-health" class="endpoint-health"></section>
-      <section id="quota-section" class="quota-grid"></section>
-      <section id="api-daily-section" class="api-daily-grid"></section>
+    <section id="overview-view" class="view-panel active">
+      <section class="data-group">
+        <div class="group-title">
+          <div>
+            ${sourceBadge("api", "API 直接返回")}
+            <h2>接口返回字段</h2>
+            <p>usage 与 daily workspace usage 的原始字段，仅做单位与时间格式化。</p>
+          </div>
+        </div>
+
+        <section id="endpoint-health" class="endpoint-health"></section>
+        <section id="quota-section" class="quota-grid"></section>
+        <section id="api-daily-section" class="api-daily-grid"></section>
+      </section>
+
+      <section class="data-group">
+        <div class="group-title">
+          <div>
+            ${sourceBadge("computed", "本地计算")}
+            <h2>聚合、换算与推测</h2>
+            <p>基于 API 返回字段生成统计、图表、余量估算与 API 价格折算。</p>
+          </div>
+        </div>
+
+        <section id="metrics-section" class="metric-grid"></section>
+
+        <section class="layout-grid">
+          <article class="panel panel-wide">
+            <div class="panel-title">
+              <div>
+                <h2>每日 Token</h2>
+                <p id="daily-subtitle"></p>
+              </div>
+              <div class="panel-meta">
+                ${sourceBadge("computed", "本地可视化")}
+                <span id="daily-range"></span>
+              </div>
+            </div>
+            <div id="daily-chart" class="chart-wrap"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div>
+                <h2>API 等价成本</h2>
+                <p>按当前 API 公开价格估算</p>
+              </div>
+              ${sourceBadge("estimate", "估算")}
+            </div>
+            <div id="cost-panel"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div>
+                <h2>使用来源</h2>
+                <p>按 client 聚合最近数据</p>
+              </div>
+              ${sourceBadge("computed", "本地聚合")}
+            </div>
+            <div id="client-panel"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div>
+                <h2>模型活动</h2>
+                <p>按 turns 聚合</p>
+              </div>
+              ${sourceBadge("computed", "本地聚合")}
+            </div>
+            <div id="model-panel"></div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <div>
+                <h2>余量推测</h2>
+                <p>百分比来自额度接口，token 为估算</p>
+              </div>
+              ${sourceBadge("estimate", "估算")}
+            </div>
+            <div id="remaining-panel"></div>
+          </article>
+        </section>
+      </section>
     </section>
 
-    <section class="data-group">
-      <div class="group-title">
-        <div>
-          ${sourceBadge("computed", "本地计算")}
-          <h2>聚合、换算与推测</h2>
-          <p>基于 API 返回字段生成统计、图表、余量估算与 API 价格折算。</p>
+    <section id="history-view" class="view-panel">
+      <section class="data-group">
+        <div class="group-title">
+          <div>
+            ${sourceBadge("meta", "本地缓存")}
+            <h2>采集历史</h2>
+            <p>每次刷新写入的 snapshot 与 endpoint raw response。</p>
+          </div>
+          <div class="history-actions">
+            <span id="history-status" class="refresh-status">未加载</span>
+            <button id="history-refresh" type="button">同步历史</button>
+          </div>
         </div>
-      </div>
 
-      <section id="metrics-section" class="metric-grid"></section>
+        <section class="history-grid">
+          <article class="panel history-list-panel">
+            <div class="panel-title">
+              <div>
+                <h2>Snapshot</h2>
+                <p>最近 50 次采集</p>
+              </div>
+              ${sourceBadge("meta", "SQLite")}
+            </div>
+            <div id="history-list" class="snapshot-list"></div>
+          </article>
 
-      <section class="layout-grid">
-        <article class="panel panel-wide">
-          <div class="panel-title">
-            <div>
-              <h2>每日 Token</h2>
-              <p id="daily-subtitle"></p>
+          <article class="panel history-detail-panel">
+            <div class="panel-title">
+              <div>
+                <h2>Raw Response</h2>
+                <p>endpoint sample 明细</p>
+              </div>
+              ${sourceBadge("api", "原始响应")}
             </div>
-            <div class="panel-meta">
-              ${sourceBadge("computed", "本地可视化")}
-              <span id="daily-range"></span>
-            </div>
-          </div>
-          <div id="daily-chart" class="chart-wrap"></div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-title">
-            <div>
-              <h2>API 等价成本</h2>
-              <p>按当前 API 公开价格估算</p>
-            </div>
-            ${sourceBadge("estimate", "估算")}
-          </div>
-          <div id="cost-panel"></div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-title">
-            <div>
-              <h2>使用来源</h2>
-              <p>按 client 聚合最近数据</p>
-            </div>
-            ${sourceBadge("computed", "本地聚合")}
-          </div>
-          <div id="client-panel"></div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-title">
-            <div>
-              <h2>模型活动</h2>
-              <p>按 turns 聚合</p>
-            </div>
-            ${sourceBadge("computed", "本地聚合")}
-          </div>
-          <div id="model-panel"></div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-title">
-            <div>
-              <h2>余量推测</h2>
-              <p>百分比来自额度接口，token 为估算</p>
-            </div>
-            ${sourceBadge("estimate", "估算")}
-          </div>
-          <div id="remaining-panel"></div>
-        </article>
+            <div id="history-detail" class="snapshot-detail"></div>
+          </article>
+        </section>
       </section>
     </section>
   </section>
 `;
 
+const viewTabNodes = document.querySelectorAll<HTMLButtonElement>(".view-tab");
+const overviewViewNode = document.querySelector<HTMLElement>("#overview-view")!;
+const historyViewNode = document.querySelector<HTMLElement>("#history-view")!;
 const refreshButton = document.querySelector<HTMLButtonElement>("#refresh")!;
 const refreshStatusNode = document.querySelector<HTMLElement>("#refresh-status")!;
 const endpointHealthNode = document.querySelector<HTMLElement>("#endpoint-health")!;
@@ -310,12 +394,50 @@ const costPanelNode = document.querySelector<HTMLElement>("#cost-panel")!;
 const clientPanelNode = document.querySelector<HTMLElement>("#client-panel")!;
 const modelPanelNode = document.querySelector<HTMLElement>("#model-panel")!;
 const remainingPanelNode = document.querySelector<HTMLElement>("#remaining-panel")!;
+const historyRefreshButton = document.querySelector<HTMLButtonElement>("#history-refresh")!;
+const historyStatusNode = document.querySelector<HTMLElement>("#history-status")!;
+const historyListNode = document.querySelector<HTMLElement>("#history-list")!;
+const historyDetailNode = document.querySelector<HTMLElement>("#history-detail")!;
+
+let activeView: ViewKey = "overview";
+let historyLoaded = false;
+let latestSnapshots: SnapshotSummary[] = [];
+let selectedSnapshotId: string | null = null;
+
+viewTabNodes.forEach((node) => {
+  node.addEventListener("click", () => {
+    const view = node.dataset.view as ViewKey | undefined;
+    if (view) switchView(view);
+  });
+});
 
 refreshButton.addEventListener("click", () => {
   void refreshDashboard();
 });
 
+historyRefreshButton.addEventListener("click", () => {
+  void refreshHistory(selectedSnapshotId ?? undefined);
+});
+
+switchView("overview");
 void refreshDashboard();
+
+function switchView(view: ViewKey): void {
+  activeView = view;
+
+  viewTabNodes.forEach((node) => {
+    const isActive = node.dataset.view === view;
+    node.classList.toggle("active", isActive);
+    node.setAttribute("aria-pressed", String(isActive));
+  });
+
+  overviewViewNode.classList.toggle("active", view === "overview");
+  historyViewNode.classList.toggle("active", view === "history");
+
+  if (view === "history" && !historyLoaded) {
+    void refreshHistory(selectedSnapshotId ?? undefined);
+  }
+}
 
 async function refreshDashboard(): Promise<void> {
   setLoading(true);
@@ -323,10 +445,77 @@ async function refreshDashboard(): Promise<void> {
   try {
     const result = await invoke<DashboardResult>("refresh_dashboard");
     renderDashboard(result);
+    if (activeView === "history") {
+      void refreshHistory(result.snapshot?.id ?? undefined);
+    } else if (result.snapshot) {
+      historyLoaded = false;
+    }
   } catch (error) {
     renderFatalError(error);
+    if (activeView === "history") {
+      void refreshHistory(selectedSnapshotId ?? undefined);
+    }
   } finally {
     setLoading(false);
+  }
+}
+
+async function refreshHistory(preferredSnapshotId?: string): Promise<void> {
+  historyRefreshButton.disabled = true;
+  historyStatusNode.textContent = "正在读取";
+
+  try {
+    const snapshots = await invoke<SnapshotSummary[]>("list_snapshots", { limit: 50 });
+    latestSnapshots = snapshots;
+    historyLoaded = true;
+
+    const preferred = preferredSnapshotId && snapshots.some((snapshot) => snapshot.id === preferredSnapshotId)
+      ? preferredSnapshotId
+      : null;
+    const existing = selectedSnapshotId && snapshots.some((snapshot) => snapshot.id === selectedSnapshotId)
+      ? selectedSnapshotId
+      : null;
+    selectedSnapshotId = preferred ?? existing ?? snapshots[0]?.id ?? null;
+
+    renderHistoryList(snapshots, selectedSnapshotId);
+
+    if (selectedSnapshotId) {
+      await loadSnapshotDetail(selectedSnapshotId);
+    } else {
+      historyStatusNode.textContent = "无历史";
+      historyDetailNode.innerHTML = renderEmpty("还没有缓存快照。");
+    }
+  } catch (error) {
+    historyLoaded = false;
+    historyStatusNode.textContent = "历史读取失败";
+    historyListNode.innerHTML = renderEmpty(formatError(error));
+    historyDetailNode.innerHTML = "";
+  } finally {
+    historyRefreshButton.disabled = false;
+  }
+}
+
+async function loadSnapshotDetail(snapshotId: string): Promise<void> {
+  selectedSnapshotId = snapshotId;
+  renderHistoryList(latestSnapshots, selectedSnapshotId);
+  historyStatusNode.textContent = "正在读取详情";
+  historyDetailNode.innerHTML = renderEmpty("正在读取快照详情。");
+
+  try {
+    const detail = await invoke<SnapshotDetail | null>("get_snapshot_detail", { snapshotId });
+
+    if (!detail) {
+      historyStatusNode.textContent = "快照不存在";
+      historyDetailNode.innerHTML = renderEmpty("没有找到这个 snapshot。");
+      return;
+    }
+
+    selectedSnapshotId = detail.snapshot.id;
+    historyStatusNode.textContent = `${formatFullDateTime(detail.snapshot.collectedAtMs)} · ${detail.endpointSamples.length} samples`;
+    historyDetailNode.innerHTML = renderSnapshotDetail(detail);
+  } catch (error) {
+    historyStatusNode.textContent = "详情读取失败";
+    historyDetailNode.innerHTML = renderEmpty(formatError(error));
   }
 }
 
@@ -622,6 +811,123 @@ function renderRemainingPanel(remaining: RemainingMetrics): string {
   `;
 }
 
+function renderHistoryList(snapshots: SnapshotSummary[], activeSnapshotId: string | null): void {
+  if (!snapshots.length) {
+    historyListNode.innerHTML = renderEmpty("还没有缓存快照。");
+    return;
+  }
+
+  historyListNode.innerHTML = snapshots.map((snapshot) => `
+    <button
+      type="button"
+      class="snapshot-row ${snapshot.id === activeSnapshotId ? "active" : ""}"
+      data-snapshot-id="${escapeHtml(snapshot.id)}"
+    >
+      <span class="snapshot-row-main">
+        <strong>${escapeHtml(formatFullDateTime(snapshot.collectedAtMs))}</strong>
+        <em>${escapeHtml(snapshot.id)}</em>
+      </span>
+      <span class="snapshot-row-meta">
+        ${renderStatusPill(snapshot.overallStatus, snapshot.overallStatus === "success")}
+        <small>${formatNumber(snapshot.endpointSampleCount)} samples</small>
+      </span>
+    </button>
+  `).join("");
+
+  historyListNode.querySelectorAll<HTMLButtonElement>("[data-snapshot-id]").forEach((node) => {
+    node.addEventListener("click", () => {
+      const snapshotId = node.dataset.snapshotId;
+      if (snapshotId) void loadSnapshotDetail(snapshotId);
+    });
+  });
+}
+
+function renderSnapshotDetail(detail: SnapshotDetail): string {
+  return `
+    <section class="snapshot-summary">
+      <dl>
+        <div>
+          <dt>collected_at_ms</dt>
+          <dd>${escapeHtml(String(detail.snapshot.collectedAtMs))}</dd>
+        </div>
+        <div>
+          <dt>collected_at</dt>
+          <dd>${escapeHtml(formatFullDateTime(detail.snapshot.collectedAtMs))}</dd>
+        </div>
+        <div>
+          <dt>account_id</dt>
+          <dd>${escapeHtml(detail.snapshot.accountId ?? "-")}</dd>
+        </div>
+        <div>
+          <dt>credential_status</dt>
+          <dd>${escapeHtml(detail.snapshot.credentialStatus)}</dd>
+        </div>
+        <div>
+          <dt>overall_status</dt>
+          <dd>${escapeHtml(detail.snapshot.overallStatus)}</dd>
+        </div>
+        <div>
+          <dt>endpoint_samples</dt>
+          <dd>${formatNumber(detail.snapshot.endpointSampleCount)}</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="sample-list">
+      ${detail.endpointSamples.length
+        ? detail.endpointSamples.map((sample) => renderEndpointSample(sample)).join("")
+        : renderEmpty("这个 snapshot 没有 endpoint sample。")}
+    </section>
+  `;
+}
+
+function renderEndpointSample(sample: EndpointSampleRecord): string {
+  return `
+    <article class="sample-card ${sample.ok ? "ok" : "error"}">
+      <div class="sample-header">
+        <div>
+          <div class="card-title-row">
+            ${sourceBadge("api", "Endpoint")}
+            <strong>${escapeHtml(sample.endpointKey)}</strong>
+          </div>
+          <em>${escapeHtml(sample.method)} ${escapeHtml(sample.url)}</em>
+        </div>
+        ${renderStatusPill(sample.statusCode === null ? "ERR" : String(sample.statusCode), sample.ok)}
+      </div>
+
+      <dl class="sample-meta">
+        <div>
+          <dt>duration_ms</dt>
+          <dd>${formatNumber(sample.durationMs)}</dd>
+        </div>
+        <div>
+          <dt>parser</dt>
+          <dd>${escapeHtml(`${sample.parserName}@${sample.parserVersion}`)}</dd>
+        </div>
+        <div>
+          <dt>schema_hash</dt>
+          <dd>${escapeHtml(sample.schemaHash ?? "-")}</dd>
+        </div>
+        <div>
+          <dt>raw_size</dt>
+          <dd>${escapeHtml(formatRawSize(sample.rawJson))}</dd>
+        </div>
+      </dl>
+
+      ${sample.error ? `<div class="sample-error">${escapeHtml(sample.error)}</div>` : ""}
+
+      <details class="raw-json-block">
+        <summary>raw_json</summary>
+        <pre>${escapeHtml(formatRawJson(sample.rawJson))}</pre>
+      </details>
+    </article>
+  `;
+}
+
+function renderStatusPill(label: string, ok: boolean): string {
+  return `<span class="status-pill ${ok ? "ok" : "error"}">${escapeHtml(label)}</span>`;
+}
+
 function renderEmpty(text: string): string {
   return `<div class="empty">${escapeHtml(text)}</div>`;
 }
@@ -736,6 +1042,19 @@ function formatDateTime(value: number | null): string {
   }).format(new Date(value));
 }
 
+function formatFullDateTime(value: number | null): string {
+  if (!value) return "-";
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  }).format(new Date(value));
+}
+
 function formatDateRange(rows: DailyRow[]): string {
   if (!rows.length) return "-";
   return `${rows[0].date} - ${rows[rows.length - 1].date}`;
@@ -764,6 +1083,26 @@ function formatCurrency(value: number): string {
     minimumFractionDigits: value < 1 ? 4 : 2,
     maximumFractionDigits: value < 1 ? 4 : 2
   }).format(value);
+}
+
+function formatRawJson(rawJson: string | null): string {
+  if (!rawJson) return "(empty)";
+
+  try {
+    return JSON.stringify(JSON.parse(rawJson), null, 2);
+  } catch {
+    return rawJson;
+  }
+}
+
+function formatRawSize(rawJson: string | null): string {
+  if (!rawJson) return "0 chars";
+  return `${formatNumber(rawJson.length)} chars`;
+}
+
+function formatError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
 }
 
 function escapeHtml(value: string): string {
