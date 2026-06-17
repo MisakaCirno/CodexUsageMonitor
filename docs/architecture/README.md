@@ -16,6 +16,7 @@ mindmap
       Versioning
       Settings Store
       Background Scheduler
+      Notification Center
       Tray Runtime
       Startup Runtime
     Collection
@@ -57,6 +58,8 @@ mindmap
   - User-controlled paths, refresh options, retention, and price profiles
 - [Background Scheduler](./scheduler.md)
   - Periodic collection state, startup behavior, and scheduler commands
+- [Notification Center](./notification-center.md)
+  - Local notification records, cooldown, and runtime inspection
 - [Tray Runtime](./tray-runtime.md)
   - System tray menu, close-to-tray behavior, and runtime entry points
 - [Startup Runtime](./startup-runtime.md)

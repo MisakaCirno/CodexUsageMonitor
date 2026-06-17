@@ -531,6 +531,22 @@ type SchedulerRunResult = {
   error: string | null;
 };
 
+type NotificationStatus = {
+  cooldownMs: number;
+  recentNotifications: NotificationRecord[];
+  suppressedByCooldownCount: number;
+};
+
+type NotificationRecord = {
+  id: string;
+  key: string;
+  severity: string;
+  title: string;
+  body: string;
+  source: string;
+  createdAtMs: number;
+};
+
 type StorageTableCount = {
   tableName: string;
   rowCount: number;
@@ -915,6 +931,17 @@ app.innerHTML = `
         <article class="panel settings-side-panel">
           <div class="panel-title">
             <div>
+              <h2>通知中心</h2>
+              <p>本地提醒冷却与最近记录</p>
+            </div>
+            ${sourceBadge("meta", "Local")}
+          </div>
+          <div id="notification-panel" class="scheduler-panel"></div>
+        </article>
+
+        <article class="panel settings-side-panel">
+          <div class="panel-title">
+            <div>
               <h2>路径与价格</h2>
               <p>当前生效路径和 API 等价价格配置</p>
             </div>
@@ -992,6 +1019,7 @@ const schedulerPanelNode = document.querySelector<HTMLElement>("#scheduler-panel
 const schedulerStartButton = document.querySelector<HTMLButtonElement>("#scheduler-start")!;
 const schedulerStopButton = document.querySelector<HTMLButtonElement>("#scheduler-stop")!;
 const schedulerRunNowButton = document.querySelector<HTMLButtonElement>("#scheduler-run-now")!;
+const notificationPanelNode = document.querySelector<HTMLElement>("#notification-panel")!;
 const settingsDetailNode = document.querySelector<HTMLElement>("#settings-detail")!;
 
 let activeView: ViewKey = "overview";
@@ -1314,15 +1342,17 @@ async function refreshSettings(): Promise<void> {
   setSettingsBusy(true, "正在读取");
 
   try {
-    const [settingsState, schedulerStatus, storageStatus] = await Promise.all([
+    const [settingsState, schedulerStatus, storageStatus, notificationStatus] = await Promise.all([
       invoke<SettingsState>("get_settings"),
       invoke<SchedulerStatus>("scheduler_status"),
-      invoke<StorageMaintenanceStatus>("storage_maintenance_status")
+      invoke<StorageMaintenanceStatus>("storage_maintenance_status"),
+      invoke<NotificationStatus>("notification_status")
     ]);
     settingsLoaded = true;
     currentSettingsState = settingsState;
     renderSettings(settingsState, storageStatus);
     renderSchedulerStatus(schedulerStatus);
+    renderNotificationStatus(notificationStatus);
     settingsStatusNode.textContent = "已加载";
   } catch (error) {
     settingsLoaded = false;
@@ -1334,6 +1364,7 @@ async function refreshSettings(): Promise<void> {
       "error"
     );
     schedulerPanelNode.innerHTML = "";
+    notificationPanelNode.innerHTML = "";
   } finally {
     setSettingsBusy(false);
   }
@@ -1351,12 +1382,14 @@ async function saveSettings(): Promise<void> {
       appSettings: settingsFromForm(currentSettingsState.settings)
     });
     currentSettingsState = state;
-    const [schedulerStatus, storageStatus] = await Promise.all([
+    const [schedulerStatus, storageStatus, notificationStatus] = await Promise.all([
       invoke<SchedulerStatus>("scheduler_status"),
-      invoke<StorageMaintenanceStatus>("storage_maintenance_status")
+      invoke<StorageMaintenanceStatus>("storage_maintenance_status"),
+      invoke<NotificationStatus>("notification_status")
     ]);
     renderSettings(state, storageStatus);
     renderSchedulerStatus(schedulerStatus);
+    renderNotificationStatus(notificationStatus);
     settingsStatusNode.textContent = "已保存";
   } catch (error) {
     settingsStatusNode.textContent = `保存失败：${formatError(error)}`;
@@ -1370,12 +1403,14 @@ async function resetSettings(): Promise<void> {
   try {
     const state = await invoke<SettingsState>("reset_settings");
     currentSettingsState = state;
-    const [schedulerStatus, storageStatus] = await Promise.all([
+    const [schedulerStatus, storageStatus, notificationStatus] = await Promise.all([
       invoke<SchedulerStatus>("scheduler_status"),
-      invoke<StorageMaintenanceStatus>("storage_maintenance_status")
+      invoke<StorageMaintenanceStatus>("storage_maintenance_status"),
+      invoke<NotificationStatus>("notification_status")
     ]);
     renderSettings(state, storageStatus);
     renderSchedulerStatus(schedulerStatus);
+    renderNotificationStatus(notificationStatus);
     settingsStatusNode.textContent = "已重置";
   } catch (error) {
     settingsStatusNode.textContent = `重置失败：${formatError(error)}`;
@@ -1713,6 +1748,30 @@ function renderSchedulerStatus(status: SchedulerStatus, runResult?: SchedulerRun
         run_now: ${runResult.success ? "success" : "failed"} · ${escapeHtml(runResult.snapshotId ?? runResult.error ?? "-")}
       </div>
     ` : ""}
+  `;
+}
+
+function renderNotificationStatus(status: NotificationStatus): void {
+  notificationPanelNode.innerHTML = `
+    <section class="scheduler-status-grid">
+      ${projectionMetric("recent", status.recentNotifications.length, "notifications")}
+      ${projectionMetric("cooldown", formatDurationSeconds(status.cooldownMs / 1000), "per key")}
+      ${projectionMetric("suppressed", status.suppressedByCooldownCount, "cooldown hits")}
+    </section>
+    ${status.recentNotifications.length ? `
+      <div class="run-log-list">
+        ${status.recentNotifications.slice(0, 6).map((record) => `
+          <article class="warning-card">
+            <header>
+              <strong>${escapeHtml(record.title)}</strong>
+              <span>${escapeHtml(record.severity)} · ${escapeHtml(record.source)} · ${escapeHtml(formatFullDateTime(record.createdAtMs))}</span>
+            </header>
+            <p>${escapeHtml(record.body)}</p>
+            <code>${escapeHtml(record.key)}</code>
+          </article>
+        `).join("")}
+      </div>
+    ` : renderEmpty("还没有本地通知记录。")}
   `;
 }
 

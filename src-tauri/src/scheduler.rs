@@ -4,8 +4,9 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use tauri::Manager;
 
-use crate::{settings, storage, tray};
+use crate::{notifications, settings, storage, tray};
 
 const RUN_TRIGGER_MANUAL: &str = "manual";
 const RUN_TRIGGER_MANUAL_START: &str = "manual_start";
@@ -233,7 +234,7 @@ async fn run_collection_once(
         .or_else(|| dashboard.error.clone());
     let success = dashboard.success && error.is_none();
 
-    {
+    let consecutive_failure_count = {
         let mut runtime = state.inner.lock().expect("scheduler state poisoned");
         runtime.running = false;
         runtime.run_count = runtime.run_count.saturating_add(1);
@@ -246,7 +247,9 @@ async fn run_collection_once(
         } else {
             runtime.consecutive_failure_count = runtime.consecutive_failure_count.saturating_add(1);
         }
-    }
+        runtime.consecutive_failure_count
+    };
+    record_consecutive_failure_notification(&app, consecutive_failure_count, error.as_deref());
     tray::refresh_status(&app);
 
     finish_run_log(
@@ -264,6 +267,34 @@ async fn run_collection_once(
         snapshot_id,
         error,
     })
+}
+
+fn record_consecutive_failure_notification(
+    app: &tauri::AppHandle,
+    consecutive_failure_count: u64,
+    error: Option<&str>,
+) {
+    if consecutive_failure_count < 2 {
+        return;
+    }
+    let Some(notification_state) = app.try_state::<notifications::NotificationState>() else {
+        return;
+    };
+
+    notifications::record_candidates(
+        notification_state.inner(),
+        crate::now_ms(),
+        vec![notifications::candidate(
+            "scheduler_consecutive_failures",
+            "error",
+            "Codex collection keeps failing",
+            format!(
+                "Collection failed {consecutive_failure_count} times in a row. {}",
+                error.unwrap_or("No error detail was reported.")
+            ),
+            "scheduler",
+        )],
+    );
 }
 
 fn start_run_log(

@@ -3,6 +3,7 @@ mod credentials;
 mod endpoints;
 mod metrics;
 mod migrations;
+mod notifications;
 mod parsers;
 mod projector;
 mod replay;
@@ -56,6 +57,7 @@ pub fn run() {
                 .build(),
         )
         .manage(scheduler::SchedulerState::default())
+        .manage(notifications::NotificationState::default())
         .manage(tray::AppExitState::default())
         .manage(tray::TrayUsageState::default())
         .setup(|app| {
@@ -78,6 +80,7 @@ pub fn run() {
             start_scheduler,
             stop_scheduler,
             run_scheduler_now,
+            notification_status,
             storage_foundation_status,
             storage_maintenance_status,
             get_settings,
@@ -314,6 +317,13 @@ async fn run_scheduler_now(
     result
 }
 
+#[tauri::command]
+fn notification_status(
+    state: tauri::State<notifications::NotificationState>,
+) -> notifications::NotificationStatus {
+    notifications::status(state.inner())
+}
+
 pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardResult {
     let app_settings = match settings::load_settings(app) {
         Ok(settings) => settings,
@@ -497,7 +507,75 @@ fn finalize_dashboard(
 
     persist_dashboard_snapshot(app, app_settings, credentials, &mut result);
     record_tray_usage_summary(app, &result);
+    record_dashboard_notifications(app, &result);
     result
+}
+
+fn record_dashboard_notifications(app: &tauri::AppHandle, result: &CodexDashboardResult) {
+    let Some(notification_state) = app.try_state::<notifications::NotificationState>() else {
+        return;
+    };
+    let mut candidates = Vec::new();
+
+    if !matches!(result.credential_status, CredentialStatus::Valid) {
+        candidates.push(notifications::candidate(
+            format!(
+                "credential_status:{}",
+                credentials::credential_status_key(result.credential_status)
+            ),
+            "error",
+            "Codex OAuth needs attention",
+            result
+                .credential_message
+                .clone()
+                .unwrap_or_else(|| "Codex credentials are not valid.".to_string()),
+            "credentials",
+        ));
+    }
+    if !result.usage.ok {
+        candidates.push(notifications::candidate(
+            "endpoint_failure:wham_usage",
+            "error",
+            "Codex quota endpoint failed",
+            result
+                .usage
+                .error
+                .clone()
+                .unwrap_or_else(|| "wham_usage did not return a successful response.".to_string()),
+            "api",
+        ));
+    }
+    if !result.daily_workspace.ok {
+        candidates.push(notifications::candidate(
+            "endpoint_failure:daily_workspace_usage",
+            "error",
+            "Codex daily usage endpoint failed",
+            result.daily_workspace.error.clone().unwrap_or_else(|| {
+                "daily_workspace_usage did not return a successful response.".to_string()
+            }),
+            "api",
+        ));
+    }
+    if let Some(error) = result.storage_error.clone() {
+        candidates.push(notifications::candidate(
+            "storage_error",
+            "error",
+            "Usage history cache failed",
+            error,
+            "storage",
+        ));
+    }
+    for alert in &result.derived_metrics.usage_estimate.alerts {
+        candidates.push(notifications::candidate(
+            format!("usage_alert:{}", alert.alert_key),
+            alert.severity.clone(),
+            "Codex usage alert",
+            alert.message.clone(),
+            alert.source.clone(),
+        ));
+    }
+
+    notifications::record_candidates(notification_state.inner(), result.queried_at, candidates);
 }
 
 fn record_tray_usage_summary(app: &tauri::AppHandle, result: &CodexDashboardResult) {
