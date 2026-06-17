@@ -74,10 +74,11 @@ Implemented after v2:
 - Reject databases with a newer unsupported SQLite `user_version`.
 - Replace structured projection rows for Replay/Reproject.
 - Expose [Report Queries](./report-queries.md) backed by structured tables.
+- Prune old snapshots after collection according to `history_retention_days`.
 
 Dashboard refresh is not blocked by storage failure. If writing fails, the
 dashboard still returns live API data and includes `storageError`.
 
 ## Future Work
 
-- Add retention cleanup for old snapshots.
+- Add database maintenance diagnostics for storage size and prune results.

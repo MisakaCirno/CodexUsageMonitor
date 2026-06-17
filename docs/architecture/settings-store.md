@@ -87,6 +87,7 @@ effective_database_path
 - `save_settings` applies scheduler enable/disable and interval changes.
 - `BackgroundScheduler` consumes `auto_refresh_enabled`, `collect_on_startup`,
   and `auto_refresh_interval_minutes`.
+- `SnapshotStore` consumes `history_retention_days` after successful collection.
 - `save_raw_responses = false` stores structured projections without raw JSON.
 - `price_profiles` drive API-equivalent cost estimates.
 
@@ -104,5 +105,4 @@ Current code lives in [settings.rs](../../src-tauri/src/settings.rs).
 ## Future Work
 
 - Add a simple settings view.
-- Let retention cleanup consume `history_retention_days`.
 - Add import/export for settings backup.

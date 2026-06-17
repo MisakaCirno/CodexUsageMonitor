@@ -446,7 +446,15 @@ fn persist_dashboard_snapshot(
     };
 
     match storage::write_snapshot(&db_path, &snapshot, &samples, &projection) {
-        Ok(info) => result.snapshot = Some(info),
+        Ok(info) => {
+            result.snapshot = Some(info);
+            if let Some(retention_days) = app_settings.history_retention_days {
+                if let Err(error) = storage::prune_old_snapshots(&db_path, retention_days, now_ms())
+                {
+                    result.storage_error = Some(error);
+                }
+            }
+        }
         Err(error) => result.storage_error = Some(error),
     }
 }

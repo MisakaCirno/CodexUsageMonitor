@@ -162,6 +162,14 @@ pub struct StoredSnapshotInfo {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RetentionPruneResult {
+    pub retention_days: u32,
+    pub cutoff_collected_at_ms: i64,
+    pub deleted_snapshots: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SnapshotSummary {
     pub id: String,
     pub collected_at_ms: i64,
@@ -519,6 +527,29 @@ pub fn replace_snapshot_projection(
     transaction
         .commit()
         .map_err(|error| format!("Failed to commit reproject transaction: {error}"))
+}
+
+pub fn prune_old_snapshots(
+    db_path: &Path,
+    retention_days: u32,
+    now_ms: i64,
+) -> Result<RetentionPruneResult, String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+    let retention_days = retention_days.clamp(1, 3650);
+    let cutoff_collected_at_ms = now_ms - i64::from(retention_days) * 86_400_000;
+    let deleted_snapshots = connection
+        .execute(
+            "DELETE FROM snapshots WHERE collected_at_ms < ?1",
+            params![cutoff_collected_at_ms],
+        )
+        .map_err(|error| format!("Failed to prune old snapshots: {error}"))?;
+
+    Ok(RetentionPruneResult {
+        retention_days,
+        cutoff_collected_at_ms,
+        deleted_snapshots: deleted_snapshots as i64,
+    })
 }
 
 fn clear_snapshot_projection(
@@ -1918,6 +1949,45 @@ mod tests {
             "snapshot-report-2"
         );
         assert_eq!(report.latest_usage_windows[0].used_percent, Some(40.0));
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn retention_prune_deletes_old_snapshots_and_cascades_rows() {
+        let db_path = temp_database_path("retention-prune-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+        let day_ms = 86_400_000;
+        let now_ms = 1_800_000_000_000;
+
+        write_report_fixture_snapshot(
+            &db_path,
+            "snapshot-old",
+            now_ms - 3 * day_ms,
+            vec![("2026-06-14", 100, 1, "codex", "gpt-a")],
+            vec![("primary", 20.0)],
+        );
+        write_report_fixture_snapshot(
+            &db_path,
+            "snapshot-new",
+            now_ms - day_ms,
+            vec![("2026-06-16", 200, 2, "codex", "gpt-a")],
+            vec![("primary", 40.0)],
+        );
+
+        let result = prune_old_snapshots(&db_path, 2, now_ms).expect("prune old snapshots");
+
+        assert_eq!(result.deleted_snapshots, 1);
+        let summaries = list_snapshots(&db_path, 20).expect("list snapshots");
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].id, "snapshot-new");
+
+        let connection = Connection::open(&db_path).expect("open database");
+        initialize_schema(&connection).expect("schema");
+        assert_eq!(table_count(&connection, "snapshots"), 1);
+        assert_eq!(table_count(&connection, "endpoint_samples"), 1);
+        assert_eq!(table_count(&connection, "daily_usage_rows"), 1);
+        assert_eq!(table_count(&connection, "usage_windows"), 1);
 
         let _ = fs::remove_file(db_path);
     }
