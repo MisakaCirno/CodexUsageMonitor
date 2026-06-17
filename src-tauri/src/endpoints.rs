@@ -1,0 +1,79 @@
+#[derive(Debug, Clone, Copy)]
+pub struct EndpointDefinition {
+    pub key: &'static str,
+    pub method: HttpMethod,
+    pub url: &'static str,
+    pub auth_required: bool,
+    pub timeout_seconds: u64,
+    pub parser: ParserDefinition,
+    pub purpose: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ParserDefinition {
+    pub name: &'static str,
+    pub version: u16,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum HttpMethod {
+    Get,
+}
+
+impl HttpMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+        }
+    }
+}
+
+pub const WHAM_USAGE: EndpointDefinition = EndpointDefinition {
+    key: "wham_usage",
+    method: HttpMethod::Get,
+    url: "https://chatgpt.com/backend-api/wham/usage",
+    auth_required: true,
+    timeout_seconds: 20,
+    parser: ParserDefinition {
+        name: "wham_usage",
+        version: 1,
+    },
+    purpose: "Quota windows, reset timing, and usage percentage.",
+};
+
+pub const DAILY_WORKSPACE_USAGE: EndpointDefinition = EndpointDefinition {
+    key: "daily_workspace_usage",
+    method: HttpMethod::Get,
+    url: "https://chatgpt.com/backend-api/wham/analytics/daily-workspace-usage-counts",
+    auth_required: true,
+    timeout_seconds: 20,
+    parser: ParserDefinition {
+        name: "daily_workspace_usage",
+        version: 1,
+    },
+    purpose: "Daily workspace totals, client breakdown, and model activity.",
+};
+
+pub const CORE_ENDPOINTS: [EndpointDefinition; 2] = [WHAM_USAGE, DAILY_WORKSPACE_USAGE];
+
+pub fn core_endpoints() -> &'static [EndpointDefinition] {
+    &CORE_ENDPOINTS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_endpoints_have_stable_keys_and_parser_versions() {
+        let endpoints = core_endpoints();
+
+        assert_eq!(endpoints.len(), 2);
+        assert_eq!(endpoints[0].key, "wham_usage");
+        assert_eq!(endpoints[0].parser.name, "wham_usage");
+        assert_eq!(endpoints[0].parser.version, 1);
+        assert_eq!(endpoints[1].key, "daily_workspace_usage");
+        assert_eq!(endpoints[1].parser.name, "daily_workspace_usage");
+        assert_eq!(endpoints[1].parser.version, 1);
+    }
+}

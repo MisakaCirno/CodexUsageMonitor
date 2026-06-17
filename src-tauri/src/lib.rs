@@ -1,0 +1,673 @@
+mod endpoints;
+mod storage;
+
+use endpoints::{core_endpoints, EndpointDefinition, DAILY_WORKSPACE_USAGE, WHAM_USAGE};
+use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    env, fs,
+    path::PathBuf,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum CredentialStatus {
+    Valid,
+    Expired,
+    NotFound,
+    ParseError,
+    Unsupported,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexUsageResult {
+    success: bool,
+    queried_at: i64,
+    endpoint: String,
+    credential_status: CredentialStatus,
+    credential_message: Option<String>,
+    auth_path: String,
+    auth_mode: Option<String>,
+    account_id: Option<String>,
+    last_refresh: Option<String>,
+    windows: Vec<UsageWindow>,
+    raw_response: Option<Value>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexDashboardResult {
+    success: bool,
+    queried_at: i64,
+    credential_status: CredentialStatus,
+    credential_message: Option<String>,
+    auth_path: String,
+    auth_mode: Option<String>,
+    account_id: Option<String>,
+    last_refresh: Option<String>,
+    usage: EndpointResult,
+    daily_workspace: EndpointResult,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EndpointResult {
+    key: String,
+    endpoint: String,
+    method: String,
+    parser_name: String,
+    parser_version: u16,
+    purpose: String,
+    ok: bool,
+    status: Option<u16>,
+    duration_ms: i64,
+    raw_response: Option<Value>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageWindow {
+    name: String,
+    label: String,
+    used_percent: Option<f64>,
+    reset_at: Option<i64>,
+    reset_at_ms: Option<i64>,
+    limit_window_seconds: Option<i64>,
+}
+
+#[derive(Debug)]
+struct CodexCredentials {
+    access_token: Option<String>,
+    account_id: Option<String>,
+    auth_path: PathBuf,
+    auth_mode: Option<String>,
+    last_refresh: Option<String>,
+    status: CredentialStatus,
+    message: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodexAuthJson {
+    auth_mode: Option<String>,
+    tokens: Option<CodexTokens>,
+    last_refresh: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodexTokens {
+    access_token: Option<String>,
+    account_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodexUsageResponse {
+    rate_limit: Option<CodexRateLimit>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodexRateLimit {
+    primary_window: Option<CodexRateLimitWindow>,
+    secondary_window: Option<CodexRateLimitWindow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodexRateLimitWindow {
+    used_percent: Option<f64>,
+    limit_window_seconds: Option<i64>,
+    reset_at: Option<i64>,
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            refresh_codex_usage,
+            refresh_dashboard,
+            storage_foundation_status
+        ])
+        .run(tauri::generate_context!())
+        .expect("failed to run Codex Usage Monitor");
+}
+
+#[tauri::command]
+fn storage_foundation_status() -> storage::StorageFoundationStatus {
+    storage::foundation_status()
+}
+
+#[tauri::command]
+async fn refresh_dashboard() -> CodexDashboardResult {
+    let credentials = read_codex_credentials();
+
+    if !matches!(
+        credentials.status,
+        CredentialStatus::Valid | CredentialStatus::Expired
+    ) {
+        return dashboard_from_credentials(
+            &credentials,
+            empty_endpoint_result(&WHAM_USAGE, credentials.message.clone()),
+            empty_endpoint_result(&DAILY_WORKSPACE_USAGE, credentials.message.clone()),
+            credentials.message.clone(),
+        );
+    }
+
+    let token = match credentials.access_token.as_deref() {
+        Some(token) if !token.is_empty() => token,
+        _ => {
+            let error = Some("Codex OAuth access_token is empty.".to_string());
+            return dashboard_from_credentials(
+                &credentials,
+                empty_endpoint_result(&WHAM_USAGE, error.clone()),
+                empty_endpoint_result(&DAILY_WORKSPACE_USAGE, error.clone()),
+                error,
+            );
+        }
+    };
+
+    let client = reqwest::Client::new();
+    let endpoints = core_endpoints();
+    let usage = query_json_endpoint(
+        &client,
+        &endpoints[0],
+        token,
+        credentials.account_id.as_deref(),
+    )
+    .await;
+    let daily_workspace = query_json_endpoint(
+        &client,
+        &endpoints[1],
+        token,
+        credentials.account_id.as_deref(),
+    )
+    .await;
+
+    dashboard_from_credentials(&credentials, usage, daily_workspace, None)
+}
+
+#[tauri::command]
+async fn refresh_codex_usage() -> CodexUsageResult {
+    let credentials = read_codex_credentials();
+
+    if !matches!(
+        credentials.status,
+        CredentialStatus::Valid | CredentialStatus::Expired
+    ) {
+        return result_from_credentials(
+            &credentials,
+            false,
+            Vec::new(),
+            None,
+            credentials.message.clone(),
+        );
+    }
+
+    let token = match credentials.access_token.as_deref() {
+        Some(token) if !token.is_empty() => token,
+        _ => {
+            return result_from_credentials(
+                &credentials,
+                false,
+                Vec::new(),
+                None,
+                Some("Codex OAuth access_token is empty.".to_string()),
+            );
+        }
+    };
+
+    match query_codex_usage(token, credentials.account_id.as_deref()).await {
+        Ok((windows, raw_response)) => {
+            result_from_credentials(&credentials, true, windows, Some(raw_response), None)
+        }
+        Err(error) => {
+            let status = if error.is_auth_error {
+                CredentialStatus::Expired
+            } else {
+                credentials.status
+            };
+            let credentials = CodexCredentials {
+                status,
+                message: Some(error.message.clone()),
+                ..credentials
+            };
+            result_from_credentials(
+                &credentials,
+                false,
+                Vec::new(),
+                error.raw_response,
+                Some(error.message),
+            )
+        }
+    }
+}
+
+fn dashboard_from_credentials(
+    credentials: &CodexCredentials,
+    usage: EndpointResult,
+    daily_workspace: EndpointResult,
+    error: Option<String>,
+) -> CodexDashboardResult {
+    CodexDashboardResult {
+        success: usage.ok && daily_workspace.ok,
+        queried_at: now_ms(),
+        credential_status: credentials.status,
+        credential_message: credentials.message.clone(),
+        auth_path: credentials.auth_path.display().to_string(),
+        auth_mode: credentials.auth_mode.clone(),
+        account_id: credentials.account_id.clone(),
+        last_refresh: credentials.last_refresh.clone(),
+        usage,
+        daily_workspace,
+        error,
+    }
+}
+
+fn result_from_credentials(
+    credentials: &CodexCredentials,
+    success: bool,
+    windows: Vec<UsageWindow>,
+    raw_response: Option<Value>,
+    error: Option<String>,
+) -> CodexUsageResult {
+    CodexUsageResult {
+        success,
+        queried_at: now_ms(),
+        endpoint: WHAM_USAGE.url.to_string(),
+        credential_status: credentials.status,
+        credential_message: credentials.message.clone(),
+        auth_path: credentials.auth_path.display().to_string(),
+        auth_mode: credentials.auth_mode.clone(),
+        account_id: credentials.account_id.clone(),
+        last_refresh: credentials.last_refresh.clone(),
+        windows,
+        raw_response,
+        error,
+    }
+}
+
+fn empty_endpoint_result(endpoint: &EndpointDefinition, error: Option<String>) -> EndpointResult {
+    EndpointResult {
+        key: endpoint.key.to_string(),
+        endpoint: endpoint.url.to_string(),
+        method: endpoint.method.as_str().to_string(),
+        parser_name: endpoint.parser.name.to_string(),
+        parser_version: endpoint.parser.version,
+        purpose: endpoint.purpose.to_string(),
+        ok: false,
+        status: None,
+        duration_ms: 0,
+        raw_response: None,
+        error,
+    }
+}
+
+fn read_codex_credentials() -> CodexCredentials {
+    let auth_path = codex_auth_path();
+    let base = |status, message| CodexCredentials {
+        access_token: None,
+        account_id: None,
+        auth_path: auth_path.clone(),
+        auth_mode: None,
+        last_refresh: None,
+        status,
+        message,
+    };
+
+    if !auth_path.exists() {
+        return base(
+            CredentialStatus::NotFound,
+            Some(
+                "Codex auth.json was not found. Run `codex login` with ChatGPT OAuth first."
+                    .to_string(),
+            ),
+        );
+    }
+
+    let content = match fs::read_to_string(&auth_path) {
+        Ok(content) => content,
+        Err(error) => {
+            return base(
+                CredentialStatus::ParseError,
+                Some(format!("Failed to read Codex auth.json: {error}")),
+            );
+        }
+    };
+
+    parse_codex_credentials_json(&auth_path, &content)
+}
+
+fn parse_codex_credentials_json(auth_path: &PathBuf, content: &str) -> CodexCredentials {
+    let parsed: CodexAuthJson = match serde_json::from_str(content) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return CodexCredentials {
+                access_token: None,
+                account_id: None,
+                auth_path: auth_path.clone(),
+                auth_mode: None,
+                last_refresh: None,
+                status: CredentialStatus::ParseError,
+                message: Some(format!("Failed to parse Codex auth.json: {error}")),
+            };
+        }
+    };
+
+    let auth_mode = parsed.auth_mode;
+    let last_refresh = parsed.last_refresh;
+
+    if auth_mode.as_deref() != Some("chatgpt") {
+        return CodexCredentials {
+            access_token: None,
+            account_id: None,
+            auth_path: auth_path.clone(),
+            auth_mode,
+            last_refresh,
+            status: CredentialStatus::Unsupported,
+            message: Some("Codex is not using ChatGPT OAuth mode.".to_string()),
+        };
+    }
+
+    let tokens = match parsed.tokens {
+        Some(tokens) => tokens,
+        None => {
+            return CodexCredentials {
+                access_token: None,
+                account_id: None,
+                auth_path: auth_path.clone(),
+                auth_mode,
+                last_refresh,
+                status: CredentialStatus::ParseError,
+                message: Some("Codex auth.json has no tokens object.".to_string()),
+            };
+        }
+    };
+
+    let access_token = match tokens.access_token {
+        Some(token) if !token.is_empty() => token,
+        _ => {
+            return CodexCredentials {
+                access_token: None,
+                account_id: tokens.account_id,
+                auth_path: auth_path.clone(),
+                auth_mode,
+                last_refresh,
+                status: CredentialStatus::ParseError,
+                message: Some("Codex OAuth access_token is missing.".to_string()),
+            };
+        }
+    };
+
+    CodexCredentials {
+        access_token: Some(access_token),
+        account_id: tokens.account_id,
+        auth_path: auth_path.clone(),
+        auth_mode,
+        last_refresh,
+        status: CredentialStatus::Valid,
+        message: None,
+    }
+}
+
+async fn query_codex_usage(
+    access_token: &str,
+    account_id: Option<&str>,
+) -> Result<(Vec<UsageWindow>, Value), QueryError> {
+    let client = reqwest::Client::new();
+    let mut request = client
+        .get(WHAM_USAGE.url)
+        .bearer_auth(access_token)
+        .header("Accept", "application/json")
+        .header("User-Agent", "codex-cli")
+        .timeout(Duration::from_secs(WHAM_USAGE.timeout_seconds));
+
+    if let Some(account_id) = account_id {
+        request = request.header("ChatGPT-Account-Id", account_id);
+    }
+
+    let response = request.send().await.map_err(|error| QueryError {
+        message: format!("Network error while requesting Codex usage: {error}"),
+        is_auth_error: false,
+        raw_response: None,
+    })?;
+
+    let status = response.status();
+    let raw_response = response.json::<Value>().await.map_err(|error| QueryError {
+        message: format!("Failed to parse Codex usage response JSON: {error}"),
+        is_auth_error: false,
+        raw_response: None,
+    })?;
+
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        return Err(QueryError {
+            message: format!("Codex OAuth authentication failed (HTTP {status})."),
+            is_auth_error: true,
+            raw_response: Some(raw_response),
+        });
+    }
+
+    if !status.is_success() {
+        return Err(QueryError {
+            message: format!("Codex usage API returned HTTP {status}."),
+            is_auth_error: false,
+            raw_response: Some(raw_response),
+        });
+    }
+
+    let parsed: CodexUsageResponse =
+        serde_json::from_value(raw_response.clone()).map_err(|error| QueryError {
+            message: format!("Unexpected Codex usage response shape: {error}"),
+            is_auth_error: false,
+            raw_response: Some(raw_response.clone()),
+        })?;
+
+    let mut windows = Vec::new();
+    if let Some(rate_limit) = parsed.rate_limit {
+        if let Some(window) = rate_limit.primary_window {
+            windows.push(build_usage_window("primary", window));
+        }
+        if let Some(window) = rate_limit.secondary_window {
+            windows.push(build_usage_window("secondary", window));
+        }
+    }
+
+    Ok((windows, raw_response))
+}
+
+async fn query_json_endpoint(
+    client: &reqwest::Client,
+    endpoint: &EndpointDefinition,
+    access_token: &str,
+    account_id: Option<&str>,
+) -> EndpointResult {
+    let started_at = now_ms();
+    let mut request = client
+        .get(endpoint.url)
+        .header("Accept", "application/json")
+        .header("User-Agent", "codex-cli")
+        .timeout(Duration::from_secs(endpoint.timeout_seconds));
+
+    if endpoint.auth_required {
+        request = request.bearer_auth(access_token);
+    }
+
+    if let Some(account_id) = account_id {
+        request = request.header("ChatGPT-Account-Id", account_id);
+    }
+
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            return EndpointResult {
+                key: endpoint.key.to_string(),
+                endpoint: endpoint.url.to_string(),
+                method: endpoint.method.as_str().to_string(),
+                parser_name: endpoint.parser.name.to_string(),
+                parser_version: endpoint.parser.version,
+                purpose: endpoint.purpose.to_string(),
+                ok: false,
+                status: None,
+                duration_ms: now_ms() - started_at,
+                raw_response: None,
+                error: Some(format!("Network error: {error}")),
+            };
+        }
+    };
+
+    let status = response.status();
+    let raw_response = match response.json::<Value>().await {
+        Ok(value) => Some(value),
+        Err(error) => {
+            return EndpointResult {
+                key: endpoint.key.to_string(),
+                endpoint: endpoint.url.to_string(),
+                method: endpoint.method.as_str().to_string(),
+                parser_name: endpoint.parser.name.to_string(),
+                parser_version: endpoint.parser.version,
+                purpose: endpoint.purpose.to_string(),
+                ok: false,
+                status: Some(status.as_u16()),
+                duration_ms: now_ms() - started_at,
+                raw_response: None,
+                error: Some(format!("Failed to parse JSON: {error}")),
+            };
+        }
+    };
+
+    EndpointResult {
+        key: endpoint.key.to_string(),
+        endpoint: endpoint.url.to_string(),
+        method: endpoint.method.as_str().to_string(),
+        parser_name: endpoint.parser.name.to_string(),
+        parser_version: endpoint.parser.version,
+        purpose: endpoint.purpose.to_string(),
+        ok: status.is_success(),
+        status: Some(status.as_u16()),
+        duration_ms: now_ms() - started_at,
+        raw_response,
+        error: if status.is_success() {
+            None
+        } else {
+            Some(format!("HTTP {status}"))
+        },
+    }
+}
+
+fn build_usage_window(name: &str, window: CodexRateLimitWindow) -> UsageWindow {
+    UsageWindow {
+        name: name.to_string(),
+        label: usage_window_label(name, window.limit_window_seconds),
+        used_percent: window.used_percent,
+        reset_at_ms: epoch_to_ms(window.reset_at),
+        reset_at: window.reset_at,
+        limit_window_seconds: window.limit_window_seconds,
+    }
+}
+
+fn usage_window_label(name: &str, seconds: Option<i64>) -> String {
+    match (name, seconds) {
+        ("primary", Some(18_000)) => "5 小时窗口".to_string(),
+        ("secondary", Some(604_800)) => "每周窗口".to_string(),
+        ("primary", _) => "主窗口".to_string(),
+        ("secondary", _) => "次窗口".to_string(),
+        _ => name.to_string(),
+    }
+}
+
+fn codex_auth_path() -> PathBuf {
+    if let Some(path) = env::var_os("CODEX_AUTH_PATH") {
+        return PathBuf::from(path);
+    }
+
+    if let Some(path) = env::var_os("CODEX_HOME") {
+        return PathBuf::from(path).join("auth.json");
+    }
+
+    home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".codex")
+        .join("auth.json")
+}
+
+fn home_dir() -> Option<PathBuf> {
+    env::var_os("USERPROFILE")
+        .or_else(|| env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+fn epoch_to_ms(value: Option<i64>) -> Option<i64> {
+    value.map(|epoch| {
+        if epoch > 0 && epoch < 10_000_000_000 {
+            epoch * 1000
+        } else {
+            epoch
+        }
+    })
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+struct QueryError {
+    message: String,
+    is_auth_error: bool,
+    raw_response: Option<Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_chatgpt_oauth_credentials_without_returning_token() {
+        let path = PathBuf::from("auth.json");
+        let parsed = parse_codex_credentials_json(
+            &path,
+            r#"{
+              "auth_mode": "chatgpt",
+              "last_refresh": "2026-06-17T00:00:00Z",
+              "tokens": {
+                "access_token": "secret-token",
+                "account_id": "acct_123"
+              }
+            }"#,
+        );
+
+        assert_eq!(parsed.status, CredentialStatus::Valid);
+        assert_eq!(parsed.access_token.as_deref(), Some("secret-token"));
+        assert_eq!(parsed.account_id.as_deref(), Some("acct_123"));
+        assert_eq!(parsed.auth_mode.as_deref(), Some("chatgpt"));
+    }
+
+    #[test]
+    fn rejects_api_key_mode() {
+        let path = PathBuf::from("auth.json");
+        let parsed = parse_codex_credentials_json(
+            &path,
+            r#"{
+              "auth_mode": "api_key",
+              "tokens": {
+                "access_token": "secret-token"
+              }
+            }"#,
+        );
+
+        assert_eq!(parsed.status, CredentialStatus::Unsupported);
+        assert!(parsed.access_token.is_none());
+    }
+
+    #[test]
+    fn converts_seconds_epoch_to_millis() {
+        assert_eq!(epoch_to_ms(Some(1_800_000_000)), Some(1_800_000_000_000));
+        assert_eq!(
+            epoch_to_ms(Some(1_800_000_000_000)),
+            Some(1_800_000_000_000)
+        );
+    }
+}
