@@ -1,0 +1,148 @@
+param(
+  [int]$StartupTimeoutSeconds = 90,
+  [int]$CloseWaitSeconds = 3,
+  [string]$WindowTitle = "Codex Usage Monitor"
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$logRoot = Join-Path $env:TEMP "codex-usage-monitor-smoke"
+$stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+$stdoutPath = Join-Path $logRoot "tauri-dev-$stamp.out.log"
+$stderrPath = Join-Path $logRoot "tauri-dev-$stamp.err.log"
+
+New-Item -ItemType Directory -Path $logRoot -Force | Out-Null
+
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class CodexUsageMonitorSmokeUser32
+{
+    [DllImport("user32.dll")]
+    public static extern bool PostMessage(IntPtr hWnd, UInt32 msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+}
+"@
+
+function Get-LogTail {
+  param([string]$Path)
+
+  if (-not (Test-Path -LiteralPath $Path)) {
+    return ""
+  }
+
+  return (Get-Content -LiteralPath $Path -Tail 80 -ErrorAction SilentlyContinue) -join [Environment]::NewLine
+}
+
+function Stop-ProcessTree {
+  param([int]$ProcessId)
+
+  $children = Get-CimInstance Win32_Process -Filter "ParentProcessId = $ProcessId" -ErrorAction SilentlyContinue
+  foreach ($child in $children) {
+    Stop-ProcessTree -ProcessId ([int]$child.ProcessId)
+  }
+
+  Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue
+}
+
+function Get-MonitorWindowProcess {
+  param([string]$Title)
+
+  $matches = foreach ($process in Get-Process -ErrorAction SilentlyContinue) {
+    if ($process.MainWindowTitle -like "*$Title*" -and $process.MainWindowHandle -ne 0) {
+      $process
+    }
+  }
+
+  return $matches | Sort-Object Id -Descending | Select-Object -First 1
+}
+
+function New-SmokeFailure {
+  param([string]$Message)
+
+  $stdoutTail = Get-LogTail -Path $stdoutPath
+  $stderrTail = Get-LogTail -Path $stderrPath
+  return @"
+$Message
+
+stdout tail:
+$stdoutTail
+
+stderr tail:
+$stderrTail
+"@
+}
+
+$devProcess = $null
+$windowProcess = $null
+
+try {
+  $npm = (Get-Command npm.cmd -ErrorAction Stop).Source
+
+  Write-Host "Starting desktop smoke test with npm run tauri:dev..."
+  $devProcess = Start-Process `
+    -FilePath $npm `
+    -ArgumentList @("run", "tauri:dev") `
+    -WorkingDirectory $repoRoot `
+    -RedirectStandardOutput $stdoutPath `
+    -RedirectStandardError $stderrPath `
+    -WindowStyle Hidden `
+    -PassThru
+
+  $deadline = (Get-Date).AddSeconds($StartupTimeoutSeconds)
+  while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 750
+
+    if ($devProcess.HasExited) {
+      throw (New-SmokeFailure "tauri dev exited before the desktop window appeared.")
+    }
+
+    $windowProcess = Get-MonitorWindowProcess -Title $WindowTitle
+    if ($null -ne $windowProcess) {
+      break
+    }
+  }
+
+  if ($null -eq $windowProcess) {
+    throw (New-SmokeFailure "Timed out waiting for a '$WindowTitle' desktop window.")
+  }
+
+  $windowHandle = $windowProcess.MainWindowHandle
+  Write-Host "Found desktop window in PID $($windowProcess.Id). Sending WM_CLOSE..."
+
+  $wmClose = 0x0010
+  if (-not [CodexUsageMonitorSmokeUser32]::PostMessage($windowHandle, $wmClose, [IntPtr]::Zero, [IntPtr]::Zero)) {
+    throw "Failed to post WM_CLOSE to the desktop window."
+  }
+
+  Start-Sleep -Seconds $CloseWaitSeconds
+
+  $runningProcess = Get-Process -Id $windowProcess.Id -ErrorAction SilentlyContinue
+  if ($null -eq $runningProcess) {
+    throw "The desktop process exited after WM_CLOSE; close-to-tray did not keep it alive."
+  }
+
+  if ([CodexUsageMonitorSmokeUser32]::IsWindowVisible($windowHandle)) {
+    throw "The desktop window is still visible after WM_CLOSE; close-to-tray did not hide it."
+  }
+
+  Write-Host "Desktop smoke test passed: startup and close-to-tray behavior are working."
+}
+finally {
+  if ($null -ne $windowProcess) {
+    Stop-Process -Id $windowProcess.Id -Force -ErrorAction SilentlyContinue
+  }
+
+  if ($null -ne $devProcess) {
+    Stop-ProcessTree -ProcessId $devProcess.Id
+  }
+
+  Write-Host "Smoke logs:"
+  Write-Host "  stdout: $stdoutPath"
+  Write-Host "  stderr: $stderrPath"
+}

@@ -35,6 +35,12 @@ cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
+Run the Windows desktop smoke test:
+
+```powershell
+npm run smoke:desktop
+```
+
 Run the desktop app:
 
 ```bash
