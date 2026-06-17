@@ -57,6 +57,7 @@ pub fn run() {
         )
         .manage(scheduler::SchedulerState::default())
         .manage(tray::AppExitState::default())
+        .manage(tray::TrayUsageState::default())
         .setup(|app| {
             tray::setup(app)?;
             if let Ok(app_settings) = settings::load_settings(app.handle()) {
@@ -495,7 +496,31 @@ fn finalize_dashboard(
     };
 
     persist_dashboard_snapshot(app, app_settings, credentials, &mut result);
+    record_tray_usage_summary(app, &result);
     result
+}
+
+fn record_tray_usage_summary(app: &tauri::AppHandle, result: &CodexDashboardResult) {
+    let usage_estimate = &result.derived_metrics.usage_estimate;
+    tray::record_usage_summary(
+        app,
+        tray::UsageSummary {
+            queried_at_ms: result.queried_at,
+            success: result.success && result.storage_error.is_none(),
+            primary_remaining_percent: result.derived_metrics.remaining.primary_remaining_percent,
+            secondary_remaining_percent: result
+                .derived_metrics
+                .remaining
+                .secondary_remaining_percent,
+            alert_count: usage_estimate.alerts.len(),
+            confidence: usage_estimate.confidence.clone(),
+            error: result
+                .storage_error
+                .clone()
+                .or_else(|| result.error.clone()),
+        },
+    );
+    tray::refresh_status(app);
 }
 
 fn persist_dashboard_snapshot(

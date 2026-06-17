@@ -1,6 +1,6 @@
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 
 use tauri::{
@@ -16,6 +16,8 @@ const TRAY_ID: &str = "codex-usage-monitor";
 
 const MENU_STATUS: &str = "status";
 const MENU_NEXT_RUN: &str = "next_run";
+const MENU_USAGE: &str = "usage";
+const MENU_ALERTS: &str = "alerts";
 const MENU_SHOW: &str = "show";
 const MENU_REFRESH_NOW: &str = "refresh_now";
 const MENU_START_SCHEDULER: &str = "start_scheduler";
@@ -31,9 +33,27 @@ pub struct TrayIconState {
     icon: tauri::tray::TrayIcon,
     status_item: MenuItem<tauri::Wry>,
     next_run_item: MenuItem<tauri::Wry>,
+    usage_item: MenuItem<tauri::Wry>,
+    alerts_item: MenuItem<tauri::Wry>,
     refresh_now_item: MenuItem<tauri::Wry>,
     start_scheduler_item: MenuItem<tauri::Wry>,
     stop_scheduler_item: MenuItem<tauri::Wry>,
+}
+
+#[derive(Clone, Default)]
+pub struct TrayUsageState {
+    inner: Arc<Mutex<Option<UsageSummary>>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UsageSummary {
+    pub queried_at_ms: i64,
+    pub success: bool,
+    pub primary_remaining_percent: Option<f64>,
+    pub secondary_remaining_percent: Option<f64>,
+    pub alert_count: usize,
+    pub confidence: String,
+    pub error: Option<String>,
 }
 
 impl AppExitState {
@@ -50,6 +70,8 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
     let status_item = MenuItem::with_id(app, MENU_STATUS, "状态：等待采集", false, None::<&str>)?;
     let next_run_item =
         MenuItem::with_id(app, MENU_NEXT_RUN, "下次采集：未启用", false, None::<&str>)?;
+    let usage_item = MenuItem::with_id(app, MENU_USAGE, "额度：暂无数据", false, None::<&str>)?;
+    let alerts_item = MenuItem::with_id(app, MENU_ALERTS, "提醒：暂无数据", false, None::<&str>)?;
     let show = MenuItem::with_id(app, MENU_SHOW, "打开窗口", true, None::<&str>)?;
     let refresh_now_item =
         MenuItem::with_id(app, MENU_REFRESH_NOW, "立即采集", true, None::<&str>)?;
@@ -73,6 +95,8 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
             &separator_a,
             &status_item,
             &next_run_item,
+            &usage_item,
+            &alerts_item,
             &separator_b,
             &refresh_now_item,
             &start_scheduler_item,
@@ -115,11 +139,22 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
         icon,
         status_item,
         next_run_item,
+        usage_item,
+        alerts_item,
         refresh_now_item,
         start_scheduler_item,
         stop_scheduler_item,
     });
     Ok(())
+}
+
+pub fn record_usage_summary(app: &tauri::AppHandle, summary: UsageSummary) {
+    let Some(usage_state) = app.try_state::<TrayUsageState>() else {
+        return;
+    };
+
+    let mut usage = usage_state.inner.lock().expect("tray usage state poisoned");
+    *usage = Some(summary);
 }
 
 pub fn refresh_status(app: &tauri::AppHandle) {
@@ -131,16 +166,30 @@ pub fn refresh_status(app: &tauri::AppHandle) {
     };
 
     let scheduler_status = scheduler::status(scheduler_state.inner());
+    let usage_summary = app
+        .try_state::<TrayUsageState>()
+        .and_then(|state| state.inner.lock().ok().and_then(|usage| usage.clone()));
     let status_text = scheduler_status_text(&scheduler_status);
     let next_run_text = next_run_text(&scheduler_status);
+    let usage_text = usage_text(usage_summary.as_ref());
+    let alerts_text = alerts_text(usage_summary.as_ref());
     let tooltip = tooltip_text(
         &status_text,
         &next_run_text,
-        scheduler_status.last_error.as_deref(),
+        &usage_text,
+        &alerts_text,
+        error_text(
+            scheduler_status.last_error.as_deref(),
+            usage_summary
+                .as_ref()
+                .and_then(|summary| summary.error.as_deref()),
+        ),
     );
 
     let _ = tray_state.status_item.set_text(&status_text);
     let _ = tray_state.next_run_item.set_text(&next_run_text);
+    let _ = tray_state.usage_item.set_text(&usage_text);
+    let _ = tray_state.alerts_item.set_text(&alerts_text);
     let _ = tray_state
         .refresh_now_item
         .set_enabled(!scheduler_status.running);
@@ -275,10 +324,62 @@ fn next_run_text(status: &scheduler::SchedulerStatus) -> String {
     }
 }
 
+fn usage_text(summary: Option<&UsageSummary>) -> String {
+    let Some(summary) = summary else {
+        return "额度：暂无数据".to_string();
+    };
+
+    format!(
+        "额度：5h {} · 周 {}",
+        percent_text(summary.primary_remaining_percent),
+        percent_text(summary.secondary_remaining_percent)
+    )
+}
+
+fn alerts_text(summary: Option<&UsageSummary>) -> String {
+    let Some(summary) = summary else {
+        return "提醒：暂无数据".to_string();
+    };
+
+    let alert_text = if summary.alert_count == 0 {
+        "无".to_string()
+    } else {
+        format!("{} 条", summary.alert_count)
+    };
+
+    format!(
+        "提醒：{alert_text} · {} · {} · {}",
+        if summary.success { "ok" } else { "failed" },
+        summary.confidence,
+        sample_age_text(summary.queried_at_ms)
+    )
+}
+
+fn percent_text(value: Option<f64>) -> String {
+    match value {
+        Some(value) => format!("{:.1}%", value.clamp(0.0, 100.0)),
+        None => "-".to_string(),
+    }
+}
+
 fn relative_time_text(timestamp_ms: i64) -> String {
     let delta_ms = timestamp_ms - crate::now_ms();
-    if delta_ms <= 0 {
+    if delta_ms.abs() < 60_000 {
         return "即将开始".to_string();
+    }
+
+    if delta_ms < 0 {
+        let elapsed_minutes = ((-delta_ms) + 59_999) / 60_000;
+        if elapsed_minutes < 60 {
+            return format!("{elapsed_minutes} 分钟前");
+        }
+
+        let hours = elapsed_minutes / 60;
+        let minutes = elapsed_minutes % 60;
+        if minutes == 0 {
+            return format!("{hours} 小时前");
+        }
+        return format!("{hours} 小时 {minutes} 分钟前");
     }
 
     let total_minutes = (delta_ms + 59_999) / 60_000;
@@ -295,13 +396,47 @@ fn relative_time_text(timestamp_ms: i64) -> String {
     }
 }
 
-fn tooltip_text(status_text: &str, next_run_text: &str, error: Option<&str>) -> String {
-    let mut tooltip = format!("Codex Usage Monitor\n{status_text}\n{next_run_text}");
+fn sample_age_text(timestamp_ms: i64) -> String {
+    let delta_ms = crate::now_ms() - timestamp_ms;
+    if delta_ms < 60_000 {
+        return "刚刚".to_string();
+    }
+
+    let elapsed_minutes = (delta_ms + 59_999) / 60_000;
+    if elapsed_minutes < 60 {
+        return format!("{elapsed_minutes} 分钟前");
+    }
+
+    let hours = elapsed_minutes / 60;
+    let minutes = elapsed_minutes % 60;
+    if minutes == 0 {
+        format!("{hours} 小时前")
+    } else {
+        format!("{hours} 小时 {minutes} 分钟前")
+    }
+}
+
+fn tooltip_text(
+    status_text: &str,
+    next_run_text: &str,
+    usage_text: &str,
+    alerts_text: &str,
+    error: Option<&str>,
+) -> String {
+    let mut tooltip =
+        format!("Codex Usage Monitor\n{status_text}\n{next_run_text}\n{usage_text}\n{alerts_text}");
     if let Some(error) = error.filter(|error| !error.is_empty()) {
         tooltip.push('\n');
         tooltip.push_str(&truncate_tooltip_error(error));
     }
     tooltip
+}
+
+fn error_text<'a>(
+    scheduler_error: Option<&'a str>,
+    usage_error: Option<&'a str>,
+) -> Option<&'a str> {
+    scheduler_error.or(usage_error)
 }
 
 fn truncate_tooltip_error(error: &str) -> String {
@@ -311,4 +446,42 @@ fn truncate_tooltip_error(error: &str) -> String {
         truncated.push_str("...");
     }
     format!("错误：{truncated}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_text_formats_remaining_windows() {
+        let summary = UsageSummary {
+            queried_at_ms: crate::now_ms(),
+            success: true,
+            primary_remaining_percent: Some(75.25),
+            secondary_remaining_percent: None,
+            alert_count: 0,
+            confidence: "medium".to_string(),
+            error: None,
+        };
+
+        assert_eq!(usage_text(Some(&summary)), "额度：5h 75.2% · 周 -");
+    }
+
+    #[test]
+    fn alerts_text_includes_alert_count_and_confidence() {
+        let summary = UsageSummary {
+            queried_at_ms: crate::now_ms(),
+            success: false,
+            primary_remaining_percent: None,
+            secondary_remaining_percent: None,
+            alert_count: 2,
+            confidence: "low".to_string(),
+            error: Some("network".to_string()),
+        };
+
+        let text = alerts_text(Some(&summary));
+
+        assert!(text.contains("提醒：2 条"));
+        assert!(text.contains("low"));
+    }
 }
