@@ -93,7 +93,8 @@ effective_database_path
   `start_minimized_to_tray`.
 - `BackgroundScheduler` consumes `auto_refresh_enabled`, `collect_on_startup`,
   and `auto_refresh_interval_minutes`.
-- `SnapshotStore` consumes `history_retention_days` after successful collection.
+- `SnapshotStore` consumes `history_retention_days` after successful collection
+  to prune old snapshots and collection run logs.
 - `save_raw_responses = false` stores structured projections without raw JSON.
 - `price_profiles` drive API-equivalent cost estimates.
 

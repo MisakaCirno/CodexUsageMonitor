@@ -12,6 +12,8 @@ snapshot it produced.
 - Store the trigger source for each run.
 - Keep errors visible even when no successful snapshot was produced.
 - Expose recent run records through a Tauri command for later UI/reporting.
+- Prune old run records with the same `history_retention_days` cutoff used by
+  snapshot history.
 
 ## Non-Responsibilities
 
@@ -57,6 +59,16 @@ list_collection_runs
 ```
 
 The command returns recent records ordered by `started_at_ms` descending.
+
+## Retention
+
+Collection run logs are history records and follow the app-level
+`history_retention_days` setting. The cutoff is based on `started_at_ms`.
+
+When an old snapshot is pruned, SQLite clears any remaining `snapshot_id`
+references through `ON DELETE SET NULL`. The retention path then also deletes
+old `collection_runs`, so long-running installs do not keep unbounded scheduler
+history.
 
 ## Current Implementation
 

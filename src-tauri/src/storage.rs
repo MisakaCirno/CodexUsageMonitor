@@ -167,6 +167,7 @@ pub struct RetentionPruneResult {
     pub retention_days: u32,
     pub cutoff_collected_at_ms: i64,
     pub deleted_snapshots: i64,
+    pub deleted_collection_runs: i64,
 }
 
 #[derive(Debug)]
@@ -634,11 +635,18 @@ pub fn prune_old_snapshots(
             params![cutoff_collected_at_ms],
         )
         .map_err(|error| format!("Failed to prune old snapshots: {error}"))?;
+    let deleted_collection_runs = connection
+        .execute(
+            "DELETE FROM collection_runs WHERE started_at_ms < ?1",
+            params![cutoff_collected_at_ms],
+        )
+        .map_err(|error| format!("Failed to prune old collection runs: {error}"))?;
 
     Ok(RetentionPruneResult {
         retention_days,
         cutoff_collected_at_ms,
         deleted_snapshots: deleted_snapshots as i64,
+        deleted_collection_runs: deleted_collection_runs as i64,
     })
 }
 
@@ -2148,13 +2156,60 @@ mod tests {
             vec![("2026-06-16", 200, 2, "codex", "gpt-a")],
             vec![("primary", 40.0)],
         );
+        start_collection_run(
+            &db_path,
+            &NewCollectionRun {
+                id: "run-old".to_string(),
+                trigger: "scheduled".to_string(),
+                started_at_ms: now_ms - 3 * day_ms,
+                created_at_ms: now_ms - 3 * day_ms,
+            },
+        )
+        .expect("start old run");
+        finish_collection_run(
+            &db_path,
+            "run-old",
+            &CollectionRunFinish {
+                finished_at_ms: now_ms - 3 * day_ms + 500,
+                success: true,
+                snapshot_id: Some("snapshot-old".to_string()),
+                error: None,
+            },
+        )
+        .expect("finish old run");
+        start_collection_run(
+            &db_path,
+            &NewCollectionRun {
+                id: "run-new".to_string(),
+                trigger: "scheduled".to_string(),
+                started_at_ms: now_ms - day_ms,
+                created_at_ms: now_ms - day_ms,
+            },
+        )
+        .expect("start new run");
+        finish_collection_run(
+            &db_path,
+            "run-new",
+            &CollectionRunFinish {
+                finished_at_ms: now_ms - day_ms + 500,
+                success: true,
+                snapshot_id: Some("snapshot-new".to_string()),
+                error: None,
+            },
+        )
+        .expect("finish new run");
 
         let result = prune_old_snapshots(&db_path, 2, now_ms).expect("prune old snapshots");
 
         assert_eq!(result.deleted_snapshots, 1);
+        assert_eq!(result.deleted_collection_runs, 1);
         let summaries = list_snapshots(&db_path, 20).expect("list snapshots");
         assert_eq!(summaries.len(), 1);
         assert_eq!(summaries[0].id, "snapshot-new");
+        let runs = list_collection_runs(&db_path, 20).expect("list collection runs");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].id, "run-new");
+        assert_eq!(runs[0].snapshot_id.as_deref(), Some("snapshot-new"));
 
         let connection = Connection::open(&db_path).expect("open database");
         initialize_schema(&connection).expect("schema");
@@ -2162,6 +2217,7 @@ mod tests {
         assert_eq!(table_count(&connection, "endpoint_samples"), 1);
         assert_eq!(table_count(&connection, "daily_usage_rows"), 1);
         assert_eq!(table_count(&connection, "usage_windows"), 1);
+        assert_eq!(table_count(&connection, "collection_runs"), 1);
 
         let _ = fs::remove_file(db_path);
     }
