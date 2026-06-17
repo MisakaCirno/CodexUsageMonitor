@@ -43,6 +43,12 @@ npm run smoke:single-instance
 npm run smoke:start-minimized
 ```
 
+Run the production build smoke test:
+
+```powershell
+npm run smoke:release
+```
+
 Run the desktop app:
 
 ```bash
