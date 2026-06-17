@@ -13,6 +13,7 @@ mindmap
       Product Goals
       Data Flow
       Versioning
+      Settings Store
     Collection
       Credential Provider
       Endpoint Registry
@@ -41,6 +42,8 @@ mindmap
   - End-to-end data flow
   - Versioning strategy
   - Initial build order
+- [Settings Store](./settings-store.md)
+  - User-controlled paths, refresh options, retention, and price profiles
 - Collection
   - [Credential Provider](./credential-provider.md)
   - [Endpoint Registry](./endpoint-registry.md)

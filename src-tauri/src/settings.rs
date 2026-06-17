@@ -1,0 +1,376 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+use tauri::Manager;
+
+use crate::storage;
+
+pub const SETTINGS_SCHEMA_VERSION: u16 = 1;
+pub const DEFAULT_SETTINGS_FILE_NAME: &str = "settings.json";
+const CODEX_AUTH_PATH_ENV: &str = "CODEX_AUTH_PATH";
+const CODEX_HOME_ENV: &str = "CODEX_HOME";
+const DATABASE_PATH_ENV: &str = "CODEX_USAGE_MONITOR_DB_PATH";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppSettings {
+    pub schema_version: u16,
+    pub codex_auth_path_override: Option<String>,
+    pub database_path_override: Option<String>,
+    pub collect_on_startup: bool,
+    pub auto_refresh_interval_minutes: u32,
+    pub history_retention_days: Option<u32>,
+    pub save_raw_responses: bool,
+    pub active_price_profile_id: String,
+    pub price_profiles: Vec<PriceProfileSetting>,
+    pub weekly_quota: WeeklyQuotaSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PriceProfileSetting {
+    pub id: String,
+    pub label: String,
+    pub input_per_million: f64,
+    pub cached_input_per_million: f64,
+    pub output_per_million: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WeeklyQuotaSettings {
+    pub enabled: bool,
+    pub min_observed_tokens: i64,
+    pub fallback_total_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsState {
+    pub settings: AppSettings,
+    pub settings_path: String,
+    pub effective_codex_auth_path: String,
+    pub effective_database_path: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            schema_version: SETTINGS_SCHEMA_VERSION,
+            codex_auth_path_override: None,
+            database_path_override: None,
+            collect_on_startup: true,
+            auto_refresh_interval_minutes: 30,
+            history_retention_days: Some(180),
+            save_raw_responses: true,
+            active_price_profile_id: "gpt-5.5".to_string(),
+            price_profiles: default_price_profiles(),
+            weekly_quota: WeeklyQuotaSettings::default(),
+        }
+    }
+}
+
+impl Default for PriceProfileSetting {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            label: String::new(),
+            input_per_million: 0.0,
+            cached_input_per_million: 0.0,
+            output_per_million: 0.0,
+        }
+    }
+}
+
+impl Default for WeeklyQuotaSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_observed_tokens: 1,
+            fallback_total_tokens: None,
+        }
+    }
+}
+
+pub fn load_settings(app: &tauri::AppHandle) -> Result<AppSettings, String> {
+    load_settings_file(&settings_path(app)?)
+}
+
+pub fn save_settings(
+    app: &tauri::AppHandle,
+    settings: AppSettings,
+) -> Result<SettingsState, String> {
+    let path = settings_path(app)?;
+    let settings = normalize_settings(settings);
+    save_settings_file(&path, &settings)?;
+    settings_state_from_settings(app, settings)
+}
+
+pub fn reset_settings(app: &tauri::AppHandle) -> Result<SettingsState, String> {
+    save_settings(app, AppSettings::default())
+}
+
+pub fn settings_state(app: &tauri::AppHandle) -> Result<SettingsState, String> {
+    let settings = load_settings(app)?;
+    settings_state_from_settings(app, settings)
+}
+
+pub fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map(|path| path.join(DEFAULT_SETTINGS_FILE_NAME))
+        .map_err(|error| format!("Failed to resolve app config directory: {error}"))
+}
+
+pub fn load_settings_file(path: &Path) -> Result<AppSettings, String> {
+    if !path.exists() {
+        return Ok(AppSettings::default());
+    }
+
+    let content = fs::read_to_string(path)
+        .map_err(|error| format!("Failed to read settings '{}': {error}", path.display()))?;
+    let settings = serde_json::from_str::<AppSettings>(&content)
+        .map_err(|error| format!("Failed to parse settings '{}': {error}", path.display()))?;
+
+    Ok(normalize_settings(settings))
+}
+
+pub fn save_settings_file(path: &Path, settings: &AppSettings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "Failed to create settings directory '{}': {error}",
+                parent.display()
+            )
+        })?;
+    }
+
+    let settings = normalize_settings(settings.clone());
+    let content = serde_json::to_string_pretty(&settings)
+        .map_err(|error| format!("Failed to serialize settings: {error}"))?;
+    fs::write(path, content)
+        .map_err(|error| format!("Failed to write settings '{}': {error}", path.display()))
+}
+
+pub fn resolve_codex_auth_path(settings: &AppSettings) -> PathBuf {
+    if let Some(path) = env::var_os(CODEX_AUTH_PATH_ENV) {
+        return PathBuf::from(path);
+    }
+
+    if let Some(path) = non_empty_path(&settings.codex_auth_path_override) {
+        return path;
+    }
+
+    default_codex_auth_path()
+}
+
+pub fn resolve_database_path(
+    app: &tauri::AppHandle,
+    settings: &AppSettings,
+) -> Result<PathBuf, String> {
+    if let Some(path) = env::var_os(DATABASE_PATH_ENV) {
+        return Ok(PathBuf::from(path));
+    }
+
+    if let Some(path) = non_empty_path(&settings.database_path_override) {
+        return Ok(path);
+    }
+
+    app.path()
+        .app_data_dir()
+        .map(|path| path.join(storage::DEFAULT_DATABASE_FILE_NAME))
+        .map_err(|error| format!("Failed to resolve app data directory: {error}"))
+}
+
+pub fn default_codex_auth_path() -> PathBuf {
+    if let Some(path) = env::var_os(CODEX_HOME_ENV) {
+        return PathBuf::from(path).join("auth.json");
+    }
+
+    home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".codex")
+        .join("auth.json")
+}
+
+fn settings_state_from_settings(
+    app: &tauri::AppHandle,
+    settings: AppSettings,
+) -> Result<SettingsState, String> {
+    let settings_path = settings_path(app)?;
+    let effective_codex_auth_path = resolve_codex_auth_path(&settings);
+    let effective_database_path = resolve_database_path(app, &settings)?;
+
+    Ok(SettingsState {
+        settings,
+        settings_path: settings_path.display().to_string(),
+        effective_codex_auth_path: effective_codex_auth_path.display().to_string(),
+        effective_database_path: effective_database_path.display().to_string(),
+    })
+}
+
+fn normalize_settings(mut settings: AppSettings) -> AppSettings {
+    settings.schema_version = SETTINGS_SCHEMA_VERSION;
+    settings.codex_auth_path_override = normalize_optional_path(settings.codex_auth_path_override);
+    settings.database_path_override = normalize_optional_path(settings.database_path_override);
+    settings.auto_refresh_interval_minutes =
+        settings.auto_refresh_interval_minutes.clamp(1, 24 * 60);
+    settings.history_retention_days = settings
+        .history_retention_days
+        .map(|days| days.clamp(1, 3650));
+    settings.weekly_quota.min_observed_tokens = settings.weekly_quota.min_observed_tokens.max(1);
+    settings.weekly_quota.fallback_total_tokens = settings
+        .weekly_quota
+        .fallback_total_tokens
+        .filter(|value| value.is_finite() && *value > 0.0);
+
+    settings.price_profiles = normalize_price_profiles(settings.price_profiles);
+    if !settings
+        .price_profiles
+        .iter()
+        .any(|profile| profile.id == settings.active_price_profile_id)
+    {
+        settings.active_price_profile_id = settings
+            .price_profiles
+            .first()
+            .map(|profile| profile.id.clone())
+            .unwrap_or_else(|| "gpt-5.5".to_string());
+    }
+
+    settings
+}
+
+fn normalize_price_profiles(profiles: Vec<PriceProfileSetting>) -> Vec<PriceProfileSetting> {
+    let mut normalized = profiles
+        .into_iter()
+        .filter_map(|mut profile| {
+            profile.id = profile.id.trim().to_string();
+            profile.label = profile.label.trim().to_string();
+            if profile.id.is_empty() || profile.label.is_empty() {
+                return None;
+            }
+            if !profile.input_per_million.is_finite()
+                || !profile.cached_input_per_million.is_finite()
+                || !profile.output_per_million.is_finite()
+            {
+                return None;
+            }
+
+            profile.input_per_million = profile.input_per_million.max(0.0);
+            profile.cached_input_per_million = profile.cached_input_per_million.max(0.0);
+            profile.output_per_million = profile.output_per_million.max(0.0);
+            Some(profile)
+        })
+        .collect::<Vec<_>>();
+
+    if normalized.is_empty() {
+        normalized = default_price_profiles();
+    }
+
+    normalized
+}
+
+fn normalize_optional_path(path: Option<String>) -> Option<String> {
+    path.map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty())
+}
+
+fn non_empty_path(path: &Option<String>) -> Option<PathBuf> {
+    path.as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+fn default_price_profiles() -> Vec<PriceProfileSetting> {
+    vec![
+        PriceProfileSetting {
+            id: "gpt-5.5".to_string(),
+            label: "GPT-5.5".to_string(),
+            input_per_million: 5.0,
+            cached_input_per_million: 0.5,
+            output_per_million: 30.0,
+        },
+        PriceProfileSetting {
+            id: "gpt-5.4".to_string(),
+            label: "GPT-5.4".to_string(),
+            input_per_million: 2.5,
+            cached_input_per_million: 0.25,
+            output_per_million: 15.0,
+        },
+        PriceProfileSetting {
+            id: "gpt-5.4-mini".to_string(),
+            label: "GPT-5.4 mini".to_string(),
+            input_per_million: 0.75,
+            cached_input_per_million: 0.075,
+            output_per_million: 4.5,
+        },
+    ]
+}
+
+fn home_dir() -> Option<PathBuf> {
+    env::var_os("USERPROFILE")
+        .or_else(|| env::var_os("HOME"))
+        .map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_defaults_when_settings_file_is_missing() {
+        let path = temp_settings_path("missing-settings.json");
+        let _ = fs::remove_file(&path);
+
+        let settings = load_settings_file(&path).expect("default settings");
+
+        assert_eq!(settings.schema_version, SETTINGS_SCHEMA_VERSION);
+        assert!(settings.collect_on_startup);
+        assert!(settings.save_raw_responses);
+        assert_eq!(settings.price_profiles.len(), 3);
+    }
+
+    #[test]
+    fn saves_and_loads_normalized_settings() {
+        let path = temp_settings_path("settings-roundtrip.json");
+        let _ = fs::remove_file(&path);
+        let settings = AppSettings {
+            schema_version: 0,
+            codex_auth_path_override: Some("  C:/codex/auth.json  ".to_string()),
+            database_path_override: Some(" ".to_string()),
+            auto_refresh_interval_minutes: 0,
+            history_retention_days: Some(99_999),
+            price_profiles: vec![PriceProfileSetting {
+                id: " custom ".to_string(),
+                label: " Custom ".to_string(),
+                input_per_million: 1.0,
+                cached_input_per_million: 0.1,
+                output_per_million: 2.0,
+            }],
+            active_price_profile_id: "missing".to_string(),
+            ..AppSettings::default()
+        };
+
+        save_settings_file(&path, &settings).expect("save settings");
+        let loaded = load_settings_file(&path).expect("load settings");
+
+        assert_eq!(loaded.schema_version, SETTINGS_SCHEMA_VERSION);
+        assert_eq!(
+            loaded.codex_auth_path_override.as_deref(),
+            Some("C:/codex/auth.json")
+        );
+        assert!(loaded.database_path_override.is_none());
+        assert_eq!(loaded.auto_refresh_interval_minutes, 1);
+        assert_eq!(loaded.history_retention_days, Some(3650));
+        assert_eq!(loaded.active_price_profile_id, "custom");
+
+        let _ = fs::remove_file(path);
+    }
+
+    fn temp_settings_path(file_name: &str) -> PathBuf {
+        env::temp_dir().join(file_name)
+    }
+}

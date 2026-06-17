@@ -2,16 +2,17 @@ mod endpoints;
 mod metrics;
 mod parsers;
 mod projector;
+mod settings;
 mod storage;
 
 use endpoints::{core_endpoints, EndpointDefinition, DAILY_WORKSPACE_USAGE, WHAM_USAGE};
-use metrics::DerivedDashboardMetrics;
+use metrics::{DerivedDashboardMetrics, PriceProfileConfig};
 use parsers::{ParsedEndpointData, ParserWarning};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    env, fs,
+    fs,
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -139,6 +140,9 @@ pub fn run() {
             refresh_codex_usage,
             refresh_dashboard,
             storage_foundation_status,
+            get_settings,
+            save_settings,
+            reset_settings,
             list_snapshots,
             get_snapshot_detail
         ])
@@ -152,11 +156,30 @@ fn storage_foundation_status() -> storage::StorageFoundationStatus {
 }
 
 #[tauri::command]
+fn get_settings(app: tauri::AppHandle) -> Result<settings::SettingsState, String> {
+    settings::settings_state(&app)
+}
+
+#[tauri::command]
+fn save_settings(
+    app: tauri::AppHandle,
+    app_settings: settings::AppSettings,
+) -> Result<settings::SettingsState, String> {
+    settings::save_settings(&app, app_settings)
+}
+
+#[tauri::command]
+fn reset_settings(app: tauri::AppHandle) -> Result<settings::SettingsState, String> {
+    settings::reset_settings(&app)
+}
+
+#[tauri::command]
 fn list_snapshots(
     app: tauri::AppHandle,
     limit: Option<u32>,
 ) -> Result<Vec<storage::SnapshotSummary>, String> {
-    let db_path = storage::database_path(&app)?;
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
     storage::list_snapshots(&db_path, limit.unwrap_or(50))
 }
 
@@ -165,13 +188,28 @@ fn get_snapshot_detail(
     app: tauri::AppHandle,
     snapshot_id: String,
 ) -> Result<Option<storage::SnapshotDetail>, String> {
-    let db_path = storage::database_path(&app)?;
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
     storage::get_snapshot_detail(&db_path, &snapshot_id)
 }
 
 #[tauri::command]
 async fn refresh_dashboard(app: tauri::AppHandle) -> CodexDashboardResult {
-    let credentials = read_codex_credentials();
+    let app_settings = match settings::load_settings(&app) {
+        Ok(settings) => settings,
+        Err(error) => {
+            let credentials = settings_error_credentials(error);
+            return finalize_dashboard(
+                &app,
+                &settings::AppSettings::default(),
+                &credentials,
+                empty_endpoint_result(&WHAM_USAGE, credentials.message.clone()),
+                empty_endpoint_result(&DAILY_WORKSPACE_USAGE, credentials.message.clone()),
+                credentials.message.clone(),
+            );
+        }
+    };
+    let credentials = read_codex_credentials(&app_settings);
 
     if !matches!(
         credentials.status,
@@ -179,6 +217,7 @@ async fn refresh_dashboard(app: tauri::AppHandle) -> CodexDashboardResult {
     ) {
         return finalize_dashboard(
             &app,
+            &app_settings,
             &credentials,
             empty_endpoint_result(&WHAM_USAGE, credentials.message.clone()),
             empty_endpoint_result(&DAILY_WORKSPACE_USAGE, credentials.message.clone()),
@@ -192,6 +231,7 @@ async fn refresh_dashboard(app: tauri::AppHandle) -> CodexDashboardResult {
             let error = Some("Codex OAuth access_token is empty.".to_string());
             return finalize_dashboard(
                 &app,
+                &app_settings,
                 &credentials,
                 empty_endpoint_result(&WHAM_USAGE, error.clone()),
                 empty_endpoint_result(&DAILY_WORKSPACE_USAGE, error.clone()),
@@ -217,12 +257,32 @@ async fn refresh_dashboard(app: tauri::AppHandle) -> CodexDashboardResult {
     )
     .await;
 
-    finalize_dashboard(&app, &credentials, usage, daily_workspace, None)
+    finalize_dashboard(
+        &app,
+        &app_settings,
+        &credentials,
+        usage,
+        daily_workspace,
+        None,
+    )
 }
 
 #[tauri::command]
-async fn refresh_codex_usage() -> CodexUsageResult {
-    let credentials = read_codex_credentials();
+async fn refresh_codex_usage(app: tauri::AppHandle) -> CodexUsageResult {
+    let app_settings = match settings::load_settings(&app) {
+        Ok(settings) => settings,
+        Err(error) => {
+            let credentials = settings_error_credentials(error);
+            return result_from_credentials(
+                &credentials,
+                false,
+                Vec::new(),
+                None,
+                credentials.message.clone(),
+            );
+        }
+    };
+    let credentials = read_codex_credentials(&app_settings);
 
     if !matches!(
         credentials.status,
@@ -278,14 +338,17 @@ async fn refresh_codex_usage() -> CodexUsageResult {
 
 fn finalize_dashboard(
     app: &tauri::AppHandle,
+    app_settings: &settings::AppSettings,
     credentials: &CodexCredentials,
     usage: EndpointResult,
     daily_workspace: EndpointResult,
     error: Option<String>,
 ) -> CodexDashboardResult {
-    let derived_metrics = metrics::derive_dashboard_metrics(
+    let price_profiles = metric_price_profiles(app_settings);
+    let derived_metrics = metrics::derive_dashboard_metrics_with_price_profiles(
         usage.parsed_response.as_ref(),
         daily_workspace.parsed_response.as_ref(),
+        &price_profiles,
     );
 
     let mut result = CodexDashboardResult {
@@ -305,16 +368,17 @@ fn finalize_dashboard(
         error,
     };
 
-    persist_dashboard_snapshot(app, credentials, &mut result);
+    persist_dashboard_snapshot(app, app_settings, credentials, &mut result);
     result
 }
 
 fn persist_dashboard_snapshot(
     app: &tauri::AppHandle,
+    app_settings: &settings::AppSettings,
     credentials: &CodexCredentials,
     result: &mut CodexDashboardResult,
 ) {
-    let db_path = match storage::database_path(app) {
+    let db_path = match settings::resolve_database_path(app, app_settings) {
         Ok(path) => path,
         Err(error) => {
             result.storage_error = Some(error);
@@ -332,7 +396,12 @@ fn persist_dashboard_snapshot(
         created_at_ms: now_ms(),
     };
 
-    let samples = match endpoint_samples_for_snapshot(&snapshot_id, result.queried_at, result) {
+    let samples = match endpoint_samples_for_snapshot(
+        &snapshot_id,
+        result.queried_at,
+        result,
+        app_settings.save_raw_responses,
+    ) {
         Ok(samples) => samples,
         Err(error) => {
             result.storage_error = Some(error);
@@ -384,10 +453,21 @@ fn endpoint_samples_for_snapshot(
     snapshot_id: &str,
     collected_at_ms: i64,
     result: &CodexDashboardResult,
+    save_raw_responses: bool,
 ) -> Result<Vec<storage::NewEndpointSample>, String> {
     Ok(vec![
-        endpoint_sample_for_result(snapshot_id, collected_at_ms, &result.usage)?,
-        endpoint_sample_for_result(snapshot_id, collected_at_ms, &result.daily_workspace)?,
+        endpoint_sample_for_result(
+            snapshot_id,
+            collected_at_ms,
+            &result.usage,
+            save_raw_responses,
+        )?,
+        endpoint_sample_for_result(
+            snapshot_id,
+            collected_at_ms,
+            &result.daily_workspace,
+            save_raw_responses,
+        )?,
     ])
 }
 
@@ -395,18 +475,23 @@ fn endpoint_sample_for_result(
     snapshot_id: &str,
     collected_at_ms: i64,
     endpoint: &EndpointResult,
+    save_raw_responses: bool,
 ) -> Result<storage::NewEndpointSample, String> {
-    let raw_json = endpoint
-        .raw_response
-        .as_ref()
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(|error| {
-            format!(
-                "Failed to serialize raw response for endpoint '{}': {error}",
-                endpoint.key
-            )
-        })?;
+    let raw_json = if save_raw_responses {
+        endpoint
+            .raw_response
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| {
+                format!(
+                    "Failed to serialize raw response for endpoint '{}': {error}",
+                    endpoint.key
+                )
+            })?
+    } else {
+        None
+    };
 
     Ok(storage::NewEndpointSample {
         id: storage::next_id(&format!("sample-{}", endpoint.key), collected_at_ms),
@@ -434,6 +519,20 @@ fn dashboard_overall_status(result: &CodexDashboardResult) -> &'static str {
     } else {
         "failure"
     }
+}
+
+fn metric_price_profiles(app_settings: &settings::AppSettings) -> Vec<PriceProfileConfig> {
+    app_settings
+        .price_profiles
+        .iter()
+        .map(|profile| PriceProfileConfig {
+            id: profile.id.clone(),
+            label: profile.label.clone(),
+            input_per_million: profile.input_per_million,
+            cached_input_per_million: profile.cached_input_per_million,
+            output_per_million: profile.output_per_million,
+        })
+        .collect()
 }
 
 fn credential_status_key(status: CredentialStatus) -> &'static str {
@@ -487,8 +586,20 @@ fn empty_endpoint_result(endpoint: &EndpointDefinition, error: Option<String>) -
     }
 }
 
-fn read_codex_credentials() -> CodexCredentials {
-    let auth_path = codex_auth_path();
+fn settings_error_credentials(error: String) -> CodexCredentials {
+    CodexCredentials {
+        access_token: None,
+        account_id: None,
+        auth_path: settings::default_codex_auth_path(),
+        auth_mode: None,
+        last_refresh: None,
+        status: CredentialStatus::ParseError,
+        message: Some(format!("Failed to load settings: {error}")),
+    }
+}
+
+fn read_codex_credentials(app_settings: &settings::AppSettings) -> CodexCredentials {
+    let auth_path = settings::resolve_codex_auth_path(app_settings);
     let base = |status, message| CodexCredentials {
         access_token: None,
         account_id: None,
@@ -769,27 +880,6 @@ fn usage_window_label(name: &str, seconds: Option<i64>) -> String {
         ("secondary", _) => "次窗口".to_string(),
         _ => name.to_string(),
     }
-}
-
-fn codex_auth_path() -> PathBuf {
-    if let Some(path) = env::var_os("CODEX_AUTH_PATH") {
-        return PathBuf::from(path);
-    }
-
-    if let Some(path) = env::var_os("CODEX_HOME") {
-        return PathBuf::from(path).join("auth.json");
-    }
-
-    home_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(".codex")
-        .join("auth.json")
-}
-
-fn home_dir() -> Option<PathBuf> {
-    env::var_os("USERPROFILE")
-        .or_else(|| env::var_os("HOME"))
-        .map(PathBuf::from)
 }
 
 fn epoch_to_ms(value: Option<i64>) -> Option<i64> {

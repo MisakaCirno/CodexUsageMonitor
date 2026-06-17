@@ -26,6 +26,10 @@ these two are the product-critical collection set for now.
 ## Backend Modules
 
 ```text
+SettingsStore
+  -> reads and writes user configuration
+  -> resolves effective auth and database paths
+
 CredentialProvider
   -> reads Codex auth.json
   -> validates auth mode and account id
@@ -60,6 +64,7 @@ DerivedMetricEngine
 
 ```text
 Codex auth.json
+  -> SettingsStore
   -> CredentialProvider
   -> EndpointRegistry
   -> ApiClient
@@ -195,6 +200,15 @@ available long enough to reprocess historical raw JSON.
 When a local estimate changes, add a formula version. Do not silently reinterpret
 old saved estimates.
 
+Settings versions belong to user configuration:
+
+```text
+settings_schema@1
+```
+
+Settings changes should not mutate raw historical samples. They may affect new
+collection, report queries, or derived estimates depending on the setting.
+
 ## Missing Fields and Shape Changes
 
 Parsers should prefer warnings over hard failure:
@@ -217,3 +231,4 @@ This keeps collection useful even when ChatGPT backend responses drift.
 6. Add structured parsed tables.
 7. Add `SnapshotProjector`.
 8. Add history view backed by stored snapshots.
+9. Add `SettingsStore`.

@@ -33,7 +33,7 @@ Current estimated metrics:
 
 - Remaining percentage from `100 - used_percent`.
 - Weekly remaining token estimate.
-- API-equivalent cost estimate.
+- API-equivalent cost estimate using SettingsStore price profiles.
 
 Future estimated metrics:
 

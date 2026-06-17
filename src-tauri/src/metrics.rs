@@ -85,8 +85,8 @@ pub struct WeeklyRemainingEstimate {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiEquivalentCostEstimate {
-    pub profile_id: &'static str,
-    pub label: &'static str,
+    pub profile_id: String,
+    pub label: String,
     pub input_per_million: f64,
     pub cached_input_per_million: f64,
     pub output_per_million: f64,
@@ -100,6 +100,15 @@ struct PriceProfile {
     input_per_million: f64,
     cached_input_per_million: f64,
     output_per_million: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PriceProfileConfig {
+    pub id: String,
+    pub label: String,
+    pub input_per_million: f64,
+    pub cached_input_per_million: f64,
+    pub output_per_million: f64,
 }
 
 const PRICE_PROFILES: [PriceProfile; 3] = [
@@ -126,9 +135,18 @@ const PRICE_PROFILES: [PriceProfile; 3] = [
     },
 ];
 
+#[allow(dead_code)]
 pub fn derive_dashboard_metrics(
     usage: Option<&ParsedEndpointData>,
     daily_workspace: Option<&ParsedEndpointData>,
+) -> DerivedDashboardMetrics {
+    derive_dashboard_metrics_with_price_profiles(usage, daily_workspace, &default_price_profiles())
+}
+
+pub fn derive_dashboard_metrics_with_price_profiles(
+    usage: Option<&ParsedEndpointData>,
+    daily_workspace: Option<&ParsedEndpointData>,
+    price_profiles: &[PriceProfileConfig],
 ) -> DerivedDashboardMetrics {
     let windows = usage_windows(usage);
     let rows = daily_rows(daily_workspace);
@@ -151,7 +169,7 @@ pub fn derive_dashboard_metrics(
         clients: aggregate_clients(recent_rows),
         models: aggregate_models(recent_rows),
         remaining: derive_remaining_metrics(windows, rows),
-        costs: estimate_costs(&recent_totals),
+        costs: estimate_costs(&recent_totals, price_profiles),
         recent_totals,
         all_totals,
     }
@@ -347,12 +365,23 @@ fn estimate_weekly_remaining(
     })
 }
 
-fn estimate_costs(totals: &UsageTotalsMetric) -> Vec<ApiEquivalentCostEstimate> {
+fn estimate_costs(
+    totals: &UsageTotalsMetric,
+    price_profiles: &[PriceProfileConfig],
+) -> Vec<ApiEquivalentCostEstimate> {
     if totals.total_tokens <= 0 {
         return Vec::new();
     }
 
-    PRICE_PROFILES
+    let fallback_profiles;
+    let price_profiles = if price_profiles.is_empty() {
+        fallback_profiles = default_price_profiles();
+        fallback_profiles.as_slice()
+    } else {
+        price_profiles
+    };
+
+    price_profiles
         .iter()
         .map(|profile| {
             let total = (totals.uncached_input_tokens as f64 * profile.input_per_million
@@ -360,13 +389,26 @@ fn estimate_costs(totals: &UsageTotalsMetric) -> Vec<ApiEquivalentCostEstimate> 
                 + totals.output_tokens as f64 * profile.output_per_million)
                 / 1_000_000.0;
             ApiEquivalentCostEstimate {
-                profile_id: profile.id,
-                label: profile.label,
+                profile_id: profile.id.clone(),
+                label: profile.label.clone(),
                 input_per_million: profile.input_per_million,
                 cached_input_per_million: profile.cached_input_per_million,
                 output_per_million: profile.output_per_million,
                 total,
             }
+        })
+        .collect()
+}
+
+fn default_price_profiles() -> Vec<PriceProfileConfig> {
+    PRICE_PROFILES
+        .iter()
+        .map(|profile| PriceProfileConfig {
+            id: profile.id.to_string(),
+            label: profile.label.to_string(),
+            input_per_million: profile.input_per_million,
+            cached_input_per_million: profile.cached_input_per_million,
+            output_per_million: profile.output_per_million,
         })
         .collect()
 }

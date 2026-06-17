@@ -1,0 +1,106 @@
+# Settings Store
+
+The Settings Store persists user-controlled application configuration outside
+the SQLite usage database. It provides stable defaults and resolves effective
+paths for collection and storage.
+
+## Responsibilities
+
+- Store app settings as JSON in the Tauri app config directory.
+- Provide defaults when no settings file exists.
+- Normalize and validate user-provided settings before saving.
+- Expose Tauri commands for reading, saving, and resetting settings.
+- Resolve effective Codex auth and SQLite database paths.
+- Feed settings into collection and metric calculation.
+
+## Non-Responsibilities
+
+- Rendering a settings UI.
+- Running scheduled collection.
+- Pruning old history rows.
+- Migrating SQLite schema.
+- Reprojecting historical raw responses.
+
+Those are handled by separate modules.
+
+## Current Settings
+
+```text
+schema_version
+codex_auth_path_override
+database_path_override
+collect_on_startup
+auto_refresh_interval_minutes
+history_retention_days
+save_raw_responses
+active_price_profile_id
+price_profiles[]
+weekly_quota
+```
+
+## Effective Path Rules
+
+Codex auth path:
+
+```text
+CODEX_AUTH_PATH env
+  -> settings.codex_auth_path_override
+  -> CODEX_HOME/auth.json
+  -> ~/.codex/auth.json
+```
+
+SQLite database path:
+
+```text
+CODEX_USAGE_MONITOR_DB_PATH env
+  -> settings.database_path_override
+  -> Tauri app data dir/codex-usage-monitor.sqlite3
+```
+
+Environment variables stay highest priority so local development and tests can
+override paths without rewriting user settings.
+
+## Tauri Commands
+
+```text
+get_settings
+save_settings
+reset_settings
+```
+
+The returned state includes both the saved settings and effective resolved
+paths:
+
+```text
+settings
+settings_path
+effective_codex_auth_path
+effective_database_path
+```
+
+## Current Runtime Integration
+
+- `refresh_dashboard` reads settings before collecting.
+- `refresh_codex_usage` reads settings before collecting.
+- `list_snapshots` and `get_snapshot_detail` use the effective database path.
+- `save_raw_responses = false` stores structured projections without raw JSON.
+- `price_profiles` drive API-equivalent cost estimates.
+
+## Versioning
+
+Settings have a `schema_version` independent of SQLite `user_version`.
+
+The first version is `1`. Future versions should be normalized on load and saved
+back through `save_settings`.
+
+## Current Implementation
+
+Current code lives in [settings.rs](../../src-tauri/src/settings.rs).
+
+## Future Work
+
+- Add a simple settings view.
+- Let Scheduler consume `collect_on_startup` and
+  `auto_refresh_interval_minutes`.
+- Let retention cleanup consume `history_retention_days`.
+- Add import/export for settings backup.

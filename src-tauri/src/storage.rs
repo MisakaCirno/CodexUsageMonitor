@@ -5,12 +5,10 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
-use tauri::Manager;
 
 pub const STORAGE_SCHEMA_VERSION: u16 = 2;
 pub const RAW_RESPONSE_FORMAT_VERSION: u16 = 1;
 pub const DEFAULT_DATABASE_FILE_NAME: &str = "codex-usage-monitor.sqlite3";
-const DATABASE_PATH_ENV: &str = "CODEX_USAGE_MONITOR_DB_PATH";
 
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -441,17 +439,6 @@ pub fn foundation_status() -> StorageFoundationStatus {
         database_file_name: DEFAULT_DATABASE_FILE_NAME,
         planned_tables: PLANNED_TABLES.to_vec(),
     }
-}
-
-pub fn database_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    if let Some(path) = env::var_os(DATABASE_PATH_ENV) {
-        return Ok(PathBuf::from(path));
-    }
-
-    app.path()
-        .app_data_dir()
-        .map(|path| path.join(DEFAULT_DATABASE_FILE_NAME))
-        .map_err(|error| format!("Failed to resolve app data directory: {error}"))
 }
 
 pub fn next_id(prefix: &str, timestamp_ms: i64) -> String {
