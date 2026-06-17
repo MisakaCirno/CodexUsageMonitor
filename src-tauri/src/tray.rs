@@ -11,7 +11,7 @@ use tauri::{
 
 use crate::scheduler;
 
-const MAIN_WINDOW_LABEL: &str = "main";
+pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ID: &str = "codex-usage-monitor";
 
 const MENU_SHOW: &str = "show";

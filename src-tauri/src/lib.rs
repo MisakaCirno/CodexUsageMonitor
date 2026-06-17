@@ -8,6 +8,7 @@ mod projector;
 mod replay;
 mod scheduler;
 mod settings;
+mod startup;
 mod storage;
 mod tray;
 
@@ -40,13 +41,25 @@ struct CodexDashboardResult {
 
 pub fn run() {
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_main_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !startup::args_request_minimized(args) {
+                tray::show_main_window(app);
+            }
         }))
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .args([startup::START_MINIMIZED_ARG])
+                .app_name("Codex Usage Monitor")
+                .build(),
+        )
         .manage(scheduler::SchedulerState::default())
         .manage(tray::AppExitState::default())
         .setup(|app| {
             tray::setup(app)?;
+            if let Ok(app_settings) = settings::load_settings(app.handle()) {
+                let _ = startup::sync_autostart(app.handle(), &app_settings);
+                startup::hide_initial_window_if_needed(app.handle(), &app_settings);
+            }
             let scheduler_state = app.state::<scheduler::SchedulerState>().inner().clone();
             scheduler::start_if_configured(app.handle().clone(), scheduler_state);
             Ok(())
@@ -94,6 +107,7 @@ fn save_settings(
     app_settings: settings::AppSettings,
 ) -> Result<settings::SettingsState, String> {
     let settings_state = settings::save_settings(&app, app_settings)?;
+    startup::sync_autostart(&app, &settings_state.settings)?;
     scheduler::configure_with_settings(
         app,
         scheduler_state.inner().clone(),
@@ -109,6 +123,7 @@ fn reset_settings(
     scheduler_state: tauri::State<scheduler::SchedulerState>,
 ) -> Result<settings::SettingsState, String> {
     let settings_state = settings::reset_settings(&app)?;
+    startup::sync_autostart(&app, &settings_state.settings)?;
     scheduler::configure_with_settings(
         app,
         scheduler_state.inner().clone(),

@@ -12,6 +12,7 @@ paths for collection and storage.
 - Expose Tauri commands for reading, saving, and resetting settings.
 - Resolve effective Codex auth and SQLite database paths.
 - Feed settings into collection and metric calculation.
+- Persist launch behavior flags consumed by StartupRuntime.
 
 ## Non-Responsibilities
 
@@ -29,6 +30,8 @@ Those are handled by separate modules.
 schema_version
 codex_auth_path_override
 database_path_override
+launch_on_startup
+start_minimized_to_tray
 auto_refresh_enabled
 collect_on_startup
 auto_refresh_interval_minutes
@@ -85,6 +88,9 @@ effective_database_path
 - `refresh_codex_usage` reads settings before collecting.
 - `list_snapshots` and `get_snapshot_detail` use the effective database path.
 - `save_settings` applies scheduler enable/disable and interval changes.
+- `save_settings` also synchronizes the OS autostart entry.
+- `StartupRuntime` consumes `launch_on_startup` and
+  `start_minimized_to_tray`.
 - `BackgroundScheduler` consumes `auto_refresh_enabled`, `collect_on_startup`,
   and `auto_refresh_interval_minutes`.
 - `SnapshotStore` consumes `history_retention_days` after successful collection.

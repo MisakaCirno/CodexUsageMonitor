@@ -386,6 +386,8 @@ type AppSettings = {
   schemaVersion: number;
   codexAuthPathOverride: string | null;
   databasePathOverride: string | null;
+  launchOnStartup: boolean;
+  startMinimizedToTray: boolean;
   autoRefreshEnabled: boolean;
   collectOnStartup: boolean;
   autoRefreshIntervalMinutes: number;
@@ -684,6 +686,14 @@ app.innerHTML = `
             </label>
             <section class="toggle-grid">
               <label class="toggle-row">
+                <input id="setting-launch-startup" type="checkbox" />
+                <span>开机自启</span>
+              </label>
+              <label class="toggle-row">
+                <input id="setting-start-minimized" type="checkbox" />
+                <span>启动时隐藏到托盘</span>
+              </label>
+              <label class="toggle-row">
                 <input id="setting-auto-refresh" type="checkbox" />
                 <span>自动后台刷新</span>
               </label>
@@ -785,6 +795,8 @@ const reportModelPanelNode = document.querySelector<HTMLElement>("#report-model-
 const settingsFormNode = document.querySelector<HTMLFormElement>("#settings-form")!;
 const settingsAuthPathInput = document.querySelector<HTMLInputElement>("#setting-auth-path")!;
 const settingsDbPathInput = document.querySelector<HTMLInputElement>("#setting-db-path")!;
+const settingsLaunchStartupInput = document.querySelector<HTMLInputElement>("#setting-launch-startup")!;
+const settingsStartMinimizedInput = document.querySelector<HTMLInputElement>("#setting-start-minimized")!;
 const settingsAutoRefreshInput = document.querySelector<HTMLInputElement>("#setting-auto-refresh")!;
 const settingsCollectStartupInput = document.querySelector<HTMLInputElement>("#setting-collect-startup")!;
 const settingsSaveRawInput = document.querySelector<HTMLInputElement>("#setting-save-raw")!;
@@ -1208,6 +1220,8 @@ function renderSettings(state: SettingsState): void {
   const settings = state.settings;
   settingsAuthPathInput.value = settings.codexAuthPathOverride ?? "";
   settingsDbPathInput.value = settings.databasePathOverride ?? "";
+  settingsLaunchStartupInput.checked = settings.launchOnStartup;
+  settingsStartMinimizedInput.checked = settings.startMinimizedToTray;
   settingsAutoRefreshInput.checked = settings.autoRefreshEnabled;
   settingsCollectStartupInput.checked = settings.collectOnStartup;
   settingsSaveRawInput.checked = settings.saveRawResponses;
@@ -1973,6 +1987,8 @@ function settingsFromForm(previous: AppSettings): AppSettings {
     ...previous,
     codexAuthPathOverride: normalizedInputValue(settingsAuthPathInput.value),
     databasePathOverride: normalizedInputValue(settingsDbPathInput.value),
+    launchOnStartup: settingsLaunchStartupInput.checked,
+    startMinimizedToTray: settingsStartMinimizedInput.checked,
     autoRefreshEnabled: settingsAutoRefreshInput.checked,
     collectOnStartup: settingsCollectStartupInput.checked,
     autoRefreshIntervalMinutes: readNumberInput(settingsRefreshIntervalInput, previous.autoRefreshIntervalMinutes),

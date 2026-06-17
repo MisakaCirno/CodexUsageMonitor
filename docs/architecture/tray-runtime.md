@@ -55,6 +55,10 @@ The app also prevents Tauri `ExitRequested` events unless the tray exit command
 has set the explicit exit flag. This protects the tray process from ending when
 the last visible window is hidden.
 
+StartupRuntime may hide the initial main window after the tray icon has been
+created. Autostart launches pass `--minimized`, so scheduled background
+collection can begin without flashing the dashboard window.
+
 ## Single Instance
 
 The app registers Tauri's single-instance plugin during startup. When a second

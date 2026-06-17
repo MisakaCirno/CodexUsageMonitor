@@ -40,6 +40,7 @@ Run the Windows desktop smoke test:
 ```powershell
 npm run smoke:desktop
 npm run smoke:single-instance
+npm run smoke:start-minimized
 ```
 
 Run the desktop app:

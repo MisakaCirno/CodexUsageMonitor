@@ -19,6 +19,8 @@ pub struct AppSettings {
     pub schema_version: u16,
     pub codex_auth_path_override: Option<String>,
     pub database_path_override: Option<String>,
+    pub launch_on_startup: bool,
+    pub start_minimized_to_tray: bool,
     pub auto_refresh_enabled: bool,
     pub collect_on_startup: bool,
     pub auto_refresh_interval_minutes: u32,
@@ -62,6 +64,8 @@ impl Default for AppSettings {
             schema_version: SETTINGS_SCHEMA_VERSION,
             codex_auth_path_override: None,
             database_path_override: None,
+            launch_on_startup: false,
+            start_minimized_to_tray: false,
             auto_refresh_enabled: false,
             collect_on_startup: true,
             auto_refresh_interval_minutes: 30,
@@ -330,6 +334,8 @@ mod tests {
         let settings = load_settings_file(&path).expect("default settings");
 
         assert_eq!(settings.schema_version, SETTINGS_SCHEMA_VERSION);
+        assert!(!settings.launch_on_startup);
+        assert!(!settings.start_minimized_to_tray);
         assert!(settings.collect_on_startup);
         assert!(settings.save_raw_responses);
         assert_eq!(settings.price_profiles.len(), 3);
@@ -343,6 +349,8 @@ mod tests {
             schema_version: 0,
             codex_auth_path_override: Some("  C:/codex/auth.json  ".to_string()),
             database_path_override: Some(" ".to_string()),
+            launch_on_startup: true,
+            start_minimized_to_tray: true,
             auto_refresh_interval_minutes: 0,
             history_retention_days: Some(99_999),
             price_profiles: vec![PriceProfileSetting {
@@ -365,6 +373,8 @@ mod tests {
             Some("C:/codex/auth.json")
         );
         assert!(loaded.database_path_override.is_none());
+        assert!(loaded.launch_on_startup);
+        assert!(loaded.start_minimized_to_tray);
         assert_eq!(loaded.auto_refresh_interval_minutes, 1);
         assert_eq!(loaded.history_retention_days, Some(3650));
         assert_eq!(loaded.active_price_profile_id, "custom");

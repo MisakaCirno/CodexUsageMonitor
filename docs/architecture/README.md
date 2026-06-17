@@ -16,6 +16,7 @@ mindmap
       Settings Store
       Background Scheduler
       Tray Runtime
+      Startup Runtime
     Collection
       Credential Provider
       Endpoint Registry
@@ -53,6 +54,8 @@ mindmap
   - Periodic collection state, startup behavior, and scheduler commands
 - [Tray Runtime](./tray-runtime.md)
   - System tray menu, close-to-tray behavior, and runtime entry points
+- [Startup Runtime](./startup-runtime.md)
+  - Autostart synchronization and start-minimized behavior
 - Collection
   - [Credential Provider](./credential-provider.md)
   - [Endpoint Registry](./endpoint-registry.md)

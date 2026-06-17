@@ -10,6 +10,7 @@
     "tauri:build": "tauri build",
     "smoke:desktop": "powershell -ExecutionPolicy Bypass -File scripts/smoke-tauri-desktop.ps1",
     "smoke:single-instance": "powershell -ExecutionPolicy Bypass -File scripts/smoke-single-instance.ps1",
+    "smoke:start-minimized": "powershell -ExecutionPolicy Bypass -File scripts/smoke-start-minimized.ps1",
     "check": "tsc --noEmit && vite build",
     "probe:endpoints": "node scripts/probe-codex-endpoints.mjs"
   },
