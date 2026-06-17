@@ -2017,7 +2017,9 @@ function renderCollectionRuns(runs: CollectionRunRecord[]): void {
       <table class="history-table run-log-table">
         <thead>
           <tr>
+            <th>run_id</th>
             <th>started_at</th>
+            <th>finished_at</th>
             <th>trigger</th>
             <th>status</th>
             <th>duration</th>
@@ -2028,12 +2030,14 @@ function renderCollectionRuns(runs: CollectionRunRecord[]): void {
         <tbody>
           ${runs.map((run) => `
             <tr>
+              <td class="mono-cell">${escapeHtml(run.id)}</td>
               <td>${escapeHtml(formatFullDateTime(run.startedAtMs))}</td>
+              <td>${escapeHtml(formatFullDateTime(run.finishedAtMs))}</td>
               <td>${escapeHtml(run.trigger)}</td>
               <td>${renderRunStatus(run)}</td>
               <td>${escapeHtml(formatDurationMs(run.startedAtMs, run.finishedAtMs))}</td>
               <td>${renderRunSnapshotLink(run.snapshotId)}</td>
-              <td class="truncate-cell" title="${escapeHtml(run.error ?? "")}">${escapeHtml(run.error ?? "-")}</td>
+              <td>${renderRunErrorCell(run)}</td>
             </tr>
           `).join("")}
         </tbody>
@@ -2061,6 +2065,17 @@ function renderRunSnapshotLink(snapshotId: string | null): string {
     <button type="button" class="inline-link-button" data-run-snapshot-id="${escapeHtml(snapshotId)}">
       ${escapeHtml(snapshotId)}
     </button>
+  `;
+}
+
+function renderRunErrorCell(run: CollectionRunRecord): string {
+  if (!run.error) return "-";
+
+  return `
+    <details class="inline-error-details">
+      <summary>${escapeHtml(run.success === false ? "查看错误" : "查看信息")}</summary>
+      <pre>${escapeHtml(run.error)}</pre>
+    </details>
   `;
 }
 

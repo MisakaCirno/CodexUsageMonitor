@@ -1048,7 +1048,7 @@ input[type="checkbox"] {
 }
 
 .history-table.run-log-table {
-  min-width: 820px;
+  min-width: 1080px;
 }
 
 .history-table th,
@@ -1063,6 +1063,38 @@ input[type="checkbox"] {
   max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.history-table .mono-cell {
+  color: #405161;
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 0.74rem;
+}
+
+.inline-error-details {
+  max-width: 320px;
+}
+
+.inline-error-details summary {
+  color: #b42318;
+  cursor: pointer;
+  font-weight: 800;
+}
+
+.inline-error-details pre {
+  background: #fff0ed;
+  border: 1px solid #f0bbb2;
+  border-radius: 7px;
+  color: #7f1d1d;
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  margin: 8px 0 0;
+  max-height: 160px;
+  overflow: auto;
+  padding: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .history-table th {

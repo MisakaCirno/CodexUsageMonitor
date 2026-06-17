@@ -59,6 +59,8 @@ list_collection_runs
 ```
 
 The command returns recent records ordered by `started_at_ms` descending.
+The History view renders these records with run ids, start/finish timestamps,
+status, duration, linked snapshot ids, and expandable error detail.
 
 ## Retention
 
