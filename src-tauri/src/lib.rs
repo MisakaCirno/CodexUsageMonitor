@@ -16,7 +16,9 @@ mod tray;
 use api_client::{CodexUsageResult, EndpointResult};
 use credentials::{CodexCredentials, CredentialStatus};
 use endpoints::{core_endpoints, DAILY_WORKSPACE_USAGE, WHAM_USAGE};
-use metrics::{DerivedDashboardMetrics, MetricConfig, PriceProfileConfig, WeeklyQuotaConfig};
+use metrics::{
+    DerivedDashboardMetrics, MetricConfig, PriceProfileConfig, UsageAlertConfig, WeeklyQuotaConfig,
+};
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
@@ -661,6 +663,16 @@ fn metric_config(app_settings: &settings::AppSettings) -> MetricConfig {
             enabled: app_settings.weekly_quota.enabled,
             min_observed_tokens: app_settings.weekly_quota.min_observed_tokens,
             fallback_total_tokens: app_settings.weekly_quota.fallback_total_tokens,
+        },
+        usage_alerts: UsageAlertConfig {
+            enabled: app_settings.usage_alerts.enabled,
+            primary_remaining_percent_warning: app_settings
+                .usage_alerts
+                .primary_remaining_percent_warning,
+            secondary_remaining_percent_warning: app_settings
+                .usage_alerts
+                .secondary_remaining_percent_warning,
+            estimate_unavailable_warning: app_settings.usage_alerts.estimate_unavailable_warning,
         },
     }
 }

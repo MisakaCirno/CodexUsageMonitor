@@ -40,6 +40,7 @@ save_raw_responses
 active_price_profile_id
 price_profiles[]
 weekly_quota
+usage_alerts
 ```
 
 ## Effective Path Rules
@@ -109,6 +110,17 @@ fallback_total_tokens
 
 The fallback total is optional and should be treated as a user-provided
 assumption rather than API truth.
+- `usage_alerts` controls local alert evaluation:
+
+```text
+enabled
+primary_remaining_percent_warning
+secondary_remaining_percent_warning
+estimate_unavailable_warning
+```
+
+These alerts are local estimates. They do not mean the Codex service sent a
+notification or enforced a quota event.
 
 ## Versioning
 

@@ -2,7 +2,7 @@ use crate::parsers::{DailyUsageRow, ParsedEndpointData, ParsedUsageWindow};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-pub const DERIVED_METRIC_FORMULA_SET_VERSION: u16 = 2;
+pub const DERIVED_METRIC_FORMULA_SET_VERSION: u16 = 3;
 const RECENT_WINDOW_DAYS: usize = 30;
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,6 +105,7 @@ pub struct UsageEstimate {
     pub window_estimates: Vec<QuotaWindowEstimate>,
     pub weekly_token_quota: Option<WeeklyRemainingEstimate>,
     pub active_api_equivalent_cost: Option<ApiEquivalentCostEstimate>,
+    pub alerts: Vec<UsageAlert>,
     pub warnings: Vec<UsageEstimateWarning>,
 }
 
@@ -125,6 +126,17 @@ pub struct QuotaWindowEstimate {
 pub struct UsageEstimateWarning {
     pub warning_key: String,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageAlert {
+    pub alert_key: String,
+    pub severity: String,
+    pub message: String,
+    pub source: String,
+    pub value: Option<f64>,
+    pub threshold: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -153,10 +165,19 @@ pub struct WeeklyQuotaConfig {
 }
 
 #[derive(Debug, Clone)]
+pub struct UsageAlertConfig {
+    pub enabled: bool,
+    pub primary_remaining_percent_warning: f64,
+    pub secondary_remaining_percent_warning: f64,
+    pub estimate_unavailable_warning: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct MetricConfig {
     pub price_profiles: Vec<PriceProfileConfig>,
     pub active_price_profile_id: Option<String>,
     pub weekly_quota: WeeklyQuotaConfig,
+    pub usage_alerts: UsageAlertConfig,
 }
 
 const PRICE_PROFILES: [PriceProfile; 3] = [
@@ -193,6 +214,17 @@ impl Default for WeeklyQuotaConfig {
     }
 }
 
+impl Default for UsageAlertConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            primary_remaining_percent_warning: 20.0,
+            secondary_remaining_percent_warning: 20.0,
+            estimate_unavailable_warning: true,
+        }
+    }
+}
+
 impl Default for MetricConfig {
     fn default() -> Self {
         let price_profiles = default_price_profiles();
@@ -202,6 +234,7 @@ impl Default for MetricConfig {
             price_profiles,
             active_price_profile_id,
             weekly_quota: WeeklyQuotaConfig::default(),
+            usage_alerts: UsageAlertConfig::default(),
         }
     }
 }
@@ -310,7 +343,7 @@ fn formula_versions() -> Vec<FormulaVersion> {
         },
         FormulaVersion {
             name: "usage_estimate",
-            version: 1,
+            version: 2,
         },
     ]
 }
@@ -579,6 +612,7 @@ fn build_usage_estimate(
         active_api_equivalent_cost.as_ref(),
         &warnings,
     );
+    let alerts = build_usage_alerts(&window_estimates, &warnings, &config.usage_alerts);
 
     UsageEstimate {
         confidence,
@@ -586,8 +620,79 @@ fn build_usage_estimate(
         window_estimates,
         weekly_token_quota: remaining.weekly_estimate.clone(),
         active_api_equivalent_cost,
+        alerts,
         warnings,
     }
+}
+
+fn build_usage_alerts(
+    window_estimates: &[QuotaWindowEstimate],
+    warnings: &[UsageEstimateWarning],
+    config: &UsageAlertConfig,
+) -> Vec<UsageAlert> {
+    if !config.enabled {
+        return Vec::new();
+    }
+
+    let mut alerts = Vec::new();
+    push_low_remaining_alert(
+        &mut alerts,
+        window_estimates,
+        "primary",
+        config.primary_remaining_percent_warning,
+    );
+    push_low_remaining_alert(
+        &mut alerts,
+        window_estimates,
+        "secondary",
+        config.secondary_remaining_percent_warning,
+    );
+
+    if config.estimate_unavailable_warning
+        && warnings
+            .iter()
+            .any(|warning| warning.warning_key == "weekly_quota_unavailable")
+    {
+        alerts.push(UsageAlert {
+            alert_key: "weekly_quota_estimate_unavailable".to_string(),
+            severity: "warning".to_string(),
+            message: "Weekly token quota estimate is unavailable.".to_string(),
+            source: "estimate".to_string(),
+            value: None,
+            threshold: None,
+        });
+    }
+
+    alerts
+}
+
+fn push_low_remaining_alert(
+    alerts: &mut Vec<UsageAlert>,
+    window_estimates: &[QuotaWindowEstimate],
+    window_key: &str,
+    threshold: f64,
+) {
+    let Some(window) = window_estimates
+        .iter()
+        .find(|window| window.window_key == window_key)
+    else {
+        return;
+    };
+    let Some(remaining_percent) = window.remaining_percent else {
+        return;
+    };
+    if remaining_percent > threshold {
+        return;
+    }
+
+    alerts.push(UsageAlert {
+        alert_key: format!("{window_key}_remaining_low"),
+        severity: "warning".to_string(),
+        message: format!("{window_key} quota remaining is at or below the configured threshold."),
+        source: "api_usage_window".to_string(),
+        value: Some(remaining_percent),
+        threshold: Some(threshold),
+    });
 }
 
 fn quota_window_estimate(window: &ParsedUsageWindow) -> QuotaWindowEstimate {
@@ -800,6 +905,7 @@ mod tests {
                 min_observed_tokens: 500,
                 fallback_total_tokens: Some(1_000.0),
             },
+            usage_alerts: UsageAlertConfig::default(),
         };
 
         let metrics = derive_dashboard_metrics_with_config(Some(&usage), Some(&daily), &config);
@@ -818,6 +924,65 @@ mod tests {
                 .map(|cost| cost.profile_id.as_str()),
             Some("active")
         );
+    }
+
+    #[test]
+    fn emits_usage_alerts_for_low_remaining_windows() {
+        let reset_at_ms = date_to_epoch_ms("2026-06-18").expect("valid test date");
+        let usage = ParsedEndpointData::WhamUsage {
+            windows: vec![
+                ParsedUsageWindow {
+                    window_key: "primary".to_string(),
+                    used_percent: Some(85.0),
+                    limit_window_seconds: Some(18_000),
+                    reset_at: None,
+                    reset_at_ms: Some(reset_at_ms),
+                    reset_after_seconds: None,
+                },
+                ParsedUsageWindow {
+                    window_key: "secondary".to_string(),
+                    used_percent: Some(95.0),
+                    limit_window_seconds: Some(604_800),
+                    reset_at: None,
+                    reset_at_ms: Some(reset_at_ms),
+                    reset_after_seconds: None,
+                },
+            ],
+        };
+        let daily = ParsedEndpointData::DailyWorkspaceUsage {
+            rows: vec![daily_row(
+                "2026-06-17",
+                100,
+                0,
+                100,
+                200,
+                "codex",
+                "gpt-5.5",
+            )],
+        };
+        let metrics = derive_dashboard_metrics(Some(&usage), Some(&daily));
+
+        assert!(metrics
+            .usage_estimate
+            .alerts
+            .iter()
+            .any(|alert| alert.alert_key == "primary_remaining_low"));
+        assert!(metrics
+            .usage_estimate
+            .alerts
+            .iter()
+            .any(|alert| alert.alert_key == "secondary_remaining_low"));
+
+        let config = MetricConfig {
+            usage_alerts: UsageAlertConfig {
+                enabled: false,
+                ..UsageAlertConfig::default()
+            },
+            ..MetricConfig::default()
+        };
+        let metrics = derive_dashboard_metrics_with_config(Some(&usage), Some(&daily), &config);
+
+        assert!(metrics.usage_estimate.alerts.is_empty());
     }
 
     #[test]

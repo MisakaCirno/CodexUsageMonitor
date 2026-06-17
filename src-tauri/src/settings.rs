@@ -7,7 +7,7 @@ use tauri::Manager;
 
 use crate::storage;
 
-pub const SETTINGS_SCHEMA_VERSION: u16 = 1;
+pub const SETTINGS_SCHEMA_VERSION: u16 = 2;
 pub const DEFAULT_SETTINGS_FILE_NAME: &str = "settings.json";
 const CODEX_AUTH_PATH_ENV: &str = "CODEX_AUTH_PATH";
 const CODEX_HOME_ENV: &str = "CODEX_HOME";
@@ -29,6 +29,7 @@ pub struct AppSettings {
     pub active_price_profile_id: String,
     pub price_profiles: Vec<PriceProfileSetting>,
     pub weekly_quota: WeeklyQuotaSettings,
+    pub usage_alerts: UsageAlertSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -47,6 +48,15 @@ pub struct WeeklyQuotaSettings {
     pub enabled: bool,
     pub min_observed_tokens: i64,
     pub fallback_total_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UsageAlertSettings {
+    pub enabled: bool,
+    pub primary_remaining_percent_warning: f64,
+    pub secondary_remaining_percent_warning: f64,
+    pub estimate_unavailable_warning: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +84,7 @@ impl Default for AppSettings {
             active_price_profile_id: "gpt-5.5".to_string(),
             price_profiles: default_price_profiles(),
             weekly_quota: WeeklyQuotaSettings::default(),
+            usage_alerts: UsageAlertSettings::default(),
         }
     }
 }
@@ -96,6 +107,17 @@ impl Default for WeeklyQuotaSettings {
             enabled: true,
             min_observed_tokens: 1,
             fallback_total_tokens: None,
+        }
+    }
+}
+
+impl Default for UsageAlertSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            primary_remaining_percent_warning: 20.0,
+            secondary_remaining_percent_warning: 20.0,
+            estimate_unavailable_warning: true,
         }
     }
 }
@@ -231,6 +253,14 @@ fn normalize_settings(mut settings: AppSettings) -> AppSettings {
         .weekly_quota
         .fallback_total_tokens
         .filter(|value| value.is_finite() && *value > 0.0);
+    settings.usage_alerts.primary_remaining_percent_warning = normalize_percent_threshold(
+        settings.usage_alerts.primary_remaining_percent_warning,
+        20.0,
+    );
+    settings.usage_alerts.secondary_remaining_percent_warning = normalize_percent_threshold(
+        settings.usage_alerts.secondary_remaining_percent_warning,
+        20.0,
+    );
 
     settings.price_profiles = normalize_price_profiles(settings.price_profiles);
     if !settings
@@ -281,6 +311,14 @@ fn normalize_price_profiles(profiles: Vec<PriceProfileSetting>) -> Vec<PriceProf
 fn normalize_optional_path(path: Option<String>) -> Option<String> {
     path.map(|path| path.trim().to_string())
         .filter(|path| !path.is_empty())
+}
+
+fn normalize_percent_threshold(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 100.0)
+    } else {
+        fallback
+    }
 }
 
 fn non_empty_path(path: &Option<String>) -> Option<PathBuf> {
@@ -339,6 +377,10 @@ mod tests {
         assert!(settings.collect_on_startup);
         assert!(settings.save_raw_responses);
         assert_eq!(settings.price_profiles.len(), 3);
+        assert_eq!(
+            settings.usage_alerts.primary_remaining_percent_warning,
+            20.0
+        );
     }
 
     #[test]
@@ -353,6 +395,11 @@ mod tests {
             start_minimized_to_tray: true,
             auto_refresh_interval_minutes: 0,
             history_retention_days: Some(99_999),
+            usage_alerts: UsageAlertSettings {
+                primary_remaining_percent_warning: f64::NAN,
+                secondary_remaining_percent_warning: 200.0,
+                ..UsageAlertSettings::default()
+            },
             price_profiles: vec![PriceProfileSetting {
                 id: " custom ".to_string(),
                 label: " Custom ".to_string(),
@@ -377,6 +424,11 @@ mod tests {
         assert!(loaded.start_minimized_to_tray);
         assert_eq!(loaded.auto_refresh_interval_minutes, 1);
         assert_eq!(loaded.history_retention_days, Some(3650));
+        assert_eq!(loaded.usage_alerts.primary_remaining_percent_warning, 20.0);
+        assert_eq!(
+            loaded.usage_alerts.secondary_remaining_percent_warning,
+            100.0
+        );
         assert_eq!(loaded.active_price_profile_id, "custom");
 
         let _ = fs::remove_file(path);

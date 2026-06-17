@@ -35,7 +35,7 @@ Current estimated metrics:
 - Weekly remaining token estimate.
 - API-equivalent cost estimate using SettingsStore price profiles.
 - Structured usage estimate summary with confidence, warnings, quota windows,
-  weekly token quota, and active API-equivalent cost.
+  weekly token quota, active API-equivalent cost, and threshold alerts.
 
 Future estimated metrics:
 
@@ -55,7 +55,7 @@ metric_value_json
 If a formula changes, increment the version instead of silently changing old
 metric meaning.
 
-Current formula set version: `2`.
+Current formula set version: `3`.
 
 Formula versions:
 
@@ -65,7 +65,7 @@ share_percent = 1
 remaining_percent = 1
 weekly_remaining_tokens = 2
 api_equivalent_cost = 2
-usage_estimate = 1
+usage_estimate = 2
 ```
 
 `weekly_remaining_tokens` version 2 applies SettingsStore `weekly_quota`:
@@ -83,6 +83,16 @@ configured minimum and `fallback_total_tokens` is set, the source is
 
 `api_equivalent_cost` version 2 marks the active price profile and sorts it
 first, so UI summaries do not have to guess which profile is selected.
+
+`usage_estimate` version 2 includes threshold alerts. Alert thresholds come from
+SettingsStore `usage_alerts`:
+
+```text
+enabled
+primary_remaining_percent_warning
+secondary_remaining_percent_warning
+estimate_unavailable_warning
+```
 
 ## Current Implementation
 

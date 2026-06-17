@@ -293,6 +293,7 @@ type UsageEstimate = {
   windowEstimates: QuotaWindowEstimate[];
   weeklyTokenQuota: WeeklyEstimate | null;
   activeApiEquivalentCost: ApiEquivalentCostEstimate | null;
+  alerts: UsageAlert[];
   warnings: UsageEstimateWarning[];
 };
 
@@ -309,6 +310,15 @@ type QuotaWindowEstimate = {
 type UsageEstimateWarning = {
   warningKey: string;
   message: string;
+};
+
+type UsageAlert = {
+  alertKey: string;
+  severity: string;
+  message: string;
+  source: string;
+  value: number | null;
+  threshold: number | null;
 };
 
 type QuotaWindow = {
@@ -472,6 +482,7 @@ type AppSettings = {
   activePriceProfileId: string;
   priceProfiles: PriceProfileSetting[];
   weeklyQuota: WeeklyQuotaSettings;
+  usageAlerts: UsageAlertSettings;
 };
 
 type PriceProfileSetting = {
@@ -486,6 +497,13 @@ type WeeklyQuotaSettings = {
   enabled: boolean;
   minObservedTokens: number;
   fallbackTotalTokens: number | null;
+};
+
+type UsageAlertSettings = {
+  enabled: boolean;
+  primaryRemainingPercentWarning: number;
+  secondaryRemainingPercentWarning: number;
+  estimateUnavailableWarning: boolean;
 };
 
 type SchedulerStatus = {
@@ -1413,7 +1431,7 @@ function renderDashboard(result: DashboardResult): void {
   costPanelNode.innerHTML = renderCostPanel(derived.costs);
   clientPanelNode.innerHTML = renderRankList(derived.clients, "totalTokens", (row) => row.clientId, renderClientDetail);
   modelPanelNode.innerHTML = renderRankList(derived.models, "turns", (row) => row.model, renderModelDetail);
-  remainingPanelNode.innerHTML = renderRemainingPanel(derived.remaining);
+  remainingPanelNode.innerHTML = renderRemainingPanel(derived.remaining, derived.usageEstimate);
 }
 
 function renderReport(report: UsageReport): void {
@@ -2035,7 +2053,7 @@ function renderModelDetail(row: ModelRow): string {
   return `${formatCompact(row.credits)} credits · ${formatCompact(row.threads)} threads`;
 }
 
-function renderRemainingPanel(remaining: RemainingMetrics): string {
+function renderRemainingPanel(remaining: RemainingMetrics, usageEstimate: UsageEstimate): string {
   return `
     <div class="remaining-list">
       <article class="remaining-row">
@@ -2055,8 +2073,19 @@ function renderRemainingPanel(remaining: RemainingMetrics): string {
           <em>基于本周已用 ${formatCompact(remaining.weeklyEstimate.usedTokens)} tokens / ${formatNullablePercent(remaining.weeklyEstimate.usedPercent)} · ${escapeHtml(remaining.weeklyEstimate.source)} · ${escapeHtml(remaining.weeklyEstimate.confidence)}</em>
         </article>
       ` : ""}
+      <article class="estimate-box">
+        <span>提醒</span>
+        <strong>${usageEstimate.alerts.length ? `${usageEstimate.alerts.length} 条` : "无"}</strong>
+        <em>${usageEstimate.alerts.length ? usageEstimate.alerts.map(renderUsageAlertText).join(" · ") : "当前没有触发提醒阈值。"}</em>
+      </article>
     </div>
   `;
+}
+
+function renderUsageAlertText(alert: UsageAlert): string {
+  const value = alert.value === null ? "-" : formatNullablePercent(alert.value);
+  const threshold = alert.threshold === null ? "-" : formatNullablePercent(alert.threshold);
+  return `${escapeHtml(alert.alertKey)} ${escapeHtml(alert.severity)} ${value}/${threshold}`;
 }
 
 function renderHistoryList(snapshots: SnapshotSummary[], activeSnapshotId: string | null): void {
