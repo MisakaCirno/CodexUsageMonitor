@@ -60,6 +60,10 @@ npm run tauri:dev
 Start from [docs/architecture/README.md](docs/architecture/README.md) for the
 project mind map and module documents.
 
+## Reviews
+
+- [MVP Readiness Review](docs/reviews/mvp-readiness.md)
+
 ## Next
 
 The next stage should persist successful snapshots into SQLite, then chart the
