@@ -59,6 +59,10 @@ SnapshotProjector
   -> maps parsed data into durable structured tables
   -> maps parser warnings and derived metrics into versioned records
 
+ReplayReproject
+  -> reparses stored raw JSON with current parsers
+  -> replaces structured projection rows for historical snapshots
+
 DerivedMetricEngine
   -> computes local metrics from parsed rows
   -> owns formula versions for estimates and price conversions
@@ -237,3 +241,4 @@ This keeps collection useful even when ChatGPT backend responses drift.
 8. Add history view backed by stored snapshots.
 9. Add `SettingsStore`.
 10. Add `SchemaMigrations`.
+11. Add `ReplayReproject`.

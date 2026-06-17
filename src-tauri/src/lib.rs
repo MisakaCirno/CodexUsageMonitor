@@ -3,6 +3,7 @@ mod metrics;
 mod migrations;
 mod parsers;
 mod projector;
+mod replay;
 mod settings;
 mod storage;
 
@@ -144,6 +145,8 @@ pub fn run() {
             get_settings,
             save_settings,
             reset_settings,
+            reproject_snapshot,
+            reproject_all_snapshots,
             list_snapshots,
             get_snapshot_detail
         ])
@@ -172,6 +175,28 @@ fn save_settings(
 #[tauri::command]
 fn reset_settings(app: tauri::AppHandle) -> Result<settings::SettingsState, String> {
     settings::reset_settings(&app)
+}
+
+#[tauri::command]
+fn reproject_snapshot(
+    app: tauri::AppHandle,
+    snapshot_id: String,
+) -> Result<Option<replay::ReprojectSnapshotResult>, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    let price_profiles = metric_price_profiles(&app_settings);
+    replay::reproject_snapshot(&db_path, &snapshot_id, &price_profiles)
+}
+
+#[tauri::command]
+fn reproject_all_snapshots(
+    app: tauri::AppHandle,
+    limit: Option<u32>,
+) -> Result<replay::ReprojectBatchResult, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    let price_profiles = metric_price_profiles(&app_settings);
+    replay::reproject_all_snapshots(&db_path, limit.unwrap_or(500), &price_profiles)
 }
 
 #[tauri::command]

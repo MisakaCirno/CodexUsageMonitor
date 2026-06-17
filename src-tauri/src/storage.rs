@@ -404,6 +404,65 @@ pub fn write_snapshot(
     })
 }
 
+pub fn replace_snapshot_projection(
+    db_path: &Path,
+    snapshot_id: &str,
+    projection: &NewSnapshotProjection,
+) -> Result<(), String> {
+    let mut connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("Failed to start reproject transaction: {error}"))?;
+
+    clear_snapshot_projection(&transaction, snapshot_id)?;
+    insert_projection(&transaction, projection)?;
+
+    transaction
+        .commit()
+        .map_err(|error| format!("Failed to commit reproject transaction: {error}"))
+}
+
+fn clear_snapshot_projection(
+    transaction: &rusqlite::Transaction<'_>,
+    snapshot_id: &str,
+) -> Result<(), String> {
+    for table_name in [
+        "usage_windows",
+        "daily_usage_rows",
+        "daily_client_rows",
+        "daily_model_rows",
+        "derived_metric_snapshots",
+    ] {
+        transaction
+            .execute(
+                &format!("DELETE FROM {table_name} WHERE snapshot_id = ?1"),
+                params![snapshot_id],
+            )
+            .map_err(|error| {
+                format!(
+                    "Failed to clear table '{table_name}' for snapshot '{snapshot_id}': {error}"
+                )
+            })?;
+    }
+
+    transaction
+        .execute(
+            r#"
+            DELETE FROM parser_warnings
+            WHERE endpoint_sample_id IN (
+              SELECT id FROM endpoint_samples WHERE snapshot_id = ?1
+            )
+            "#,
+            params![snapshot_id],
+        )
+        .map_err(|error| {
+            format!("Failed to clear parser warnings for snapshot '{snapshot_id}': {error}")
+        })?;
+
+    Ok(())
+}
+
 fn insert_projection(
     transaction: &rusqlite::Transaction<'_>,
     projection: &NewSnapshotProjection,
@@ -1310,6 +1369,34 @@ mod tests {
         assert_eq!(table_count(&connection, "daily_model_rows"), 1);
         assert_eq!(table_count(&connection, "parser_warnings"), 1);
         assert_eq!(table_count(&connection, "derived_metric_snapshots"), 1);
+        drop(connection);
+
+        replace_snapshot_projection(
+            &db_path,
+            "snapshot-test",
+            &NewSnapshotProjection {
+                usage_windows: vec![NewUsageWindow {
+                    snapshot_id: snapshot.id.clone(),
+                    endpoint_sample_id: "sample-test".to_string(),
+                    window_key: "secondary".to_string(),
+                    used_percent: Some(50.0),
+                    limit_window_seconds: Some(604_800),
+                    reset_at: None,
+                    reset_at_ms: None,
+                    reset_after_seconds: None,
+                    parser_version: 2,
+                }],
+                ..NewSnapshotProjection::default()
+            },
+        )
+        .expect("replace projection");
+        let detail = get_snapshot_detail(&db_path, "snapshot-test")
+            .expect("snapshot detail")
+            .expect("snapshot exists");
+        assert_eq!(detail.usage_windows.len(), 1);
+        assert_eq!(detail.usage_windows[0].window_key, "secondary");
+        assert!(detail.daily_usage_rows.is_empty());
+        assert!(detail.parser_warnings.is_empty());
 
         let _ = fs::remove_file(db_path);
     }

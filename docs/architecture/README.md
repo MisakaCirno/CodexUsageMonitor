@@ -21,6 +21,7 @@ mindmap
     Data Processing
       Parser Contract
       Snapshot Projector
+      Replay And Reproject
       Derived Metric Engine
     Storage
       Schema Migrations
@@ -52,6 +53,7 @@ mindmap
 - Data Processing
   - [Parser Contract](./parser-contract.md)
   - [Snapshot Projector](./snapshot-projector.md)
+  - [Replay And Reproject](./replay-reproject.md)
   - [Derived Metric Engine](./derived-metric-engine.md)
 - Storage
   - [Schema Migrations](./schema-migrations.md)

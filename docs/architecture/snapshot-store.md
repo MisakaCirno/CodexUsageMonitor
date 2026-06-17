@@ -72,11 +72,11 @@ Implemented after v2:
 - Route schema initialization through [Schema Migrations](./schema-migrations.md).
 - Migrate empty and v1 databases to the latest supported version.
 - Reject databases with a newer unsupported SQLite `user_version`.
+- Replace structured projection rows for Replay/Reproject.
 
 Dashboard refresh is not blocked by storage failure. If writing fails, the
 dashboard still returns live API data and includes `storageError`.
 
 ## Future Work
 
-- Add replay commands for historical raw samples.
 - Add chart/report query APIs backed by structured tables.

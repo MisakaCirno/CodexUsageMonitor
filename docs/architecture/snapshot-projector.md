@@ -92,9 +92,11 @@ Implemented in v2:
   - `api_equivalent_costs`
   - `formula_set`
 
+Replay/Reproject can call the projector again for historical samples when raw
+JSON is available.
+
 ## Future Work
 
-- Add replay commands that re-run current parsers against historical raw JSON.
 - Add query APIs that feed charts from structured tables instead of only the
   latest API response.
 - Add schema hashing for endpoint samples.

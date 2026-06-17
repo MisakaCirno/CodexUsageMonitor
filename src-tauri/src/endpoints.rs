@@ -60,6 +60,10 @@ pub fn core_endpoints() -> &'static [EndpointDefinition] {
     &CORE_ENDPOINTS
 }
 
+pub fn endpoint_by_key(key: &str) -> Option<&'static EndpointDefinition> {
+    CORE_ENDPOINTS.iter().find(|endpoint| endpoint.key == key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,5 +79,14 @@ mod tests {
         assert_eq!(endpoints[1].key, "daily_workspace_usage");
         assert_eq!(endpoints[1].parser.name, "daily_workspace_usage");
         assert_eq!(endpoints[1].parser.version, 1);
+    }
+
+    #[test]
+    fn finds_endpoint_by_key() {
+        assert_eq!(
+            endpoint_by_key("wham_usage").map(|endpoint| endpoint.url),
+            Some(WHAM_USAGE.url)
+        );
+        assert!(endpoint_by_key("unknown").is_none());
     }
 }
