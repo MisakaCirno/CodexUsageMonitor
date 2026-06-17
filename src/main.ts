@@ -618,10 +618,24 @@ type StorageMaintenanceStatus = {
 
 type ViewKey = "overview" | "report" | "history" | "settings";
 
+type ViewDefinition = {
+  key: ViewKey;
+  label: string;
+  panelId: string;
+};
+
 type GuidanceAction = {
   label: string;
   view: ViewKey;
 };
+
+const DEFAULT_VIEW: ViewKey = "overview";
+const VIEW_DEFINITIONS: ViewDefinition[] = [
+  { key: "overview", label: "用量概览", panelId: "overview-view" },
+  { key: "report", label: "报表", panelId: "report-view" },
+  { key: "history", label: "采集历史", panelId: "history-view" },
+  { key: "settings", label: "设置", panelId: "settings-view" }
+];
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("App mount node not found.");
@@ -640,10 +654,7 @@ app.innerHTML = `
     </header>
 
     <nav class="view-tabs" aria-label="主视图">
-      <button class="view-tab active" type="button" data-view="overview">用量概览</button>
-      <button class="view-tab" type="button" data-view="report">报表</button>
-      <button class="view-tab" type="button" data-view="history">采集历史</button>
-      <button class="view-tab" type="button" data-view="settings">设置</button>
+      ${renderViewTabs(DEFAULT_VIEW)}
     </nav>
 
     <section id="overview-view" class="view-panel active">
@@ -1033,10 +1044,12 @@ app.innerHTML = `
 `;
 
 const viewTabNodes = document.querySelectorAll<HTMLButtonElement>(".view-tab");
-const overviewViewNode = document.querySelector<HTMLElement>("#overview-view")!;
-const reportViewNode = document.querySelector<HTMLElement>("#report-view")!;
-const historyViewNode = document.querySelector<HTMLElement>("#history-view")!;
-const settingsViewNode = document.querySelector<HTMLElement>("#settings-view")!;
+const viewPanelNodes = new Map<ViewKey, HTMLElement>(
+  VIEW_DEFINITIONS.map((view) => [
+    view.key,
+    document.querySelector<HTMLElement>(`#${view.panelId}`)!
+  ])
+);
 const refreshButton = document.querySelector<HTMLButtonElement>("#refresh")!;
 const refreshStatusNode = document.querySelector<HTMLElement>("#refresh-status")!;
 const overviewGuidanceNode = document.querySelector<HTMLElement>("#overview-guidance")!;
@@ -1105,7 +1118,7 @@ const schedulerRunNowButton = document.querySelector<HTMLButtonElement>("#schedu
 const notificationPanelNode = document.querySelector<HTMLElement>("#notification-panel")!;
 const settingsDetailNode = document.querySelector<HTMLElement>("#settings-detail")!;
 
-let activeView: ViewKey = "overview";
+let activeView: ViewKey = DEFAULT_VIEW;
 let historyLoaded = false;
 let reportLoaded = false;
 let settingsLoaded = false;
@@ -1190,7 +1203,7 @@ schedulerRunNowButton.addEventListener("click", () => {
   void runSchedulerNow();
 });
 
-switchView("overview");
+switchView(DEFAULT_VIEW);
 void refreshDashboard();
 
 function switchView(view: ViewKey): void {
@@ -1202,10 +1215,9 @@ function switchView(view: ViewKey): void {
     node.setAttribute("aria-pressed", String(isActive));
   });
 
-  overviewViewNode.classList.toggle("active", view === "overview");
-  reportViewNode.classList.toggle("active", view === "report");
-  historyViewNode.classList.toggle("active", view === "history");
-  settingsViewNode.classList.toggle("active", view === "settings");
+  viewPanelNodes.forEach((node, key) => {
+    node.classList.toggle("active", key === view);
+  });
 
   if (view === "report" && !reportLoaded) {
     void refreshReport();
@@ -2930,6 +2942,19 @@ function renderGuidancePanel(
 
 function sourceBadge(kind: "api" | "computed" | "estimate" | "meta", label: string): string {
   return `<span class="source-badge ${kind}">${escapeHtml(label)}</span>`;
+}
+
+function renderViewTabs(active: ViewKey): string {
+  return VIEW_DEFINITIONS.map((view) => `
+    <button
+      class="view-tab ${view.key === active ? "active" : ""}"
+      type="button"
+      data-view="${escapeHtml(view.key)}"
+      aria-pressed="${view.key === active ? "true" : "false"}"
+    >
+      ${escapeHtml(view.label)}
+    </button>
+  `).join("");
 }
 
 function renderFatalError(error: unknown): void {

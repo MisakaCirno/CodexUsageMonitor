@@ -39,6 +39,15 @@ UsageReport
   modelTotals
   latestUsageWindows
   snapshotStats
+
+UsageTrends
+  recentWindows
+  quotaProjections
+  warnings
+
+SchedulerStatus
+NotificationStatus
+StorageMaintenanceStatus
 ```
 
 Dashboard-level derived metrics such as 30-day totals, shares, aggregated
@@ -56,6 +65,38 @@ The UI should keep these categories separate:
 
 This prevents users from confusing upstream facts with local interpretation.
 
+## View Information Architecture
+
+The frontend has four top-level views registered by `VIEW_DEFINITIONS`:
+
+```text
+overview
+report
+history
+settings
+```
+
+`overview` is the live collection surface. It shows direct API response fields,
+current parser health, daily charts from the latest response, derived metrics,
+cost estimates, and remaining quota estimates.
+
+`report` is the historical analysis surface. It reads deduplicated SQLite
+report rows, renders daily trends, top clients/models, latest quota windows, and
+local depletion projections. Markdown and CSV export commands use the same
+report row set plus `UsageTrends`.
+
+`history` is the cache inspection surface. It shows snapshot lists, collection
+run logs, endpoint raw samples, structured projections, parser warnings, and
+derived metric snapshots.
+
+`settings` is the local configuration and runtime inspection surface. It owns
+settings form rendering, scheduler status, notification status, storage
+diagnostics, and effective path/price profile inspection.
+
+Top-level view labels and panel ids should be added to `VIEW_DEFINITIONS` before
+new view-specific selectors or refresh logic are introduced.
+
 ## Future Work
 
-- Add export and printable report surfaces.
+- Split large frontend render sections into modules once UI behavior stabilizes.
+- Add printable report surfaces.
