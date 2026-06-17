@@ -200,12 +200,18 @@ input[type="checkbox"] {
 }
 
 .endpoint-health,
+.mvp-summary-grid,
 .quota-grid,
 .api-daily-grid,
 .metric-grid,
 .layout-grid {
   display: grid;
   gap: 12px;
+}
+
+.mvp-summary-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin-bottom: 18px;
 }
 
 .endpoint-health {
@@ -252,6 +258,7 @@ input[type="checkbox"] {
 }
 
 .endpoint-card,
+.summary-card,
 .quota-card,
 .metric-card,
 .panel,
@@ -358,6 +365,48 @@ input[type="checkbox"] {
 
 .endpoint-card.error strong {
   background: #b42318;
+}
+
+.summary-card {
+  border-top: 4px solid #8eb6c5;
+  min-width: 0;
+  padding: 12px;
+}
+
+.summary-card.ok {
+  border-top-color: #13795b;
+}
+
+.summary-card.warning {
+  border-top-color: #b7791f;
+}
+
+.summary-card.error {
+  border-top-color: #b42318;
+}
+
+.summary-card.neutral {
+  border-top-color: #8eb6c5;
+}
+
+.summary-card strong {
+  display: block;
+  font-size: 1.28rem;
+  line-height: 1.15;
+  margin: 8px 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-card em {
+  color: #607282;
+  display: block;
+  font-size: 0.78rem;
+  font-style: normal;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .quota-card {
@@ -1170,6 +1219,7 @@ input[type="checkbox"] {
     min-width: 0;
   }
 
+  .mvp-summary-grid,
   .metric-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -1225,6 +1275,7 @@ input[type="checkbox"] {
 
   .endpoint-health,
   .api-daily-grid,
+  .mvp-summary-grid,
   .metric-grid {
     grid-template-columns: 1fr;
   }

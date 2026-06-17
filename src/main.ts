@@ -495,6 +495,7 @@ app.innerHTML = `
 
     <section id="overview-view" class="view-panel active">
       <section id="overview-guidance" class="guidance-stack"></section>
+      <section id="mvp-summary" class="mvp-summary-grid"></section>
 
       <section class="data-group">
         <div class="group-title">
@@ -814,6 +815,7 @@ const settingsViewNode = document.querySelector<HTMLElement>("#settings-view")!;
 const refreshButton = document.querySelector<HTMLButtonElement>("#refresh")!;
 const refreshStatusNode = document.querySelector<HTMLElement>("#refresh-status")!;
 const overviewGuidanceNode = document.querySelector<HTMLElement>("#overview-guidance")!;
+const mvpSummaryNode = document.querySelector<HTMLElement>("#mvp-summary")!;
 const endpointHealthNode = document.querySelector<HTMLElement>("#endpoint-health")!;
 const quotaSectionNode = document.querySelector<HTMLElement>("#quota-section")!;
 const apiDailySectionNode = document.querySelector<HTMLElement>("#api-daily-section")!;
@@ -1214,6 +1216,7 @@ function renderDashboard(result: DashboardResult): void {
       : "未缓存";
   refreshStatusNode.textContent = `${formatDateTime(result.queriedAt)} · ${result.success ? "请求成功" : "部分失败"} · ${storageStatus}`;
   overviewGuidanceNode.innerHTML = renderDashboardGuidance(result);
+  mvpSummaryNode.innerHTML = renderMvpSummary(result, quotaWindows, dailyRows);
   endpointHealthNode.innerHTML = renderEndpointHealth(result);
   quotaSectionNode.innerHTML = quotaWindows.length
     ? quotaWindows.map((window) => renderQuotaCard(window)).join("")
@@ -1448,6 +1451,89 @@ function renderSchedulerStatus(status: SchedulerStatus, runResult?: SchedulerRun
         run_now: ${runResult.success ? "success" : "failed"} · ${escapeHtml(runResult.snapshotId ?? runResult.error ?? "-")}
       </div>
     ` : ""}
+  `;
+}
+
+function renderMvpSummary(result: DashboardResult, quotaWindows: QuotaWindow[], dailyRows: DailyRow[]): string {
+  const metrics = result.derivedMetrics;
+  const primaryWindow = quotaWindows.find((window) => window.key === "primary") ?? quotaWindows[0];
+  const latestDaily = dailyRows.at(-1);
+  const activeCost = metrics.costs[0];
+  const storageValue = result.storageError
+    ? "缓存失败"
+    : result.snapshot
+      ? "已缓存"
+      : "未缓存";
+  const storageDetail = result.storageError
+    ? result.storageError
+    : result.snapshot
+      ? `${result.snapshot.endpointSampleCount} samples · ${result.snapshot.id}`
+      : "本次没有写入 snapshot";
+
+  return [
+    summaryCard(
+      "meta",
+      "采集状态",
+      result.success ? "正常" : "需处理",
+      `${result.credentialStatus} · ${result.usage.ok && result.dailyWorkspace.ok ? "2/2 endpoints" : "接口异常"}`,
+      result.success ? "ok" : "warning"
+    ),
+    summaryCard(
+      "estimate",
+      "主窗口余量",
+      formatNullablePercent(metrics.remaining.primaryRemainingPercent),
+      primaryWindow
+        ? `${primaryWindow.label} · 已用 ${formatNullablePercent(primaryWindow.usedPercent)}`
+        : "等待 wham_usage",
+      metrics.remaining.primaryRemainingPercent === null ? "neutral" : "ok"
+    ),
+    summaryCard(
+      "computed",
+      `${metrics.recentWindowDays} 天 Token`,
+      formatCompact(metrics.recentTotals.totalTokens),
+      `${formatCompact(metrics.recentTotals.turns)} turns · ${formatCompact(metrics.recentTotals.outputTokens)} output`,
+      "ok"
+    ),
+    summaryCard(
+      "api",
+      "最新日报",
+      latestDaily ? formatCompact(latestDaily.totalTokens) : "-",
+      latestDaily ? `${latestDaily.date} · ${formatCompact(latestDaily.turns)} turns` : "等待 daily_workspace_usage",
+      latestDaily ? "ok" : "neutral"
+    ),
+    summaryCard(
+      "estimate",
+      "API 等价成本",
+      activeCost ? formatCurrency(activeCost.total) : "-",
+      activeCost ? `${activeCost.label} · 当前价格 profile` : "没有可换算 token 数据",
+      activeCost ? "ok" : "neutral"
+    ),
+    summaryCard(
+      "meta",
+      "本地缓存",
+      storageValue,
+      storageDetail,
+      result.storageError ? "error" : result.snapshot ? "ok" : "neutral"
+    )
+  ].join("");
+}
+
+function summaryCard(
+  kind: "api" | "computed" | "estimate" | "meta",
+  label: string,
+  value: string,
+  detail: string,
+  tone: "ok" | "warning" | "error" | "neutral"
+): string {
+  return `
+    <article class="summary-card ${tone}">
+      <div class="card-title-row">
+        ${sourceBadge(kind, kind === "api" ? "API" : kind === "computed" ? "本地计算" : kind === "estimate" ? "估算" : "状态")}
+        <span>${escapeHtml(label)}</span>
+      </div>
+      <strong>${escapeHtml(value)}</strong>
+      <em>${escapeHtml(detail)}</em>
+    </article>
   `;
 }
 
@@ -2238,6 +2324,7 @@ function renderFatalError(error: unknown): void {
     "error",
     [{ label: "打开设置", view: "settings" }]
   );
+  mvpSummaryNode.innerHTML = "";
   endpointHealthNode.innerHTML = "";
   quotaSectionNode.innerHTML = "";
   apiDailySectionNode.innerHTML = "";
