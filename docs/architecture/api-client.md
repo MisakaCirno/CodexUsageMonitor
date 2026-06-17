@@ -26,10 +26,14 @@ endpoint samples. It should stay transport-focused.
 
 ## Current Implementation
 
-Current code lives in [lib.rs](../../src-tauri/src/lib.rs):
+Current transport code lives in [api_client.rs](../../src-tauri/src/api_client.rs):
 
 - `query_json_endpoint`
-- `refresh_dashboard`
+- `query_codex_usage`
+- `EndpointResult`
+
+Tauri commands and collection orchestration still live in
+[lib.rs](../../src-tauri/src/lib.rs).
 
 The API client currently returns `EndpointResult`, which contains:
 
@@ -51,10 +55,8 @@ error
 
 ## Future Work
 
-- Split request logic into a dedicated Rust module.
 - Add retry policy only after observing real failure modes.
 - Add a raw `EndpointSample` domain type that can be handed directly to
   `SnapshotStore`.
 - Avoid parser invocation inside the transport layer if a separate collection
   pipeline is introduced.
-

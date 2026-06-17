@@ -26,11 +26,14 @@ the machine.
 
 ## Current Implementation
 
-Current code lives in [lib.rs](../../src-tauri/src/lib.rs):
+Current code lives in [credentials.rs](../../src-tauri/src/credentials.rs):
 
 - `read_codex_credentials`
 - `parse_codex_credentials_json`
-- `codex_auth_path`
+- `credential_status_key`
+
+Path resolution remains in [settings.rs](../../src-tauri/src/settings.rs), where
+user overrides and development environment variables are normalized.
 
 Current credential statuses:
 
@@ -62,9 +65,7 @@ backend-only.
 
 ## Future Work
 
-- Split credential code out of `lib.rs` into a dedicated Rust module.
 - Add explicit token expiry detection when reliable expiry metadata is
   available.
 - Add optional OAuth login/refresh flow after storage and parser foundations are
   stable.
-
