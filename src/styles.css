@@ -613,6 +613,60 @@ input[type="checkbox"] {
   padding: 18px;
 }
 
+.guidance-stack {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.guidance-panel {
+  align-items: flex-start;
+  background: #fff;
+  border: 1px solid rgba(108, 124, 139, 0.22);
+  border-left: 4px solid #8eb6c5;
+  border-radius: 8px;
+  display: flex;
+  gap: 14px;
+  justify-content: space-between;
+  padding: 14px;
+}
+
+.guidance-panel.warning {
+  border-left-color: #b7791f;
+}
+
+.guidance-panel.error {
+  border-left-color: #b42318;
+}
+
+.guidance-panel strong {
+  display: block;
+  font-size: 0.95rem;
+}
+
+.guidance-panel p {
+  color: #405161;
+  margin-top: 4px;
+}
+
+.guidance-panel ul {
+  color: #607282;
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.guidance-panel li + li {
+  margin-top: 3px;
+}
+
+.guidance-actions {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
 .history-list-panel,
 .history-detail-panel {
   min-height: 420px;

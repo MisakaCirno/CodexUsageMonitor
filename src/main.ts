@@ -465,6 +465,11 @@ type StorageMaintenanceStatus = {
 
 type ViewKey = "overview" | "report" | "history" | "settings";
 
+type GuidanceAction = {
+  label: string;
+  view: ViewKey;
+};
+
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("App mount node not found.");
 
@@ -489,6 +494,8 @@ app.innerHTML = `
     </nav>
 
     <section id="overview-view" class="view-panel active">
+      <section id="overview-guidance" class="guidance-stack"></section>
+
       <section class="data-group">
         <div class="group-title">
           <div>
@@ -806,6 +813,7 @@ const historyViewNode = document.querySelector<HTMLElement>("#history-view")!;
 const settingsViewNode = document.querySelector<HTMLElement>("#settings-view")!;
 const refreshButton = document.querySelector<HTMLButtonElement>("#refresh")!;
 const refreshStatusNode = document.querySelector<HTMLElement>("#refresh-status")!;
+const overviewGuidanceNode = document.querySelector<HTMLElement>("#overview-guidance")!;
 const endpointHealthNode = document.querySelector<HTMLElement>("#endpoint-health")!;
 const quotaSectionNode = document.querySelector<HTMLElement>("#quota-section")!;
 const apiDailySectionNode = document.querySelector<HTMLElement>("#api-daily-section")!;
@@ -866,6 +874,17 @@ viewTabNodes.forEach((node) => {
     const view = node.dataset.view as ViewKey | undefined;
     if (view) switchView(view);
   });
+});
+
+app.addEventListener("click", (event) => {
+  const target = event.target instanceof HTMLElement
+    ? event.target.closest("[data-switch-view]")
+    : null;
+  const view = target?.getAttribute("data-switch-view") as ViewKey | null;
+
+  if (view) {
+    switchView(view);
+  }
 });
 
 refreshButton.addEventListener("click", () => {
@@ -980,12 +999,24 @@ async function refreshHistory(preferredSnapshotId?: string): Promise<void> {
       await loadSnapshotDetail(selectedSnapshotId);
     } else {
       historyStatusNode.textContent = "无历史";
-      historyDetailNode.innerHTML = renderEmpty("还没有缓存快照。");
+      historyDetailNode.innerHTML = renderGuidancePanel(
+        "还没有缓存快照",
+        "刷新一次用量概览会写入第一份 snapshot；也可以在设置里开启启动采集或自动后台刷新。",
+        ["点击顶部刷新按钮会立即请求两个核心接口。", "采集成功后，这里会显示 snapshot 和 raw response 详情。"],
+        "info",
+        [{ label: "打开设置", view: "settings" }]
+      );
     }
   } catch (error) {
     historyLoaded = false;
     historyStatusNode.textContent = "历史读取失败";
-    historyListNode.innerHTML = renderEmpty(formatError(error));
+    historyListNode.innerHTML = renderGuidancePanel(
+      "历史读取失败",
+      formatError(error),
+      ["检查设置页里的 effective_database_path。", "如果使用了 database_path_override，确认目录存在且可写。"],
+      "error",
+      [{ label: "打开设置", view: "settings" }]
+    );
     collectionRunListNode.innerHTML = "";
     historyDetailNode.innerHTML = "";
   } finally {
@@ -1034,7 +1065,13 @@ async function refreshReport(): Promise<void> {
     reportStatusNode.textContent = "读取失败";
     reportSummaryNode.innerHTML = "";
     reportDailySubtitleNode.textContent = "";
-    reportDailyChartNode.innerHTML = renderEmpty(formatError(error));
+    reportDailyChartNode.innerHTML = renderGuidancePanel(
+      "报表读取失败",
+      formatError(error),
+      ["报表依赖 SQLite 结构化缓存表。", "先确认历史页可以读取 snapshot，再回到报表页刷新。"],
+      "error",
+      [{ label: "打开历史", view: "history" }]
+    );
     reportWindowPanelNode.innerHTML = "";
     reportClientPanelNode.innerHTML = "";
     reportModelPanelNode.innerHTML = "";
@@ -1060,7 +1097,12 @@ async function refreshSettings(): Promise<void> {
   } catch (error) {
     settingsLoaded = false;
     settingsStatusNode.textContent = "读取失败";
-    settingsDetailNode.innerHTML = renderEmpty(formatError(error));
+    settingsDetailNode.innerHTML = renderGuidancePanel(
+      "设置读取失败",
+      formatError(error),
+      ["应用无法读取设置文件时，会回退到默认路径尝试采集。", "如果是权限问题，请检查 Tauri app config 目录。"],
+      "error"
+    );
     schedulerPanelNode.innerHTML = "";
   } finally {
     setSettingsBusy(false);
@@ -1171,6 +1213,7 @@ function renderDashboard(result: DashboardResult): void {
       ? `已缓存 ${result.snapshot.endpointSampleCount} 条`
       : "未缓存";
   refreshStatusNode.textContent = `${formatDateTime(result.queriedAt)} · ${result.success ? "请求成功" : "部分失败"} · ${storageStatus}`;
+  overviewGuidanceNode.innerHTML = renderDashboardGuidance(result);
   endpointHealthNode.innerHTML = renderEndpointHealth(result);
   quotaSectionNode.innerHTML = quotaWindows.length
     ? quotaWindows.map((window) => renderQuotaCard(window)).join("")
@@ -1406,6 +1449,83 @@ function renderSchedulerStatus(status: SchedulerStatus, runResult?: SchedulerRun
       </div>
     ` : ""}
   `;
+}
+
+function renderDashboardGuidance(result: DashboardResult): string {
+  const panels: string[] = [];
+
+  if (result.credentialStatus !== "valid") {
+    panels.push(renderCredentialGuidance(result));
+  } else {
+    const failedEndpoints = [result.usage, result.dailyWorkspace].filter((endpoint) => !endpoint.ok);
+    if (failedEndpoints.length) {
+      panels.push(renderGuidancePanel(
+        "有接口请求失败",
+        failedEndpoints.map((endpoint) => `${endpoint.key}: ${endpoint.error ?? "请求失败"}`).join("；"),
+        ["如果是 401/403，通常需要重新登录 Codex ChatGPT OAuth。", "如果是网络错误，可以稍后重试或检查代理设置。"],
+        "warning"
+      ));
+    }
+  }
+
+  if (result.storageError) {
+    panels.push(renderGuidancePanel(
+      "实时数据已返回，但本地缓存失败",
+      result.storageError,
+      ["历史页和报表依赖 SQLite 缓存；缓存失败时当前页面仍会显示实时数据。", "检查 database_path_override 指向的目录是否存在且可写。"],
+      "warning",
+      [{ label: "打开设置", view: "settings" }]
+    ));
+  }
+
+  return panels.join("");
+}
+
+function renderCredentialGuidance(result: DashboardResult): string {
+  const message = result.credentialMessage ?? "当前 Codex OAuth 凭据不可用。";
+  const authPath = `auth path: ${result.authPath}`;
+
+  switch (result.credentialStatus) {
+    case "not_found":
+      return renderGuidancePanel(
+        "没有找到 Codex OAuth 凭据",
+        message,
+        ["先在命令行完成 Codex ChatGPT OAuth 登录。", authPath, "如果 auth.json 在自定义位置，可以到设置里填写 Codex auth path override。"],
+        "error",
+        [{ label: "打开设置", view: "settings" }]
+      );
+    case "unsupported":
+      return renderGuidancePanel(
+        "当前 auth_mode 不受支持",
+        message,
+        ["这个工具需要 `auth_mode: \"chatgpt\"` 的 Codex OAuth 凭据。", authPath, "重新用 ChatGPT OAuth 登录后再刷新。"],
+        "error",
+        [{ label: "打开设置", view: "settings" }]
+      );
+    case "expired":
+      return renderGuidancePanel(
+        "Codex OAuth 已失效",
+        message,
+        ["重新登录 Codex ChatGPT OAuth 后再刷新。", authPath],
+        "error"
+      );
+    case "parse_error":
+      return renderGuidancePanel(
+        "无法解析 Codex auth.json",
+        message,
+        ["确认 auth.json 是完整 JSON，且包含 tokens.access_token。", authPath],
+        "error",
+        [{ label: "打开设置", view: "settings" }]
+      );
+    default:
+      return renderGuidancePanel(
+        "Codex OAuth 凭据不可用",
+        message,
+        [authPath],
+        "error",
+        [{ label: "打开设置", view: "settings" }]
+      );
+  }
 }
 
 function renderEndpointHealth(result: DashboardResult): string {
@@ -2074,14 +2194,52 @@ function renderEmpty(text: string): string {
   return `<div class="empty">${escapeHtml(text)}</div>`;
 }
 
+function renderGuidancePanel(
+  title: string,
+  message: string,
+  items: string[],
+  variant: "info" | "warning" | "error" = "info",
+  actions: GuidanceAction[] = []
+): string {
+  return `
+    <article class="guidance-panel ${variant}">
+      <div>
+        <strong>${escapeHtml(title)}</strong>
+        <p>${escapeHtml(message)}</p>
+        ${items.length ? `
+          <ul>
+            ${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}
+          </ul>
+        ` : ""}
+      </div>
+      ${actions.length ? `
+        <div class="guidance-actions">
+          ${actions.map((action) => `
+            <button type="button" class="secondary-button" data-switch-view="${escapeHtml(action.view)}">
+              ${escapeHtml(action.label)}
+            </button>
+          `).join("")}
+        </div>
+      ` : ""}
+    </article>
+  `;
+}
+
 function sourceBadge(kind: "api" | "computed" | "estimate" | "meta", label: string): string {
   return `<span class="source-badge ${kind}">${escapeHtml(label)}</span>`;
 }
 
 function renderFatalError(error: unknown): void {
   refreshStatusNode.textContent = "刷新失败";
+  overviewGuidanceNode.innerHTML = renderGuidancePanel(
+    "刷新失败",
+    error instanceof Error ? error.message : String(error),
+    ["这通常发生在 Tauri 命令调用失败或本地运行时异常时。", "如果问题持续出现，先检查设置路径和本地日志。"],
+    "error",
+    [{ label: "打开设置", view: "settings" }]
+  );
   endpointHealthNode.innerHTML = "";
-  quotaSectionNode.innerHTML = renderEmpty(error instanceof Error ? error.message : String(error));
+  quotaSectionNode.innerHTML = "";
   apiDailySectionNode.innerHTML = "";
   metricsSectionNode.innerHTML = "";
   dailyChartNode.innerHTML = "";
