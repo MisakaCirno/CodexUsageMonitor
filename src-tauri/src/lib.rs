@@ -16,7 +16,7 @@ mod tray;
 use api_client::{CodexUsageResult, EndpointResult};
 use credentials::{CodexCredentials, CredentialStatus};
 use endpoints::{core_endpoints, DAILY_WORKSPACE_USAGE, WHAM_USAGE};
-use metrics::{DerivedDashboardMetrics, PriceProfileConfig};
+use metrics::{DerivedDashboardMetrics, MetricConfig, PriceProfileConfig, WeeklyQuotaConfig};
 use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
@@ -158,8 +158,8 @@ fn reproject_snapshot(
 ) -> Result<Option<replay::ReprojectSnapshotResult>, String> {
     let app_settings = settings::load_settings(&app)?;
     let db_path = settings::resolve_database_path(&app, &app_settings)?;
-    let price_profiles = metric_price_profiles(&app_settings);
-    replay::reproject_snapshot(&db_path, &snapshot_id, &price_profiles)
+    let metric_config = metric_config(&app_settings);
+    replay::reproject_snapshot(&db_path, &snapshot_id, &metric_config)
 }
 
 #[tauri::command]
@@ -169,8 +169,8 @@ fn reproject_all_snapshots(
 ) -> Result<replay::ReprojectBatchResult, String> {
     let app_settings = settings::load_settings(&app)?;
     let db_path = settings::resolve_database_path(&app, &app_settings)?;
-    let price_profiles = metric_price_profiles(&app_settings);
-    replay::reproject_all_snapshots(&db_path, limit.unwrap_or(500), &price_profiles)
+    let metric_config = metric_config(&app_settings);
+    replay::reproject_all_snapshots(&db_path, limit.unwrap_or(500), &metric_config)
 }
 
 #[tauri::command]
@@ -468,11 +468,11 @@ fn finalize_dashboard(
     daily_workspace: EndpointResult,
     error: Option<String>,
 ) -> CodexDashboardResult {
-    let price_profiles = metric_price_profiles(app_settings);
-    let derived_metrics = metrics::derive_dashboard_metrics_with_price_profiles(
+    let metric_config = metric_config(app_settings);
+    let derived_metrics = metrics::derive_dashboard_metrics_with_config(
         usage.parsed_response.as_ref(),
         daily_workspace.parsed_response.as_ref(),
-        &price_profiles,
+        &metric_config,
     );
 
     let mut result = CodexDashboardResult {
@@ -650,6 +650,18 @@ fn dashboard_overall_status(result: &CodexDashboardResult) -> &'static str {
         "partial_failure"
     } else {
         "failure"
+    }
+}
+
+fn metric_config(app_settings: &settings::AppSettings) -> MetricConfig {
+    MetricConfig {
+        price_profiles: metric_price_profiles(app_settings),
+        active_price_profile_id: Some(app_settings.active_price_profile_id.clone()),
+        weekly_quota: WeeklyQuotaConfig {
+            enabled: app_settings.weekly_quota.enabled,
+            min_observed_tokens: app_settings.weekly_quota.min_observed_tokens,
+            fallback_total_tokens: app_settings.weekly_quota.fallback_total_tokens,
+        },
     }
 }
 

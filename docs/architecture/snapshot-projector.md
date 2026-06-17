@@ -90,6 +90,7 @@ Implemented in v2:
   - `remaining`
   - `weekly_remaining_tokens`
   - `api_equivalent_costs`
+  - `usage_estimate`
   - `formula_set`
 
 Replay/Reproject can call the projector again for historical samples when raw

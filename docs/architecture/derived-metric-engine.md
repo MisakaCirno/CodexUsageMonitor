@@ -34,6 +34,8 @@ Current estimated metrics:
 - Remaining percentage from `100 - used_percent`.
 - Weekly remaining token estimate.
 - API-equivalent cost estimate using SettingsStore price profiles.
+- Structured usage estimate summary with confidence, warnings, quota windows,
+  weekly token quota, and active API-equivalent cost.
 
 Future estimated metrics:
 
@@ -53,6 +55,35 @@ metric_value_json
 If a formula changes, increment the version instead of silently changing old
 metric meaning.
 
+Current formula set version: `2`.
+
+Formula versions:
+
+```text
+token_totals = 1
+share_percent = 1
+remaining_percent = 1
+weekly_remaining_tokens = 2
+api_equivalent_cost = 2
+usage_estimate = 1
+```
+
+`weekly_remaining_tokens` version 2 applies SettingsStore `weekly_quota`:
+
+```text
+enabled
+min_observed_tokens
+fallback_total_tokens
+```
+
+When enough observed weekly tokens and API `used_percent` are available, the
+estimate source is `api_used_percent`. If the observed token count is below the
+configured minimum and `fallback_total_tokens` is set, the source is
+`settings_fallback_total_tokens` with lower confidence.
+
+`api_equivalent_cost` version 2 marks the active price profile and sorts it
+first, so UI summaries do not have to guess which profile is selected.
+
 ## Current Implementation
 
 Current code lives in [metrics.rs](../../src-tauri/src/metrics.rs).
@@ -71,6 +102,7 @@ clients
 models
 remaining
 costs
+usage_estimate
 ```
 
 The frontend consumes these values directly and keeps only chart geometry and

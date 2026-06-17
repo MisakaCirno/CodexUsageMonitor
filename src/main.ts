@@ -254,6 +254,7 @@ type DerivedDashboardMetrics = {
   models: ModelRow[];
   remaining: RemainingMetrics;
   costs: ApiEquivalentCostEstimate[];
+  usageEstimate: UsageEstimate;
 };
 
 type FormulaVersion = {
@@ -272,6 +273,8 @@ type WeeklyEstimate = {
   usedPercent: number;
   totalQuotaTokens: number;
   remainingTokens: number;
+  source: string;
+  confidence: string;
 };
 
 type ApiEquivalentCostEstimate = {
@@ -281,6 +284,31 @@ type ApiEquivalentCostEstimate = {
   cachedInputPerMillion: number;
   outputPerMillion: number;
   total: number;
+  active: boolean;
+};
+
+type UsageEstimate = {
+  confidence: string;
+  activePriceProfileId: string | null;
+  windowEstimates: QuotaWindowEstimate[];
+  weeklyTokenQuota: WeeklyEstimate | null;
+  activeApiEquivalentCost: ApiEquivalentCostEstimate | null;
+  warnings: UsageEstimateWarning[];
+};
+
+type QuotaWindowEstimate = {
+  windowKey: string;
+  usedPercent: number | null;
+  remainingPercent: number | null;
+  resetAtMs: number | null;
+  resetAfterSeconds: number | null;
+  limitWindowSeconds: number | null;
+  confidence: string;
+};
+
+type UsageEstimateWarning = {
+  warningKey: string;
+  message: string;
 };
 
 type QuotaWindow = {
@@ -1619,7 +1647,7 @@ function renderMvpSummary(result: DashboardResult, quotaWindows: QuotaWindow[], 
   const metrics = result.derivedMetrics;
   const primaryWindow = quotaWindows.find((window) => window.key === "primary") ?? quotaWindows[0];
   const latestDaily = dailyRows.at(-1);
-  const activeCost = metrics.costs[0];
+  const activeCost = metrics.usageEstimate.activeApiEquivalentCost ?? metrics.costs[0];
   const storageValue = result.storageError
     ? "缓存失败"
     : result.snapshot
@@ -1960,7 +1988,7 @@ function renderCostPanel(costs: ApiEquivalentCostEstimate[]): string {
       ${costs.map((cost) => `
           <article class="cost-row">
             <div>
-              <strong>${escapeHtml(cost.label)}</strong>
+              <strong>${escapeHtml(cost.label)}${cost.active ? " · 当前" : ""}</strong>
               <span>输入 $${cost.inputPerMillion}/M · 缓存 $${cost.cachedInputPerMillion}/M · 输出 $${cost.outputPerMillion}/M</span>
             </div>
             <em>${formatCurrency(cost.total)}</em>
@@ -2024,7 +2052,7 @@ function renderRemainingPanel(remaining: RemainingMetrics): string {
         <article class="estimate-box">
           <span>周额度推测</span>
           <strong>${formatCompact(remaining.weeklyEstimate.totalQuotaTokens)} tokens</strong>
-          <em>基于本周已用 ${formatCompact(remaining.weeklyEstimate.usedTokens)} tokens / ${formatNullablePercent(remaining.weeklyEstimate.usedPercent)}。</em>
+          <em>基于本周已用 ${formatCompact(remaining.weeklyEstimate.usedTokens)} tokens / ${formatNullablePercent(remaining.weeklyEstimate.usedPercent)} · ${escapeHtml(remaining.weeklyEstimate.source)} · ${escapeHtml(remaining.weeklyEstimate.confidence)}</em>
         </article>
       ` : ""}
     </div>

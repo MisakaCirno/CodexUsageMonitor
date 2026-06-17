@@ -97,6 +97,18 @@ effective_database_path
   to prune old snapshots and collection run logs.
 - `save_raw_responses = false` stores structured projections without raw JSON.
 - `price_profiles` drive API-equivalent cost estimates.
+- `active_price_profile_id` marks the price profile used by primary cost
+  summaries.
+- `weekly_quota` controls local weekly token quota estimation:
+
+```text
+enabled
+min_observed_tokens
+fallback_total_tokens
+```
+
+The fallback total is optional and should be treated as a user-provided
+assumption rather than API truth.
 
 ## Versioning
 

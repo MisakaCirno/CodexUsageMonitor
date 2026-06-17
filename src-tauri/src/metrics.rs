@@ -2,7 +2,7 @@ use crate::parsers::{DailyUsageRow, ParsedEndpointData, ParsedUsageWindow};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-pub const DERIVED_METRIC_FORMULA_SET_VERSION: u16 = 1;
+pub const DERIVED_METRIC_FORMULA_SET_VERSION: u16 = 2;
 const RECENT_WINDOW_DAYS: usize = 30;
 
 #[derive(Debug, Clone, Serialize)]
@@ -19,6 +19,7 @@ pub struct DerivedDashboardMetrics {
     pub models: Vec<ModelUsageMetric>,
     pub remaining: RemainingMetrics,
     pub costs: Vec<ApiEquivalentCostEstimate>,
+    pub usage_estimate: UsageEstimate,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +81,8 @@ pub struct WeeklyRemainingEstimate {
     pub used_percent: f64,
     pub total_quota_tokens: f64,
     pub remaining_tokens: f64,
+    pub source: String,
+    pub confidence: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -91,6 +94,37 @@ pub struct ApiEquivalentCostEstimate {
     pub cached_input_per_million: f64,
     pub output_per_million: f64,
     pub total: f64,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageEstimate {
+    pub confidence: String,
+    pub active_price_profile_id: Option<String>,
+    pub window_estimates: Vec<QuotaWindowEstimate>,
+    pub weekly_token_quota: Option<WeeklyRemainingEstimate>,
+    pub active_api_equivalent_cost: Option<ApiEquivalentCostEstimate>,
+    pub warnings: Vec<UsageEstimateWarning>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaWindowEstimate {
+    pub window_key: String,
+    pub used_percent: Option<f64>,
+    pub remaining_percent: Option<f64>,
+    pub reset_at_ms: Option<i64>,
+    pub reset_after_seconds: Option<i64>,
+    pub limit_window_seconds: Option<i64>,
+    pub confidence: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageEstimateWarning {
+    pub warning_key: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -109,6 +143,20 @@ pub struct PriceProfileConfig {
     pub input_per_million: f64,
     pub cached_input_per_million: f64,
     pub output_per_million: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct WeeklyQuotaConfig {
+    pub enabled: bool,
+    pub min_observed_tokens: i64,
+    pub fallback_total_tokens: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MetricConfig {
+    pub price_profiles: Vec<PriceProfileConfig>,
+    pub active_price_profile_id: Option<String>,
+    pub weekly_quota: WeeklyQuotaConfig,
 }
 
 const PRICE_PROFILES: [PriceProfile; 3] = [
@@ -135,24 +183,67 @@ const PRICE_PROFILES: [PriceProfile; 3] = [
     },
 ];
 
+impl Default for WeeklyQuotaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_observed_tokens: 1,
+            fallback_total_tokens: None,
+        }
+    }
+}
+
+impl Default for MetricConfig {
+    fn default() -> Self {
+        let price_profiles = default_price_profiles();
+        let active_price_profile_id = price_profiles.first().map(|profile| profile.id.clone());
+
+        Self {
+            price_profiles,
+            active_price_profile_id,
+            weekly_quota: WeeklyQuotaConfig::default(),
+        }
+    }
+}
+
 #[allow(dead_code)]
 pub fn derive_dashboard_metrics(
     usage: Option<&ParsedEndpointData>,
     daily_workspace: Option<&ParsedEndpointData>,
 ) -> DerivedDashboardMetrics {
-    derive_dashboard_metrics_with_price_profiles(usage, daily_workspace, &default_price_profiles())
+    derive_dashboard_metrics_with_config(usage, daily_workspace, &MetricConfig::default())
 }
 
+#[allow(dead_code)]
 pub fn derive_dashboard_metrics_with_price_profiles(
     usage: Option<&ParsedEndpointData>,
     daily_workspace: Option<&ParsedEndpointData>,
     price_profiles: &[PriceProfileConfig],
+) -> DerivedDashboardMetrics {
+    let config = MetricConfig {
+        price_profiles: price_profiles.to_vec(),
+        ..MetricConfig::default()
+    };
+    derive_dashboard_metrics_with_config(usage, daily_workspace, &config)
+}
+
+pub fn derive_dashboard_metrics_with_config(
+    usage: Option<&ParsedEndpointData>,
+    daily_workspace: Option<&ParsedEndpointData>,
+    config: &MetricConfig,
 ) -> DerivedDashboardMetrics {
     let windows = usage_windows(usage);
     let rows = daily_rows(daily_workspace);
     let recent_rows = recent_rows(rows);
     let recent_totals = sum_daily_rows(recent_rows);
     let all_totals = sum_daily_rows(rows);
+    let remaining = derive_remaining_metrics(windows, rows, &config.weekly_quota);
+    let costs = estimate_costs(
+        &recent_totals,
+        &config.price_profiles,
+        config.active_price_profile_id.as_deref(),
+    );
+    let usage_estimate = build_usage_estimate(windows, rows, &remaining, &costs, config);
 
     DerivedDashboardMetrics {
         formula_set_version: DERIVED_METRIC_FORMULA_SET_VERSION,
@@ -168,8 +259,9 @@ pub fn derive_dashboard_metrics_with_price_profiles(
         ),
         clients: aggregate_clients(recent_rows),
         models: aggregate_models(recent_rows),
-        remaining: derive_remaining_metrics(windows, rows),
-        costs: estimate_costs(&recent_totals, price_profiles),
+        remaining,
+        costs,
+        usage_estimate,
         recent_totals,
         all_totals,
     }
@@ -210,10 +302,14 @@ fn formula_versions() -> Vec<FormulaVersion> {
         },
         FormulaVersion {
             name: "weekly_remaining_tokens",
-            version: 1,
+            version: 2,
         },
         FormulaVersion {
             name: "api_equivalent_cost",
+            version: 2,
+        },
+        FormulaVersion {
+            name: "usage_estimate",
             version: 1,
         },
     ]
@@ -308,6 +404,7 @@ fn aggregate_models(rows: &[DailyUsageRow]) -> Vec<ModelUsageMetric> {
 fn derive_remaining_metrics(
     windows: &[ParsedUsageWindow],
     rows: &[DailyUsageRow],
+    weekly_quota: &WeeklyQuotaConfig,
 ) -> RemainingMetrics {
     let primary = windows.iter().find(|window| window.window_key == "primary");
     let secondary = windows
@@ -321,7 +418,7 @@ fn derive_remaining_metrics(
         secondary_remaining_percent: remaining_percent(
             secondary.and_then(|window| window.used_percent),
         ),
-        weekly_estimate: estimate_weekly_remaining(secondary, rows),
+        weekly_estimate: estimate_weekly_remaining(secondary, rows, weekly_quota),
     }
 }
 
@@ -332,42 +429,65 @@ fn remaining_percent(used_percent: Option<f64>) -> Option<f64> {
 fn estimate_weekly_remaining(
     weekly: Option<&ParsedUsageWindow>,
     rows: &[DailyUsageRow],
+    weekly_quota: &WeeklyQuotaConfig,
 ) -> Option<WeeklyRemainingEstimate> {
-    let weekly = weekly?;
-    let reset_at_ms = weekly.reset_at_ms?;
-    let window_seconds = weekly.limit_window_seconds?;
-    let used_percent = weekly.used_percent?;
-    if used_percent <= 0.0 {
+    if !weekly_quota.enabled {
         return None;
     }
 
-    let start_ms = reset_at_ms - window_seconds * 1000;
-    let used_tokens = rows
-        .iter()
-        .filter(|row| {
-            date_to_epoch_ms(&row.date)
-                .map(|day_ms| day_ms >= start_ms && day_ms < reset_at_ms)
-                .unwrap_or(false)
-        })
-        .map(|row| row.totals.text_total_tokens)
-        .sum::<i64>();
+    let weekly = weekly?;
+    let used_tokens = weekly_window_used_tokens(weekly, rows)?;
 
     if used_tokens <= 0 {
         return None;
     }
 
-    let total_quota_tokens = used_tokens as f64 / (used_percent / 100.0);
+    if let Some(used_percent) = weekly.used_percent.filter(|value| *value > 0.0) {
+        if used_tokens >= weekly_quota.min_observed_tokens.max(1) {
+            let total_quota_tokens = used_tokens as f64 / (used_percent / 100.0);
+            return Some(WeeklyRemainingEstimate {
+                used_tokens,
+                used_percent,
+                total_quota_tokens,
+                remaining_tokens: (total_quota_tokens - used_tokens as f64).max(0.0),
+                source: "api_used_percent".to_string(),
+                confidence: "medium".to_string(),
+            });
+        }
+    }
+
+    let total_quota_tokens = weekly_quota.fallback_total_tokens?;
+    let used_percent = (used_tokens as f64 / total_quota_tokens * 100.0).clamp(0.0, 100.0);
     Some(WeeklyRemainingEstimate {
         used_tokens,
         used_percent,
         total_quota_tokens,
         remaining_tokens: (total_quota_tokens - used_tokens as f64).max(0.0),
+        source: "settings_fallback_total_tokens".to_string(),
+        confidence: "low".to_string(),
     })
+}
+
+fn weekly_window_used_tokens(weekly: &ParsedUsageWindow, rows: &[DailyUsageRow]) -> Option<i64> {
+    let reset_at_ms = weekly.reset_at_ms?;
+    let window_seconds = weekly.limit_window_seconds?;
+    let start_ms = reset_at_ms - window_seconds * 1000;
+    Some(
+        rows.iter()
+            .filter(|row| {
+                date_to_epoch_ms(&row.date)
+                    .map(|day_ms| day_ms >= start_ms && day_ms < reset_at_ms)
+                    .unwrap_or(false)
+            })
+            .map(|row| row.totals.text_total_tokens)
+            .sum::<i64>(),
+    )
 }
 
 fn estimate_costs(
     totals: &UsageTotalsMetric,
     price_profiles: &[PriceProfileConfig],
+    active_price_profile_id: Option<&str>,
 ) -> Vec<ApiEquivalentCostEstimate> {
     if totals.total_tokens <= 0 {
         return Vec::new();
@@ -380,14 +500,20 @@ fn estimate_costs(
     } else {
         price_profiles
     };
+    let active_price_profile_id = active_price_profile_id
+        .filter(|id| price_profiles.iter().any(|profile| profile.id == *id))
+        .or_else(|| price_profiles.first().map(|profile| profile.id.as_str()));
 
-    price_profiles
+    let mut costs = price_profiles
         .iter()
         .map(|profile| {
             let total = (totals.uncached_input_tokens as f64 * profile.input_per_million
                 + totals.cached_input_tokens as f64 * profile.cached_input_per_million
                 + totals.output_tokens as f64 * profile.output_per_million)
                 / 1_000_000.0;
+            let active = active_price_profile_id
+                .map(|active_id| active_id == profile.id)
+                .unwrap_or(false);
             ApiEquivalentCostEstimate {
                 profile_id: profile.id.clone(),
                 label: profile.label.clone(),
@@ -395,9 +521,118 @@ fn estimate_costs(
                 cached_input_per_million: profile.cached_input_per_million,
                 output_per_million: profile.output_per_million,
                 total,
+                active,
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    costs.sort_by_key(|cost| !cost.active);
+    costs
+}
+
+fn build_usage_estimate(
+    windows: &[ParsedUsageWindow],
+    rows: &[DailyUsageRow],
+    remaining: &RemainingMetrics,
+    costs: &[ApiEquivalentCostEstimate],
+    config: &MetricConfig,
+) -> UsageEstimate {
+    let mut warnings = Vec::new();
+    if windows.is_empty() {
+        warnings.push(usage_warning(
+            "missing_usage_windows",
+            "Quota window data is not available from the usage endpoint.",
+        ));
+    }
+    if rows.is_empty() {
+        warnings.push(usage_warning(
+            "missing_daily_usage_rows",
+            "Daily token rows are not available from the workspace usage endpoint.",
+        ));
+    }
+    if !config.weekly_quota.enabled {
+        warnings.push(usage_warning(
+            "weekly_quota_disabled",
+            "Weekly token quota estimation is disabled in settings.",
+        ));
+    } else if remaining.weekly_estimate.is_none() {
+        warnings.push(usage_warning(
+            "weekly_quota_unavailable",
+            "Weekly token quota estimation needs a weekly window, matching daily rows, and enough observed tokens or a fallback total.",
+        ));
+    }
+
+    let active_api_equivalent_cost = costs
+        .iter()
+        .find(|cost| cost.active)
+        .or_else(|| costs.first())
+        .cloned();
+    let active_price_profile_id = active_api_equivalent_cost
+        .as_ref()
+        .map(|cost| cost.profile_id.clone());
+    let window_estimates = windows
+        .iter()
+        .map(quota_window_estimate)
+        .collect::<Vec<_>>();
+    let confidence = estimate_confidence(
+        !window_estimates.is_empty(),
+        remaining.weekly_estimate.as_ref(),
+        active_api_equivalent_cost.as_ref(),
+        &warnings,
+    );
+
+    UsageEstimate {
+        confidence,
+        active_price_profile_id,
+        window_estimates,
+        weekly_token_quota: remaining.weekly_estimate.clone(),
+        active_api_equivalent_cost,
+        warnings,
+    }
+}
+
+fn quota_window_estimate(window: &ParsedUsageWindow) -> QuotaWindowEstimate {
+    let remaining_percent = remaining_percent(window.used_percent);
+    let confidence = if window.used_percent.is_some() {
+        "medium"
+    } else {
+        "low"
+    };
+
+    QuotaWindowEstimate {
+        window_key: window.window_key.clone(),
+        used_percent: window.used_percent,
+        remaining_percent,
+        reset_at_ms: window.reset_at_ms,
+        reset_after_seconds: window.reset_after_seconds,
+        limit_window_seconds: window.limit_window_seconds,
+        confidence: confidence.to_string(),
+    }
+}
+
+fn estimate_confidence(
+    has_windows: bool,
+    weekly_estimate: Option<&WeeklyRemainingEstimate>,
+    active_cost: Option<&ApiEquivalentCostEstimate>,
+    warnings: &[UsageEstimateWarning],
+) -> String {
+    if !has_windows
+        || warnings
+            .iter()
+            .any(|warning| warning.warning_key == "missing_daily_usage_rows")
+    {
+        return "low".to_string();
+    }
+    if weekly_estimate.is_some() && active_cost.is_some() {
+        return "medium".to_string();
+    }
+    "low".to_string()
+}
+
+fn usage_warning(warning_key: &str, message: &str) -> UsageEstimateWarning {
+    UsageEstimateWarning {
+        warning_key: warning_key.to_string(),
+        message: message.to_string(),
+    }
 }
 
 fn default_price_profiles() -> Vec<PriceProfileConfig> {
@@ -460,6 +695,12 @@ mod tests {
         assert_eq!(metrics.models[0].model, "gpt-5.5");
         assert_eq!(metrics.models[0].turns, 2);
         assert_eq!(metrics.costs.len(), 3);
+        assert!(metrics.costs[0].active);
+        assert_eq!(metrics.costs[0].profile_id, "gpt-5.5");
+        assert_eq!(
+            metrics.usage_estimate.active_price_profile_id.as_deref(),
+            Some("gpt-5.5")
+        );
     }
 
     #[test]
@@ -499,6 +740,84 @@ mod tests {
         assert_eq!(weekly.used_tokens, 100);
         assert_eq!(weekly.total_quota_tokens, 200.0);
         assert_eq!(weekly.remaining_tokens, 100.0);
+        assert_eq!(weekly.source, "api_used_percent");
+        assert_eq!(weekly.confidence, "medium");
+        assert_eq!(
+            metrics
+                .usage_estimate
+                .weekly_token_quota
+                .as_ref()
+                .map(|estimate| estimate.remaining_tokens),
+            Some(100.0)
+        );
+        assert_eq!(metrics.usage_estimate.window_estimates.len(), 2);
+    }
+
+    #[test]
+    fn uses_active_price_profile_and_weekly_fallback_config() {
+        let reset_at_ms = date_to_epoch_ms("2026-06-18").expect("valid test date");
+        let usage = ParsedEndpointData::WhamUsage {
+            windows: vec![ParsedUsageWindow {
+                window_key: "secondary".to_string(),
+                used_percent: Some(5.0),
+                limit_window_seconds: Some(604_800),
+                reset_at: None,
+                reset_at_ms: Some(reset_at_ms),
+                reset_after_seconds: None,
+            }],
+        };
+        let daily = ParsedEndpointData::DailyWorkspaceUsage {
+            rows: vec![daily_row(
+                "2026-06-17",
+                60,
+                10,
+                30,
+                100,
+                "codex",
+                "gpt-custom",
+            )],
+        };
+        let config = MetricConfig {
+            price_profiles: vec![
+                PriceProfileConfig {
+                    id: "standard".to_string(),
+                    label: "Standard".to_string(),
+                    input_per_million: 10.0,
+                    cached_input_per_million: 1.0,
+                    output_per_million: 20.0,
+                },
+                PriceProfileConfig {
+                    id: "active".to_string(),
+                    label: "Active".to_string(),
+                    input_per_million: 1.0,
+                    cached_input_per_million: 0.1,
+                    output_per_million: 2.0,
+                },
+            ],
+            active_price_profile_id: Some("active".to_string()),
+            weekly_quota: WeeklyQuotaConfig {
+                enabled: true,
+                min_observed_tokens: 500,
+                fallback_total_tokens: Some(1_000.0),
+            },
+        };
+
+        let metrics = derive_dashboard_metrics_with_config(Some(&usage), Some(&daily), &config);
+        let weekly = metrics.remaining.weekly_estimate.expect("weekly estimate");
+
+        assert_eq!(metrics.costs[0].profile_id, "active");
+        assert!(metrics.costs[0].active);
+        assert_eq!(weekly.source, "settings_fallback_total_tokens");
+        assert_eq!(weekly.used_percent, 10.0);
+        assert_eq!(weekly.remaining_tokens, 900.0);
+        assert_eq!(
+            metrics
+                .usage_estimate
+                .active_api_equivalent_cost
+                .as_ref()
+                .map(|cost| cost.profile_id.as_str()),
+            Some("active")
+        );
     }
 
     #[test]

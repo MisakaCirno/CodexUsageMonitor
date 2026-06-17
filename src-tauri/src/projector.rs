@@ -229,6 +229,15 @@ fn project_derived_metrics(
         projection,
         snapshot_id,
         collected_at_ms,
+        "usage_estimate",
+        "usage_estimate",
+        formula_version(metrics, "usage_estimate"),
+        &metrics.usage_estimate,
+    )?;
+    push_metric(
+        projection,
+        snapshot_id,
+        collected_at_ms,
         "formula_set",
         "formula_set",
         metrics.formula_set_version,

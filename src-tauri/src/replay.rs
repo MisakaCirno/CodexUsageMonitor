@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::{
     endpoints,
-    metrics::{self, PriceProfileConfig},
+    metrics::{self, MetricConfig},
     parsers::{self, ParsedEndpointData, ParserWarning},
     projector::{self, EndpointProjectionSource},
     storage,
@@ -55,7 +55,7 @@ struct ParsedEndpointReplay {
 pub fn reproject_snapshot(
     db_path: &Path,
     snapshot_id: &str,
-    price_profiles: &[PriceProfileConfig],
+    metric_config: &MetricConfig,
 ) -> Result<Option<ReprojectSnapshotResult>, String> {
     let Some(detail) = storage::get_snapshot_detail(db_path, snapshot_id)? else {
         return Ok(None);
@@ -107,11 +107,8 @@ pub fn reproject_snapshot(
         .iter()
         .find(|endpoint| endpoint.endpoint_key == endpoints::DAILY_WORKSPACE_USAGE.key)
         .and_then(|endpoint| endpoint.parsed_response.as_ref());
-    let derived_metrics = metrics::derive_dashboard_metrics_with_price_profiles(
-        usage,
-        daily_workspace,
-        price_profiles,
-    );
+    let derived_metrics =
+        metrics::derive_dashboard_metrics_with_config(usage, daily_workspace, metric_config);
     let projection_sources = parsed_endpoints
         .iter()
         .map(|endpoint| EndpointProjectionSource {
@@ -147,7 +144,7 @@ pub fn reproject_snapshot(
 pub fn reproject_all_snapshots(
     db_path: &Path,
     limit: u32,
-    price_profiles: &[PriceProfileConfig],
+    metric_config: &MetricConfig,
 ) -> Result<ReprojectBatchResult, String> {
     let limit = limit.clamp(1, 1000);
     let snapshots = storage::list_snapshots(db_path, limit)?;
@@ -155,7 +152,7 @@ pub fn reproject_all_snapshots(
     let mut missing_snapshot_count = 0;
 
     for snapshot in &snapshots {
-        match reproject_snapshot(db_path, &snapshot.id, price_profiles)? {
+        match reproject_snapshot(db_path, &snapshot.id, metric_config)? {
             Some(result) => results.push(result),
             None => missing_snapshot_count += 1,
         }
@@ -262,7 +259,7 @@ mod tests {
         storage::write_snapshot(&db_path, &snapshot, &samples, &stale_projection)
             .expect("write snapshot");
 
-        let result = reproject_snapshot(&db_path, &snapshot.id, &[])
+        let result = reproject_snapshot(&db_path, &snapshot.id, &MetricConfig::default())
             .expect("reproject")
             .expect("snapshot exists");
 
