@@ -62,6 +62,7 @@ pub fn run() {
             }
             let scheduler_state = app.state::<scheduler::SchedulerState>().inner().clone();
             scheduler::start_if_configured(app.handle().clone(), scheduler_state);
+            tray::refresh_status(app.handle());
             Ok(())
         })
         .on_window_event(tray::handle_window_event)
@@ -110,11 +111,12 @@ fn save_settings(
     let settings_state = settings::save_settings(&app, app_settings)?;
     startup::sync_autostart(&app, &settings_state.settings)?;
     scheduler::configure_with_settings(
-        app,
+        app.clone(),
         scheduler_state.inner().clone(),
         &settings_state.settings,
         false,
     )?;
+    tray::refresh_status(&app);
     Ok(settings_state)
 }
 
@@ -126,11 +128,12 @@ fn reset_settings(
     let settings_state = settings::reset_settings(&app)?;
     startup::sync_autostart(&app, &settings_state.settings)?;
     scheduler::configure_with_settings(
-        app,
+        app.clone(),
         scheduler_state.inner().clone(),
         &settings_state.settings,
         false,
     )?;
+    tray::refresh_status(&app);
     Ok(settings_state)
 }
 
@@ -220,12 +223,19 @@ fn start_scheduler(
     app: tauri::AppHandle,
     state: tauri::State<scheduler::SchedulerState>,
 ) -> Result<scheduler::SchedulerStatus, String> {
-    scheduler::start(app, state.inner().clone())
+    let status = scheduler::start(app.clone(), state.inner().clone())?;
+    tray::refresh_status(&app);
+    Ok(status)
 }
 
 #[tauri::command]
-fn stop_scheduler(state: tauri::State<scheduler::SchedulerState>) -> scheduler::SchedulerStatus {
-    scheduler::stop(state.inner())
+fn stop_scheduler(
+    app: tauri::AppHandle,
+    state: tauri::State<scheduler::SchedulerState>,
+) -> scheduler::SchedulerStatus {
+    let status = scheduler::stop(state.inner());
+    tray::refresh_status(&app);
+    status
 }
 
 #[tauri::command]
@@ -233,7 +243,9 @@ async fn run_scheduler_now(
     app: tauri::AppHandle,
     state: tauri::State<'_, scheduler::SchedulerState>,
 ) -> Result<scheduler::SchedulerRunResult, String> {
-    scheduler::run_now(app, state.inner().clone()).await
+    let result = scheduler::run_now(app.clone(), state.inner().clone()).await;
+    tray::refresh_status(&app);
+    result
 }
 
 pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardResult {

@@ -10,6 +10,7 @@ the same backend commands and scheduler state as the window UI.
 - Reopen and focus the main window from tray interactions.
 - Hide the main window on close instead of terminating the process.
 - Keep the app single-instance so repeated launches reuse the existing process.
+- Show scheduler status and next-run information in the tray menu.
 - Expose tray actions for immediate collection and scheduler start/stop.
 - Provide a real quit path that bypasses close-to-tray interception.
 
@@ -28,6 +29,8 @@ modules.
 
 ```text
 打开窗口
+状态：...
+下次采集：...
 立即采集
 启动自动采集
 停止自动采集
@@ -42,6 +45,11 @@ settings page. The tray does not maintain a separate refresh loop.
 
 `退出` sets a process-local exit flag before calling `app.exit(0)`. Window close
 events only hide the main window while this flag is false.
+
+The status rows are disabled menu items updated from `SchedulerStatus`.
+`立即采集` is disabled while a collection is running. `启动自动采集` is disabled
+when the scheduler is already enabled, and `停止自动采集` is disabled when it is
+not enabled.
 
 ## Window Lifecycle
 

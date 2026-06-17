@@ -14,6 +14,8 @@ use crate::scheduler;
 pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ID: &str = "codex-usage-monitor";
 
+const MENU_STATUS: &str = "status";
+const MENU_NEXT_RUN: &str = "next_run";
 const MENU_SHOW: &str = "show";
 const MENU_REFRESH_NOW: &str = "refresh_now";
 const MENU_START_SCHEDULER: &str = "start_scheduler";
@@ -26,7 +28,12 @@ pub struct AppExitState {
 }
 
 pub struct TrayIconState {
-    _icon: tauri::tray::TrayIcon,
+    icon: tauri::tray::TrayIcon,
+    status_item: MenuItem<tauri::Wry>,
+    next_run_item: MenuItem<tauri::Wry>,
+    refresh_now_item: MenuItem<tauri::Wry>,
+    start_scheduler_item: MenuItem<tauri::Wry>,
+    stop_scheduler_item: MenuItem<tauri::Wry>,
 }
 
 impl AppExitState {
@@ -40,8 +47,12 @@ impl AppExitState {
 }
 
 pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
+    let status_item = MenuItem::with_id(app, MENU_STATUS, "状态：等待采集", false, None::<&str>)?;
+    let next_run_item =
+        MenuItem::with_id(app, MENU_NEXT_RUN, "下次采集：未启用", false, None::<&str>)?;
     let show = MenuItem::with_id(app, MENU_SHOW, "打开窗口", true, None::<&str>)?;
-    let refresh_now = MenuItem::with_id(app, MENU_REFRESH_NOW, "立即采集", true, None::<&str>)?;
+    let refresh_now_item =
+        MenuItem::with_id(app, MENU_REFRESH_NOW, "立即采集", true, None::<&str>)?;
     let start_scheduler_item = MenuItem::with_id(
         app,
         MENU_START_SCHEDULER,
@@ -60,10 +71,12 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
         &[
             &show,
             &separator_a,
-            &refresh_now,
+            &status_item,
+            &next_run_item,
+            &separator_b,
+            &refresh_now_item,
             &start_scheduler_item,
             &stop_scheduler_item,
-            &separator_b,
             &quit,
         ],
     )?;
@@ -98,8 +111,46 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
     }
 
     let icon = builder.build(app)?;
-    app.manage(TrayIconState { _icon: icon });
+    app.manage(TrayIconState {
+        icon,
+        status_item,
+        next_run_item,
+        refresh_now_item,
+        start_scheduler_item,
+        stop_scheduler_item,
+    });
     Ok(())
+}
+
+pub fn refresh_status(app: &tauri::AppHandle) {
+    let Some(tray_state) = app.try_state::<TrayIconState>() else {
+        return;
+    };
+    let Some(scheduler_state) = app.try_state::<scheduler::SchedulerState>() else {
+        return;
+    };
+
+    let scheduler_status = scheduler::status(scheduler_state.inner());
+    let status_text = scheduler_status_text(&scheduler_status);
+    let next_run_text = next_run_text(&scheduler_status);
+    let tooltip = tooltip_text(
+        &status_text,
+        &next_run_text,
+        scheduler_status.last_error.as_deref(),
+    );
+
+    let _ = tray_state.status_item.set_text(&status_text);
+    let _ = tray_state.next_run_item.set_text(&next_run_text);
+    let _ = tray_state
+        .refresh_now_item
+        .set_enabled(!scheduler_status.running);
+    let _ = tray_state
+        .start_scheduler_item
+        .set_enabled(!scheduler_status.enabled && !scheduler_status.running);
+    let _ = tray_state
+        .stop_scheduler_item
+        .set_enabled(scheduler_status.enabled);
+    let _ = tray_state.icon.set_tooltip(Some(tooltip));
 }
 
 pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
@@ -186,14 +237,78 @@ fn run_scheduler_now(app: &tauri::AppHandle) {
 fn start_scheduler(app: &tauri::AppHandle) {
     let state = app.state::<scheduler::SchedulerState>().inner().clone();
     let _ = scheduler::start(app.clone(), state);
+    refresh_status(app);
 }
 
 fn stop_scheduler(app: &tauri::AppHandle) {
     let state = app.state::<scheduler::SchedulerState>();
     let _ = scheduler::stop(state.inner());
+    refresh_status(app);
 }
 
 fn quit_app(app: &tauri::AppHandle) {
     app.state::<AppExitState>().request_exit();
     app.exit(0);
+}
+
+fn scheduler_status_text(status: &scheduler::SchedulerStatus) -> String {
+    if status.running {
+        return "状态：正在采集".to_string();
+    }
+
+    match status.last_success {
+        Some(true) => "状态：上次采集成功".to_string(),
+        Some(false) => "状态：上次采集失败".to_string(),
+        None if status.enabled => "状态：自动采集已启用".to_string(),
+        None => "状态：等待采集".to_string(),
+    }
+}
+
+fn next_run_text(status: &scheduler::SchedulerStatus) -> String {
+    if !status.enabled {
+        return "下次采集：未启用".to_string();
+    }
+
+    match status.next_run_at_ms {
+        Some(next_run_at_ms) => format!("下次采集：{}", relative_time_text(next_run_at_ms)),
+        None => "下次采集：未计划".to_string(),
+    }
+}
+
+fn relative_time_text(timestamp_ms: i64) -> String {
+    let delta_ms = timestamp_ms - crate::now_ms();
+    if delta_ms <= 0 {
+        return "即将开始".to_string();
+    }
+
+    let total_minutes = (delta_ms + 59_999) / 60_000;
+    if total_minutes < 60 {
+        return format!("{total_minutes} 分钟后");
+    }
+
+    let hours = total_minutes / 60;
+    let minutes = total_minutes % 60;
+    if minutes == 0 {
+        format!("{hours} 小时后")
+    } else {
+        format!("{hours} 小时 {minutes} 分钟后")
+    }
+}
+
+fn tooltip_text(status_text: &str, next_run_text: &str, error: Option<&str>) -> String {
+    let mut tooltip = format!("Codex Usage Monitor\n{status_text}\n{next_run_text}");
+    if let Some(error) = error.filter(|error| !error.is_empty()) {
+        tooltip.push('\n');
+        tooltip.push_str(&truncate_tooltip_error(error));
+    }
+    tooltip
+}
+
+fn truncate_tooltip_error(error: &str) -> String {
+    const MAX_ERROR_CHARS: usize = 96;
+    let mut truncated = error.chars().take(MAX_ERROR_CHARS).collect::<String>();
+    if error.chars().count() > MAX_ERROR_CHARS {
+        truncated.push_str("...");
+    }
+    format!("错误：{truncated}")
 }

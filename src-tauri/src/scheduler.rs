@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{settings, storage};
+use crate::{settings, storage, tray};
 
 const RUN_TRIGGER_MANUAL: &str = "manual";
 const RUN_TRIGGER_MANUAL_START: &str = "manual_start";
@@ -130,6 +130,7 @@ fn start_with_settings(
         runtime.last_error = None;
         runtime.generation
     };
+    tray::refresh_status(&app);
 
     let loop_state = state.clone();
     tauri::async_runtime::spawn(async move {
@@ -152,6 +153,7 @@ fn start_with_settings(
             )
             .await;
             schedule_next_run(&loop_state, generation, interval_minutes);
+            tray::refresh_status(&app);
         }
     });
 
@@ -179,6 +181,7 @@ async fn run_collection_once(
         runtime.last_started_at_ms = Some(started_at_ms);
         runtime.last_error = None;
     }
+    tray::refresh_status(&app);
 
     let run_log = start_run_log(&app, trigger, started_at_ms);
     let dashboard = crate::collect_dashboard(&app).await;
@@ -202,6 +205,7 @@ async fn run_collection_once(
         runtime.last_snapshot_id = snapshot_id.clone();
         runtime.last_error = error.clone();
     }
+    tray::refresh_status(&app);
 
     finish_run_log(
         run_log,
