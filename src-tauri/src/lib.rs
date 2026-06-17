@@ -56,6 +56,8 @@ struct CodexDashboardResult {
     usage: EndpointResult,
     daily_workspace: EndpointResult,
     derived_metrics: DerivedDashboardMetrics,
+    snapshot: Option<storage::StoredSnapshotInfo>,
+    storage_error: Option<String>,
     error: Option<String>,
 }
 
@@ -135,7 +137,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             refresh_codex_usage,
             refresh_dashboard,
-            storage_foundation_status
+            storage_foundation_status,
+            list_snapshots,
+            get_snapshot_detail
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Codex Usage Monitor");
@@ -147,14 +151,33 @@ fn storage_foundation_status() -> storage::StorageFoundationStatus {
 }
 
 #[tauri::command]
-async fn refresh_dashboard() -> CodexDashboardResult {
+fn list_snapshots(
+    app: tauri::AppHandle,
+    limit: Option<u32>,
+) -> Result<Vec<storage::SnapshotSummary>, String> {
+    let db_path = storage::database_path(&app)?;
+    storage::list_snapshots(&db_path, limit.unwrap_or(50))
+}
+
+#[tauri::command]
+fn get_snapshot_detail(
+    app: tauri::AppHandle,
+    snapshot_id: String,
+) -> Result<Option<storage::SnapshotDetail>, String> {
+    let db_path = storage::database_path(&app)?;
+    storage::get_snapshot_detail(&db_path, &snapshot_id)
+}
+
+#[tauri::command]
+async fn refresh_dashboard(app: tauri::AppHandle) -> CodexDashboardResult {
     let credentials = read_codex_credentials();
 
     if !matches!(
         credentials.status,
         CredentialStatus::Valid | CredentialStatus::Expired
     ) {
-        return dashboard_from_credentials(
+        return finalize_dashboard(
+            &app,
             &credentials,
             empty_endpoint_result(&WHAM_USAGE, credentials.message.clone()),
             empty_endpoint_result(&DAILY_WORKSPACE_USAGE, credentials.message.clone()),
@@ -166,7 +189,8 @@ async fn refresh_dashboard() -> CodexDashboardResult {
         Some(token) if !token.is_empty() => token,
         _ => {
             let error = Some("Codex OAuth access_token is empty.".to_string());
-            return dashboard_from_credentials(
+            return finalize_dashboard(
+                &app,
                 &credentials,
                 empty_endpoint_result(&WHAM_USAGE, error.clone()),
                 empty_endpoint_result(&DAILY_WORKSPACE_USAGE, error.clone()),
@@ -192,7 +216,7 @@ async fn refresh_dashboard() -> CodexDashboardResult {
     )
     .await;
 
-    dashboard_from_credentials(&credentials, usage, daily_workspace, None)
+    finalize_dashboard(&app, &credentials, usage, daily_workspace, None)
 }
 
 #[tauri::command]
@@ -251,7 +275,8 @@ async fn refresh_codex_usage() -> CodexUsageResult {
     }
 }
 
-fn dashboard_from_credentials(
+fn finalize_dashboard(
+    app: &tauri::AppHandle,
     credentials: &CodexCredentials,
     usage: EndpointResult,
     daily_workspace: EndpointResult,
@@ -262,7 +287,7 @@ fn dashboard_from_credentials(
         daily_workspace.parsed_response.as_ref(),
     );
 
-    CodexDashboardResult {
+    let mut result = CodexDashboardResult {
         success: usage.ok && daily_workspace.ok,
         queried_at: now_ms(),
         credential_status: credentials.status,
@@ -274,7 +299,115 @@ fn dashboard_from_credentials(
         usage,
         daily_workspace,
         derived_metrics,
+        snapshot: None,
+        storage_error: None,
         error,
+    };
+
+    persist_dashboard_snapshot(app, credentials, &mut result);
+    result
+}
+
+fn persist_dashboard_snapshot(
+    app: &tauri::AppHandle,
+    credentials: &CodexCredentials,
+    result: &mut CodexDashboardResult,
+) {
+    let db_path = match storage::database_path(app) {
+        Ok(path) => path,
+        Err(error) => {
+            result.storage_error = Some(error);
+            return;
+        }
+    };
+
+    let snapshot_id = storage::next_id("snapshot", result.queried_at);
+    let snapshot = storage::NewSnapshot {
+        id: snapshot_id.clone(),
+        collected_at_ms: result.queried_at,
+        account_id: credentials.account_id.clone(),
+        credential_status: credential_status_key(credentials.status).to_string(),
+        overall_status: dashboard_overall_status(result).to_string(),
+        created_at_ms: now_ms(),
+    };
+
+    let samples = match endpoint_samples_for_snapshot(&snapshot_id, result.queried_at, result) {
+        Ok(samples) => samples,
+        Err(error) => {
+            result.storage_error = Some(error);
+            return;
+        }
+    };
+
+    match storage::write_snapshot(&db_path, &snapshot, &samples) {
+        Ok(info) => result.snapshot = Some(info),
+        Err(error) => result.storage_error = Some(error),
+    }
+}
+
+fn endpoint_samples_for_snapshot(
+    snapshot_id: &str,
+    collected_at_ms: i64,
+    result: &CodexDashboardResult,
+) -> Result<Vec<storage::NewEndpointSample>, String> {
+    Ok(vec![
+        endpoint_sample_for_result(snapshot_id, collected_at_ms, &result.usage)?,
+        endpoint_sample_for_result(snapshot_id, collected_at_ms, &result.daily_workspace)?,
+    ])
+}
+
+fn endpoint_sample_for_result(
+    snapshot_id: &str,
+    collected_at_ms: i64,
+    endpoint: &EndpointResult,
+) -> Result<storage::NewEndpointSample, String> {
+    let raw_json = endpoint
+        .raw_response
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| {
+            format!(
+                "Failed to serialize raw response for endpoint '{}': {error}",
+                endpoint.key
+            )
+        })?;
+
+    Ok(storage::NewEndpointSample {
+        id: storage::next_id(&format!("sample-{}", endpoint.key), collected_at_ms),
+        snapshot_id: snapshot_id.to_string(),
+        endpoint_key: endpoint.key.clone(),
+        method: endpoint.method.clone(),
+        url: endpoint.endpoint.clone(),
+        status_code: endpoint.status,
+        duration_ms: endpoint.duration_ms,
+        ok: endpoint.ok,
+        raw_json,
+        error: endpoint.error.clone(),
+        parser_name: endpoint.parser_name.clone(),
+        parser_version: endpoint.parser_version,
+        schema_hash: None,
+        collected_at_ms,
+    })
+}
+
+fn dashboard_overall_status(result: &CodexDashboardResult) -> &'static str {
+    if result.usage.ok && result.daily_workspace.ok {
+        "success"
+    } else if result.usage.ok || result.daily_workspace.ok {
+        "partial_failure"
+    } else {
+        "failure"
+    }
+}
+
+fn credential_status_key(status: CredentialStatus) -> &'static str {
+    match status {
+        CredentialStatus::Valid => "valid",
+        CredentialStatus::Expired => "expired",
+        CredentialStatus::NotFound => "not_found",
+        CredentialStatus::ParseError => "parse_error",
+        CredentialStatus::Unsupported => "unsupported",
     }
 }
 

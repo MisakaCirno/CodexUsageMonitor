@@ -2,6 +2,8 @@
 -- Target database: SQLite.
 -- Raw JSON is intentionally stored next to normalized fields so historical data
 -- can be reprocessed when upstream response shapes or local parsers change.
+-- Runtime SnapshotStore v1 currently creates snapshots and endpoint_samples.
+-- The remaining tables are planned next-phase normalized/derived storage.
 
 PRAGMA foreign_keys = ON;
 
@@ -132,4 +134,3 @@ CREATE TABLE IF NOT EXISTS derived_metric_snapshots (
   PRIMARY KEY (snapshot_id, metric_key, formula_name, formula_version),
   FOREIGN KEY (snapshot_id) REFERENCES snapshots(id) ON DELETE CASCADE
 );
-

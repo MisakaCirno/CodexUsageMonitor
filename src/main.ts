@@ -87,7 +87,15 @@ type DashboardResult = {
   usage: EndpointResult;
   dailyWorkspace: EndpointResult;
   derivedMetrics: DerivedDashboardMetrics;
+  snapshot: StoredSnapshotInfo | null;
+  storageError: string | null;
   error: string | null;
+};
+
+type StoredSnapshotInfo = {
+  id: string;
+  databasePath: string;
+  endpointSampleCount: number;
 };
 
 type DerivedDashboardMetrics = {
@@ -334,7 +342,12 @@ function renderDashboard(result: DashboardResult): void {
   const derived = result.derivedMetrics;
   const recentRows = dailyRows.slice(-derived.recentWindowDays);
 
-  refreshStatusNode.textContent = `${formatDateTime(result.queriedAt)} · ${result.success ? "请求成功" : "部分失败"}`;
+  const storageStatus = result.storageError
+    ? "存储失败"
+    : result.snapshot
+      ? `已缓存 ${result.snapshot.endpointSampleCount} 条`
+      : "未缓存";
+  refreshStatusNode.textContent = `${formatDateTime(result.queriedAt)} · ${result.success ? "请求成功" : "部分失败"} · ${storageStatus}`;
   endpointHealthNode.innerHTML = renderEndpointHealth(result);
   quotaSectionNode.innerHTML = quotaWindows.length
     ? quotaWindows.map((window) => renderQuotaCard(window)).join("")

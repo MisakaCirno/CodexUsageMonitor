@@ -23,10 +23,13 @@ response. This is the foundation for history, reports, and parser reprocessing.
 
 The schema draft is in [storage-schema.sql](./storage-schema.sql).
 
-Primary tables:
+Runtime v1 currently creates and writes:
 
 - `snapshots`
 - `endpoint_samples`
+
+Planned tables for later phases:
+
 - `usage_windows`
 - `daily_usage_rows`
 - `daily_client_rows`
@@ -44,12 +47,28 @@ Store both forms:
 This allows the app to reparse historical samples when upstream responses drift
 or parser versions improve.
 
+## Current Implementation
+
+Current code lives in [storage.rs](../../src-tauri/src/storage.rs).
+
+Implemented in v1:
+
+- Resolve database path in the Tauri app data directory.
+- Allow development override through `CODEX_USAGE_MONITOR_DB_PATH`.
+- Initialize SQLite schema for `snapshots` and `endpoint_samples`.
+- Write one snapshot per `refresh_dashboard` call.
+- Write one endpoint sample per collected endpoint.
+- Preserve raw JSON as text.
+- Expose minimal query commands:
+  - `list_snapshots`
+  - `get_snapshot_detail`
+
+Dashboard refresh is not blocked by storage failure. If writing fails, the
+dashboard still returns live API data and includes `storageError`.
+
 ## Future Work
 
-- Choose SQLite implementation approach:
-  - Rust `rusqlite`
-  - Tauri SQL plugin
-- Add migrations with schema version tracking.
-- Implement write path for raw `endpoint_samples` first.
+- Add migrations beyond `PRAGMA user_version`.
 - Add structured table writes only after parser output is stable.
-
+- Persist parser warnings.
+- Persist selected derived metric snapshots with formula versions.
