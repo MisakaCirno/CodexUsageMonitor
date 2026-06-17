@@ -77,6 +77,7 @@ project mind map and module documents.
 ## Reviews
 
 - [MVP Readiness Review](docs/reviews/mvp-readiness.md)
+- [Installed App QA](docs/reviews/installed-app-qa.md)
 
 ## Next
 

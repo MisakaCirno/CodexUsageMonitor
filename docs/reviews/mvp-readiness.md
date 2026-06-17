@@ -108,8 +108,8 @@ care about.
 
 4. Installed app QA
 
-   Install the NSIS build locally and verify startup, tray, scheduler, settings,
-   autostart, data paths, and uninstall behavior.
+   Follow [Installed App QA](./installed-app-qa.md) to verify startup, tray,
+   scheduler, settings, autostart, data paths, and uninstall behavior.
 
 5. Report and history refinements
 
@@ -128,4 +128,3 @@ The MVP is ready when:
 - Settings can recover from path and scheduler mistakes.
 - Release smoke and installed-app QA both pass.
 - README and architecture docs describe the current product accurately.
-
