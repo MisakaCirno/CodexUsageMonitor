@@ -6,6 +6,7 @@ mod migrations;
 mod parsers;
 mod projector;
 mod replay;
+mod report_export;
 mod scheduler;
 mod settings;
 mod startup;
@@ -83,7 +84,8 @@ pub fn run() {
             list_snapshots,
             list_collection_runs,
             get_snapshot_detail,
-            get_usage_report
+            get_usage_report,
+            export_usage_report
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Codex Usage Monitor");
@@ -216,6 +218,28 @@ fn get_usage_report(
             top_n: top_n.unwrap_or(10),
         },
     )
+}
+
+#[tauri::command]
+fn export_usage_report(
+    app: tauri::AppHandle,
+    format: String,
+    from_date: Option<String>,
+    to_date: Option<String>,
+    top_n: Option<u32>,
+) -> Result<report_export::UsageReportExport, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    let report = storage::get_usage_report(
+        &db_path,
+        storage::UsageReportQuery {
+            from_date,
+            to_date,
+            top_n: top_n.unwrap_or(10),
+        },
+    )?;
+
+    report_export::export_usage_report(&report, &format)
 }
 
 #[tauri::command]

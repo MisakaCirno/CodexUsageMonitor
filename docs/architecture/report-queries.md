@@ -12,6 +12,7 @@ reports.
 - Return top client and model aggregates.
 - Return latest quota window values from stored `wham_usage` projections.
 - Return collection health stats from stored snapshots.
+- Export report results as Markdown or CSV.
 
 ## Non-Responsibilities
 
@@ -51,6 +52,7 @@ tie-breaker.
 
 ```text
 get_usage_report(fromDate?: string, toDate?: string, topN?: number)
+export_usage_report(format: "markdown" | "csv", fromDate?: string, toDate?: string, topN?: number)
 ```
 
 The command resolves the effective database path from SettingsStore and returns:
@@ -69,10 +71,24 @@ Date filters apply to usage dates, not snapshot collection timestamps.
 
 `topN` applies to client and model aggregate lists and is clamped to 1-100.
 
+`export_usage_report` uses the same query parameters and returns:
+
+```text
+file_name
+mime_type
+content
+```
+
+Markdown export is meant for human-readable notes and reviews. CSV export is a
+single multi-section table with `section` identifying daily, client, model, and
+usage window rows.
+
 ## Current Implementation
 
-Current code lives in [storage.rs](../../src-tauri/src/storage.rs).
+Current query code lives in [storage.rs](../../src-tauri/src/storage.rs).
+Current export formatting code lives in
+[report_export.rs](../../src-tauri/src/report_export.rs).
 
-The implementation currently stays in `storage.rs` because it is still a thin
-set of SQLite read queries. If reporting grows export formats, saved report
-presets, or more formulas, split it into a dedicated Rust module.
+The read queries currently stay in `storage.rs` because they are still thin
+SQLite queries over structured projection tables. Export formatting is split
+out so Markdown/CSV concerns do not leak into storage reads.

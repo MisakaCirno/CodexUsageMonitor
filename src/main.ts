@@ -347,6 +347,14 @@ type UsageReport = {
   modelTotals: ReportModelUsageTotal[];
 };
 
+type UsageReportExport = {
+  fileName: string;
+  mimeType: string;
+  content: string;
+};
+
+type UsageReportExportFormat = "markdown" | "csv";
+
 type UsageReportRange = {
   fromDate: string | null;
   toDate: string | null;
@@ -634,6 +642,8 @@ app.innerHTML = `
               <input id="report-top" type="number" min="1" max="100" value="10" />
             </label>
             <button id="report-refresh" type="button">刷新报表</button>
+            <button id="report-export-md" type="button" class="secondary-button">导出 Markdown</button>
+            <button id="report-export-csv" type="button" class="secondary-button">导出 CSV</button>
           </div>
         </div>
 
@@ -870,6 +880,8 @@ const reportFromInput = document.querySelector<HTMLInputElement>("#report-from")
 const reportToInput = document.querySelector<HTMLInputElement>("#report-to")!;
 const reportTopInput = document.querySelector<HTMLInputElement>("#report-top")!;
 const reportRefreshButton = document.querySelector<HTMLButtonElement>("#report-refresh")!;
+const reportExportMarkdownButton = document.querySelector<HTMLButtonElement>("#report-export-md")!;
+const reportExportCsvButton = document.querySelector<HTMLButtonElement>("#report-export-csv")!;
 const reportStatusNode = document.querySelector<HTMLElement>("#report-status")!;
 const reportSummaryNode = document.querySelector<HTMLElement>("#report-summary")!;
 const reportDailySubtitleNode = document.querySelector<HTMLElement>("#report-daily-subtitle")!;
@@ -941,6 +953,14 @@ historyReprojectAllButton.addEventListener("click", () => {
 
 reportRefreshButton.addEventListener("click", () => {
   void refreshReport();
+});
+
+reportExportMarkdownButton.addEventListener("click", () => {
+  void exportReport("markdown");
+});
+
+reportExportCsvButton.addEventListener("click", () => {
+  void exportReport("csv");
 });
 
 settingsFormNode.addEventListener("submit", (event) => {
@@ -1156,8 +1176,7 @@ async function reprojectRecentSnapshots(): Promise<void> {
 }
 
 async function refreshReport(): Promise<void> {
-  reportRefreshButton.disabled = true;
-  reportStatusNode.textContent = "正在读取";
+  setReportBusy(true, "正在读取");
 
   try {
     const report = await invoke<UsageReport>("get_usage_report", {
@@ -1183,7 +1202,27 @@ async function refreshReport(): Promise<void> {
     reportClientPanelNode.innerHTML = "";
     reportModelPanelNode.innerHTML = "";
   } finally {
-    reportRefreshButton.disabled = false;
+    setReportBusy(false);
+  }
+}
+
+async function exportReport(format: UsageReportExportFormat): Promise<void> {
+  const label = format === "markdown" ? "Markdown" : "CSV";
+  setReportBusy(true, `正在导出 ${label}`);
+
+  try {
+    const exported = await invoke<UsageReportExport>("export_usage_report", {
+      format,
+      fromDate: normalizedInputValue(reportFromInput.value),
+      toDate: normalizedInputValue(reportToInput.value),
+      topN: Number(reportTopInput.value) || 10
+    });
+    downloadReportExport(exported);
+    reportStatusNode.textContent = `已导出 ${exported.fileName} · ${formatBytes(exported.content.length)}`;
+  } catch (error) {
+    reportStatusNode.textContent = `导出失败：${formatError(error)}`;
+  } finally {
+    setReportBusy(false);
   }
 }
 
@@ -1306,6 +1345,13 @@ function setLoading(loading: boolean): void {
   refreshButton.disabled = loading;
   refreshButton.textContent = loading ? "刷新中..." : "刷新";
   refreshStatusNode.textContent = loading ? "正在请求两个接口" : "就绪";
+}
+
+function setReportBusy(busy: boolean, status?: string): void {
+  reportRefreshButton.disabled = busy;
+  reportExportMarkdownButton.disabled = busy;
+  reportExportCsvButton.disabled = busy;
+  if (status) reportStatusNode.textContent = status;
 }
 
 function renderDashboard(result: DashboardResult): void {
@@ -2809,6 +2855,20 @@ function formatBytes(bytes: number): string {
   return `${value.toLocaleString("zh-CN", {
     maximumFractionDigits: unitIndex === 0 ? 0 : 1
   })} ${units[unitIndex]}`;
+}
+
+function downloadReportExport(exported: UsageReportExport): void {
+  const blob = new Blob([exported.content], { type: exported.mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = exported.fileName;
+  link.style.display = "none";
+
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function formatError(error: unknown): string {
