@@ -682,6 +682,31 @@ pub fn finish_collection_run(
     }
 }
 
+pub fn mark_unfinished_collection_runs_abandoned(
+    db_path: &Path,
+    finished_at_ms: i64,
+    error: &str,
+) -> Result<i64, String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+
+    connection
+        .execute(
+            r#"
+            UPDATE collection_runs
+            SET
+              finished_at_ms = ?1,
+              success = 0,
+              snapshot_id = NULL,
+              error = ?2
+            WHERE finished_at_ms IS NULL
+            "#,
+            params![finished_at_ms, error],
+        )
+        .map(|count| count as i64)
+        .map_err(|error| format!("Failed to mark unfinished collection runs abandoned: {error}"))
+}
+
 pub fn replace_snapshot_projection(
     db_path: &Path,
     snapshot_id: &str,
@@ -2054,6 +2079,72 @@ mod tests {
         assert_eq!(runs[0].finished_at_ms, Some(1_800_000_000_500));
         assert_eq!(runs[0].success, Some(false));
         assert_eq!(runs[0].error.as_deref(), Some("network unavailable"));
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn marks_unfinished_collection_runs_abandoned() {
+        let db_path = temp_database_path("collection-runs-abandoned-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+        start_collection_run(
+            &db_path,
+            &NewCollectionRun {
+                id: "run-unfinished".to_string(),
+                trigger: "scheduled".to_string(),
+                started_at_ms: 1_800_000_000_000,
+                created_at_ms: 1_800_000_000_001,
+            },
+        )
+        .expect("start unfinished run");
+        start_collection_run(
+            &db_path,
+            &NewCollectionRun {
+                id: "run-finished".to_string(),
+                trigger: "manual".to_string(),
+                started_at_ms: 1_800_000_000_100,
+                created_at_ms: 1_800_000_000_101,
+            },
+        )
+        .expect("start finished run");
+        finish_collection_run(
+            &db_path,
+            "run-finished",
+            &CollectionRunFinish {
+                finished_at_ms: 1_800_000_000_500,
+                success: true,
+                snapshot_id: None,
+                error: None,
+            },
+        )
+        .expect("finish run");
+
+        let recovered = mark_unfinished_collection_runs_abandoned(
+            &db_path,
+            1_800_000_000_900,
+            "previous app session ended before this collection finished",
+        )
+        .expect("mark abandoned");
+        let runs = list_collection_runs(&db_path, 10).expect("list runs");
+        let unfinished = runs
+            .iter()
+            .find(|run| run.id == "run-unfinished")
+            .expect("unfinished run");
+        let finished = runs
+            .iter()
+            .find(|run| run.id == "run-finished")
+            .expect("finished run");
+
+        assert_eq!(recovered, 1);
+        assert_eq!(unfinished.finished_at_ms, Some(1_800_000_000_900));
+        assert_eq!(unfinished.success, Some(false));
+        assert_eq!(
+            unfinished.error.as_deref(),
+            Some("previous app session ended before this collection finished")
+        );
+        assert_eq!(finished.finished_at_ms, Some(1_800_000_000_500));
+        assert_eq!(finished.success, Some(true));
+        assert!(finished.error.is_none());
 
         let _ = fs::remove_file(db_path);
     }

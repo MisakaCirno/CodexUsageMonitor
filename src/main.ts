@@ -472,6 +472,8 @@ type SchedulerStatus = {
   lastSuccess: boolean | null;
   lastSnapshotId: string | null;
   lastError: string | null;
+  recoveredUnfinishedRunCount: number;
+  lastRecoveryError: string | null;
 };
 
 type SchedulerRunResult = {
@@ -1595,6 +1597,14 @@ function renderSchedulerStatus(status: SchedulerStatus, runResult?: SchedulerRun
       <div>
         <dt>last_error</dt>
         <dd>${escapeHtml(status.lastError ?? "-")}</dd>
+      </div>
+      <div>
+        <dt>recovered_unfinished_runs</dt>
+        <dd>${formatNumber(status.recoveredUnfinishedRunCount)}</dd>
+      </div>
+      <div>
+        <dt>last_recovery_error</dt>
+        <dd>${escapeHtml(status.lastRecoveryError ?? "-")}</dd>
       </div>
     </dl>
     ${runResult ? `

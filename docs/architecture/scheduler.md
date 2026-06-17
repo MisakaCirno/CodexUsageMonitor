@@ -12,6 +12,8 @@ by manual refresh so snapshots, parsing, metrics, and storage stay identical.
 - Expose Tauri commands for status, start, stop, and run-now actions.
 - Prevent overlapping scheduled/manual scheduler runs.
 - Write collection run logs for started and finished collection attempts.
+- Mark unfinished collection run logs from a previous app session as abandoned
+  on startup.
 
 ## Non-Responsibilities
 
@@ -65,6 +67,8 @@ next_run_at_ms
 last_success
 last_snapshot_id
 last_error
+recovered_unfinished_run_count
+last_recovery_error
 ```
 
 `start_scheduler` loads saved settings and starts the scheduler if
@@ -104,6 +108,12 @@ Collection result status is derived from the dashboard collection result:
 
 Run log write failures are intentionally ignored by the scheduler so observability
 does not block the primary collection path.
+
+On startup, the scheduler asks storage to mark any `collection_runs` rows with a
+missing `finished_at_ms` as failed. This handles app crashes, forced process
+termination, or machine shutdown during collection. The recovery only runs when
+the effective database file already exists, so a fresh app launch does not create
+a database just for recovery bookkeeping.
 
 ## Current Implementation
 

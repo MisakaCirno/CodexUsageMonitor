@@ -62,6 +62,7 @@ pub fn run() {
                 startup::hide_initial_window_if_needed(app.handle(), &app_settings);
             }
             let scheduler_state = app.state::<scheduler::SchedulerState>().inner().clone();
+            scheduler::recover_unfinished_runs(app.handle(), &scheduler_state);
             scheduler::start_if_configured(app.handle().clone(), scheduler_state);
             tray::refresh_status(app.handle());
             Ok(())

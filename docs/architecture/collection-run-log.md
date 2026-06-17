@@ -14,6 +14,7 @@ snapshot it produced.
 - Expose recent run records through a Tauri command for later UI/reporting.
 - Prune old run records with the same `history_retention_days` cutoff used by
   snapshot history.
+- Recover unfinished records left by a previous app session.
 
 ## Non-Responsibilities
 
@@ -51,6 +52,16 @@ scheduled
 
 `snapshot_id` is nullable because failed collection attempts may not produce a
 snapshot.
+
+`finished_at_ms`, `success`, and `error` are nullable while a run is in progress.
+If the app exits before a run finishes, startup recovery updates the row with:
+
+```text
+finished_at_ms = startup recovery time
+success = false
+snapshot_id = NULL
+error = "Collection run was left unfinished by a previous app session."
+```
 
 ## Tauri Commands
 

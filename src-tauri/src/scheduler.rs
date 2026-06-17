@@ -11,6 +11,7 @@ const RUN_TRIGGER_MANUAL: &str = "manual";
 const RUN_TRIGGER_MANUAL_START: &str = "manual_start";
 const RUN_TRIGGER_STARTUP: &str = "startup";
 const RUN_TRIGGER_SCHEDULED: &str = "scheduled";
+const ABANDONED_RUN_ERROR: &str = "Collection run was left unfinished by a previous app session.";
 
 #[derive(Clone, Default)]
 pub struct SchedulerState {
@@ -30,6 +31,8 @@ struct SchedulerRuntime {
     last_success: Option<bool>,
     last_snapshot_id: Option<String>,
     last_error: Option<String>,
+    recovered_unfinished_run_count: u64,
+    last_recovery_error: Option<String>,
 }
 
 struct CollectionRunLog {
@@ -51,6 +54,8 @@ pub struct SchedulerStatus {
     pub last_success: Option<bool>,
     pub last_snapshot_id: Option<String>,
     pub last_error: Option<String>,
+    pub recovered_unfinished_run_count: u64,
+    pub last_recovery_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,6 +87,22 @@ pub fn start_if_configured(app: tauri::AppHandle, state: SchedulerState) {
             .collect_on_startup
             .then_some(RUN_TRIGGER_STARTUP);
         let _ = start_with_settings(app, state, &app_settings, immediate_trigger);
+    }
+}
+
+pub fn recover_unfinished_runs(app: &tauri::AppHandle, state: &SchedulerState) {
+    let result = recover_unfinished_runs_inner(app);
+    let mut runtime = state.inner.lock().expect("scheduler state poisoned");
+    match result {
+        Ok(recovered_count) => {
+            runtime.recovered_unfinished_run_count = runtime
+                .recovered_unfinished_run_count
+                .saturating_add(recovered_count.max(0) as u64);
+            runtime.last_recovery_error = None;
+        }
+        Err(error) => {
+            runtime.last_recovery_error = Some(error);
+        }
     }
 }
 
@@ -158,6 +179,20 @@ fn start_with_settings(
     });
 
     Ok(status(&state))
+}
+
+fn recover_unfinished_runs_inner(app: &tauri::AppHandle) -> Result<i64, String> {
+    let app_settings = settings::load_settings(app)?;
+    let db_path = settings::resolve_database_path(app, &app_settings)?;
+    if !db_path.exists() {
+        return Ok(0);
+    }
+
+    storage::mark_unfinished_collection_runs_abandoned(
+        &db_path,
+        crate::now_ms(),
+        ABANDONED_RUN_ERROR,
+    )
 }
 
 async fn run_collection_once(
@@ -289,6 +324,8 @@ fn status_from_runtime(runtime: &SchedulerRuntime) -> SchedulerStatus {
         last_success: runtime.last_success,
         last_snapshot_id: runtime.last_snapshot_id.clone(),
         last_error: runtime.last_error.clone(),
+        recovered_unfinished_run_count: runtime.recovered_unfinished_run_count,
+        last_recovery_error: runtime.last_recovery_error.clone(),
     }
 }
 
