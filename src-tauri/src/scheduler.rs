@@ -1,10 +1,16 @@
 use serde::Serialize;
 use std::{
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use crate::settings;
+use crate::{settings, storage};
+
+const RUN_TRIGGER_MANUAL: &str = "manual";
+const RUN_TRIGGER_MANUAL_START: &str = "manual_start";
+const RUN_TRIGGER_STARTUP: &str = "startup";
+const RUN_TRIGGER_SCHEDULED: &str = "scheduled";
 
 #[derive(Clone, Default)]
 pub struct SchedulerState {
@@ -24,6 +30,11 @@ struct SchedulerRuntime {
     last_success: Option<bool>,
     last_snapshot_id: Option<String>,
     last_error: Option<String>,
+}
+
+struct CollectionRunLog {
+    db_path: PathBuf,
+    run_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -67,7 +78,10 @@ pub fn start_if_configured(app: tauri::AppHandle, state: SchedulerState) {
         return;
     };
     if app_settings.auto_refresh_enabled {
-        let _ = configure_with_settings(app, state, &app_settings, app_settings.collect_on_startup);
+        let immediate_trigger = app_settings
+            .collect_on_startup
+            .then_some(RUN_TRIGGER_STARTUP);
+        let _ = start_with_settings(app, state, &app_settings, immediate_trigger);
     }
 }
 
@@ -78,7 +92,8 @@ pub fn configure_with_settings(
     run_immediately: bool,
 ) -> Result<SchedulerStatus, String> {
     if app_settings.auto_refresh_enabled {
-        start_with_settings(app, state, app_settings, run_immediately)
+        let immediate_trigger = run_immediately.then_some(RUN_TRIGGER_MANUAL_START);
+        start_with_settings(app, state, app_settings, immediate_trigger)
     } else {
         Ok(stop(&state))
     }
@@ -96,14 +111,14 @@ pub async fn run_now(
     app: tauri::AppHandle,
     state: SchedulerState,
 ) -> Result<SchedulerRunResult, String> {
-    run_collection_once(app, state, None).await
+    run_collection_once(app, state, None, RUN_TRIGGER_MANUAL).await
 }
 
 fn start_with_settings(
     app: tauri::AppHandle,
     state: SchedulerState,
     app_settings: &settings::AppSettings,
-    run_immediately: bool,
+    immediate_trigger: Option<&'static str>,
 ) -> Result<SchedulerStatus, String> {
     let interval_minutes = app_settings.auto_refresh_interval_minutes.clamp(1, 24 * 60);
     let generation = {
@@ -118,8 +133,9 @@ fn start_with_settings(
 
     let loop_state = state.clone();
     tauri::async_runtime::spawn(async move {
-        if run_immediately {
-            let _ = run_collection_once(app.clone(), loop_state.clone(), Some(generation)).await;
+        if let Some(trigger) = immediate_trigger {
+            let _ = run_collection_once(app.clone(), loop_state.clone(), Some(generation), trigger)
+                .await;
         }
 
         loop {
@@ -128,7 +144,13 @@ fn start_with_settings(
                 break;
             }
 
-            let _ = run_collection_once(app.clone(), loop_state.clone(), Some(generation)).await;
+            let _ = run_collection_once(
+                app.clone(),
+                loop_state.clone(),
+                Some(generation),
+                RUN_TRIGGER_SCHEDULED,
+            )
+            .await;
             schedule_next_run(&loop_state, generation, interval_minutes);
         }
     });
@@ -140,6 +162,7 @@ async fn run_collection_once(
     app: tauri::AppHandle,
     state: SchedulerState,
     generation: Option<u64>,
+    trigger: &str,
 ) -> Result<SchedulerRunResult, String> {
     let started_at_ms = crate::now_ms();
     {
@@ -157,6 +180,7 @@ async fn run_collection_once(
         runtime.last_error = None;
     }
 
+    let run_log = start_run_log(&app, trigger, started_at_ms);
     let dashboard = crate::collect_dashboard(&app).await;
     let finished_at_ms = crate::now_ms();
     let snapshot_id = dashboard
@@ -179,6 +203,14 @@ async fn run_collection_once(
         runtime.last_error = error.clone();
     }
 
+    finish_run_log(
+        run_log,
+        finished_at_ms,
+        success,
+        snapshot_id.clone(),
+        error.clone(),
+    );
+
     Ok(SchedulerRunResult {
         started_at_ms,
         finished_at_ms,
@@ -186,6 +218,46 @@ async fn run_collection_once(
         snapshot_id,
         error,
     })
+}
+
+fn start_run_log(
+    app: &tauri::AppHandle,
+    trigger: &str,
+    started_at_ms: i64,
+) -> Option<CollectionRunLog> {
+    let app_settings = settings::load_settings(app).ok()?;
+    let db_path = settings::resolve_database_path(app, &app_settings).ok()?;
+    let run_id = storage::next_id("run", started_at_ms);
+    let run = storage::NewCollectionRun {
+        id: run_id.clone(),
+        trigger: trigger.to_string(),
+        started_at_ms,
+        created_at_ms: crate::now_ms(),
+    };
+
+    storage::start_collection_run(&db_path, &run)
+        .ok()
+        .map(|_| CollectionRunLog { db_path, run_id })
+}
+
+fn finish_run_log(
+    run_log: Option<CollectionRunLog>,
+    finished_at_ms: i64,
+    success: bool,
+    snapshot_id: Option<String>,
+    error: Option<String>,
+) {
+    let Some(run_log) = run_log else {
+        return;
+    };
+
+    let finish = storage::CollectionRunFinish {
+        finished_at_ms,
+        success,
+        snapshot_id,
+        error,
+    };
+    let _ = storage::finish_collection_run(&run_log.db_path, &run_log.run_id, &finish);
 }
 
 fn is_generation_enabled(state: &SchedulerState, generation: u64) -> bool {

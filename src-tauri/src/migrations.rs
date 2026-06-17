@@ -1,13 +1,13 @@
 use rusqlite::Connection;
 
-pub const LATEST_SCHEMA_VERSION: u16 = 2;
+pub const LATEST_SCHEMA_VERSION: u16 = 3;
 
 struct Migration {
     version: u16,
     sql: &'static str,
 }
 
-const MIGRATIONS: [Migration; 2] = [
+const MIGRATIONS: [Migration; 3] = [
     Migration {
         version: 1,
         sql: r#"
@@ -148,6 +148,28 @@ CREATE TABLE IF NOT EXISTS derived_metric_snapshots (
 );
 "#,
     },
+    Migration {
+        version: 3,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS collection_runs (
+  id TEXT PRIMARY KEY,
+  trigger TEXT NOT NULL,
+  started_at_ms INTEGER NOT NULL,
+  finished_at_ms INTEGER,
+  success INTEGER,
+  snapshot_id TEXT,
+  error TEXT,
+  created_at_ms INTEGER NOT NULL,
+  FOREIGN KEY (snapshot_id) REFERENCES snapshots(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_collection_runs_started_at
+  ON collection_runs (started_at_ms);
+
+CREATE INDEX IF NOT EXISTS idx_collection_runs_trigger_started_at
+  ON collection_runs (trigger, started_at_ms);
+"#,
+    },
 ];
 
 pub fn migrate(connection: &Connection) -> Result<(), String> {
@@ -208,10 +230,11 @@ mod tests {
         assert!(table_exists(&connection, "endpoint_samples"));
         assert!(table_exists(&connection, "usage_windows"));
         assert!(table_exists(&connection, "derived_metric_snapshots"));
+        assert!(table_exists(&connection, "collection_runs"));
     }
 
     #[test]
-    fn migrates_v1_database_to_v2_schema() {
+    fn migrates_v1_database_to_latest_schema() {
         let connection = Connection::open_in_memory().expect("in-memory database");
         connection
             .execute_batch(MIGRATIONS[0].sql)
@@ -220,10 +243,11 @@ mod tests {
 
         migrate(&connection).expect("migrate");
 
-        assert_eq!(user_version(&connection), Ok(2));
+        assert_eq!(user_version(&connection), Ok(LATEST_SCHEMA_VERSION));
         assert!(table_exists(&connection, "snapshots"));
         assert!(table_exists(&connection, "usage_windows"));
         assert!(table_exists(&connection, "parser_warnings"));
+        assert!(table_exists(&connection, "collection_runs"));
     }
 
     #[test]

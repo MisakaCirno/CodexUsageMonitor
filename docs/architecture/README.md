@@ -29,6 +29,7 @@ mindmap
     Storage
       Schema Migrations
       Snapshot Store
+      Collection Run Log
       Raw Endpoint Samples
       Structured Parsed Rows
       Parser Warnings
@@ -68,6 +69,7 @@ mindmap
 - Storage
   - [Schema Migrations](./schema-migrations.md)
   - [Snapshot Store](./snapshot-store.md)
+  - [Collection Run Log](./collection-run-log.md)
   - [SQLite Schema Draft](./storage-schema.sql)
 - Product Surfaces
   - [Frontend Boundary](./frontend-boundary.md)

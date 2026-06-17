@@ -13,9 +13,10 @@ pub const DEFAULT_DATABASE_FILE_NAME: &str = "codex-usage-monitor.sqlite3";
 
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-const PLANNED_TABLES: [&str; 8] = [
+const PLANNED_TABLES: [&str; 9] = [
     "snapshots",
     "endpoint_samples",
+    "collection_runs",
     "usage_windows",
     "daily_usage_rows",
     "daily_client_rows",
@@ -166,6 +167,35 @@ pub struct RetentionPruneResult {
     pub retention_days: u32,
     pub cutoff_collected_at_ms: i64,
     pub deleted_snapshots: i64,
+}
+
+#[derive(Debug)]
+pub struct NewCollectionRun {
+    pub id: String,
+    pub trigger: String,
+    pub started_at_ms: i64,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug)]
+pub struct CollectionRunFinish {
+    pub finished_at_ms: i64,
+    pub success: bool,
+    pub snapshot_id: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionRunRecord {
+    pub id: String,
+    pub trigger: String,
+    pub started_at_ms: i64,
+    pub finished_at_ms: Option<i64>,
+    pub success: Option<bool>,
+    pub snapshot_id: Option<String>,
+    pub error: Option<String>,
+    pub created_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -508,6 +538,66 @@ pub fn write_snapshot(
         database_path: db_path.display().to_string(),
         endpoint_sample_count: endpoint_samples.len(),
     })
+}
+
+pub fn start_collection_run(db_path: &Path, run: &NewCollectionRun) -> Result<(), String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+
+    connection
+        .execute(
+            r#"
+            INSERT INTO collection_runs (
+              id,
+              trigger,
+              started_at_ms,
+              finished_at_ms,
+              success,
+              snapshot_id,
+              error,
+              created_at_ms
+            ) VALUES (?1, ?2, ?3, NULL, NULL, NULL, NULL, ?4)
+            "#,
+            params![&run.id, &run.trigger, run.started_at_ms, run.created_at_ms],
+        )
+        .map(|_| ())
+        .map_err(|error| format!("Failed to insert collection run: {error}"))
+}
+
+pub fn finish_collection_run(
+    db_path: &Path,
+    run_id: &str,
+    finish: &CollectionRunFinish,
+) -> Result<(), String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+
+    let updated = connection
+        .execute(
+            r#"
+            UPDATE collection_runs
+            SET
+              finished_at_ms = ?1,
+              success = ?2,
+              snapshot_id = ?3,
+              error = ?4
+            WHERE id = ?5
+            "#,
+            params![
+                finish.finished_at_ms,
+                finish.success,
+                &finish.snapshot_id,
+                &finish.error,
+                run_id
+            ],
+        )
+        .map_err(|error| format!("Failed to finish collection run '{run_id}': {error}"))?;
+
+    if updated == 1 {
+        Ok(())
+    } else {
+        Err(format!("Collection run '{run_id}' was not found."))
+    }
 }
 
 pub fn replace_snapshot_projection(
@@ -898,6 +988,40 @@ pub fn list_snapshots(db_path: &Path, limit: u32) -> Result<Vec<SnapshotSummary>
         .map_err(|error| format!("Failed to query snapshots: {error}"))?;
 
     collect_rows(rows, "snapshot list")
+}
+
+pub fn list_collection_runs(
+    db_path: &Path,
+    limit: u32,
+) -> Result<Vec<CollectionRunRecord>, String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+    let limit = i64::from(limit.clamp(1, 500));
+
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT
+              id,
+              trigger,
+              started_at_ms,
+              finished_at_ms,
+              success,
+              snapshot_id,
+              error,
+              created_at_ms
+            FROM collection_runs
+            ORDER BY started_at_ms DESC, created_at_ms DESC
+            LIMIT ?1
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare collection run list query: {error}"))?;
+
+    let rows = statement
+        .query_map(params![limit], collection_run_from_row)
+        .map_err(|error| format!("Failed to query collection runs: {error}"))?;
+
+    collect_rows(rows, "collection runs")
 }
 
 pub fn get_snapshot_detail(
@@ -1503,6 +1627,19 @@ fn snapshot_summary_from_row(row: &Row<'_>) -> rusqlite::Result<SnapshotSummary>
     })
 }
 
+fn collection_run_from_row(row: &Row<'_>) -> rusqlite::Result<CollectionRunRecord> {
+    Ok(CollectionRunRecord {
+        id: row.get(0)?,
+        trigger: row.get(1)?,
+        started_at_ms: row.get(2)?,
+        finished_at_ms: row.get(3)?,
+        success: row.get(4)?,
+        snapshot_id: row.get(5)?,
+        error: row.get(6)?,
+        created_at_ms: row.get(7)?,
+    })
+}
+
 fn endpoint_sample_from_row(row: &Row<'_>) -> rusqlite::Result<EndpointSampleRecord> {
     let status_code: Option<i64> = row.get(5)?;
 
@@ -1703,11 +1840,48 @@ mod tests {
     fn foundation_status_tracks_raw_response_storage_tables() {
         let status = foundation_status();
 
-        assert_eq!(status.schema_version, 2);
+        assert_eq!(status.schema_version, 3);
         assert_eq!(status.raw_response_format_version, 1);
         assert!(status.planned_tables.contains(&"snapshots"));
         assert!(status.planned_tables.contains(&"endpoint_samples"));
+        assert!(status.planned_tables.contains(&"collection_runs"));
         assert!(status.planned_tables.contains(&"parser_warnings"));
+    }
+
+    #[test]
+    fn writes_finishes_and_lists_collection_runs() {
+        let db_path = temp_database_path("collection-runs-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+        let run = NewCollectionRun {
+            id: "run-test".to_string(),
+            trigger: "manual".to_string(),
+            started_at_ms: 1_800_000_000_000,
+            created_at_ms: 1_800_000_000_001,
+        };
+
+        start_collection_run(&db_path, &run).expect("start run");
+        finish_collection_run(
+            &db_path,
+            "run-test",
+            &CollectionRunFinish {
+                finished_at_ms: 1_800_000_000_500,
+                success: false,
+                snapshot_id: None,
+                error: Some("network unavailable".to_string()),
+            },
+        )
+        .expect("finish run");
+
+        let runs = list_collection_runs(&db_path, 10).expect("list runs");
+
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].id, "run-test");
+        assert_eq!(runs[0].trigger, "manual");
+        assert_eq!(runs[0].finished_at_ms, Some(1_800_000_000_500));
+        assert_eq!(runs[0].success, Some(false));
+        assert_eq!(runs[0].error.as_deref(), Some("network unavailable"));
+
+        let _ = fs::remove_file(db_path);
     }
 
     #[test]

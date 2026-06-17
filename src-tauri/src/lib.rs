@@ -79,6 +79,7 @@ pub fn run() {
             reproject_snapshot,
             reproject_all_snapshots,
             list_snapshots,
+            list_collection_runs,
             get_snapshot_detail,
             get_usage_report
         ])
@@ -163,6 +164,16 @@ fn list_snapshots(
     let app_settings = settings::load_settings(&app)?;
     let db_path = settings::resolve_database_path(&app, &app_settings)?;
     storage::list_snapshots(&db_path, limit.unwrap_or(50))
+}
+
+#[tauri::command]
+fn list_collection_runs(
+    app: tauri::AppHandle,
+    limit: Option<u32>,
+) -> Result<Vec<storage::CollectionRunRecord>, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    storage::list_collection_runs(&db_path, limit.unwrap_or(50))
 }
 
 #[tauri::command]

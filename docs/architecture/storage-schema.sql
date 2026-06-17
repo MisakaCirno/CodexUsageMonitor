@@ -1,13 +1,13 @@
--- Codex Usage Monitor storage schema draft v2.
+-- Codex Usage Monitor storage schema draft v3.
 -- Target database: SQLite.
 -- Raw JSON is intentionally stored next to normalized fields so historical data
 -- can be reprocessed when upstream response shapes or local parsers change.
--- Runtime SnapshotStore v2 creates raw, normalized, warning, and derived
--- metric tables.
+-- Runtime SnapshotStore v3 creates raw, normalized, warning, derived metric,
+-- and collection run log tables.
 -- Runtime migrations live in src-tauri/src/migrations.rs.
 
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 
 CREATE TABLE IF NOT EXISTS snapshots (
   id TEXT PRIMARY KEY,
@@ -44,6 +44,24 @@ CREATE INDEX IF NOT EXISTS idx_endpoint_samples_snapshot
 
 CREATE INDEX IF NOT EXISTS idx_endpoint_samples_key_time
   ON endpoint_samples (endpoint_key, collected_at_ms);
+
+CREATE TABLE IF NOT EXISTS collection_runs (
+  id TEXT PRIMARY KEY,
+  trigger TEXT NOT NULL,
+  started_at_ms INTEGER NOT NULL,
+  finished_at_ms INTEGER,
+  success INTEGER,
+  snapshot_id TEXT,
+  error TEXT,
+  created_at_ms INTEGER NOT NULL,
+  FOREIGN KEY (snapshot_id) REFERENCES snapshots(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_collection_runs_started_at
+  ON collection_runs (started_at_ms);
+
+CREATE INDEX IF NOT EXISTS idx_collection_runs_trigger_started_at
+  ON collection_runs (trigger, started_at_ms);
 
 CREATE TABLE IF NOT EXISTS usage_windows (
   snapshot_id TEXT NOT NULL,

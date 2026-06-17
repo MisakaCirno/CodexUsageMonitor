@@ -11,6 +11,7 @@ by manual refresh so snapshots, parsing, metrics, and storage stay identical.
 - Restart or stop the interval when settings are saved.
 - Expose Tauri commands for status, start, stop, and run-now actions.
 - Prevent overlapping scheduled/manual scheduler runs.
+- Write collection run logs for started and finished collection attempts.
 
 ## Non-Responsibilities
 
@@ -18,6 +19,7 @@ by manual refresh so snapshots, parsing, metrics, and storage stay identical.
 - Sending endpoint requests directly.
 - Parsing endpoint responses.
 - Writing snapshots or structured projection rows directly.
+- Owning the collection run log schema.
 - Rendering tray, settings, or status UI.
 - Persisting scheduler runtime state across app restarts.
 
@@ -75,6 +77,16 @@ cancelled.
 `run_scheduler_now` performs one collection through the scheduler guard. It can
 be used by a tray menu or debug UI without enabling the periodic loop.
 
+Each accepted collection attempt writes a `collection_runs` record. The trigger
+is one of:
+
+```text
+manual
+manual_start
+startup
+scheduled
+```
+
 ## Runtime Model
 
 The scheduler uses a generation counter. Every start or stop increments the
@@ -89,6 +101,9 @@ Collection result status is derived from the dashboard collection result:
 - `last_snapshot_id` is copied from the saved dashboard snapshot when storage
   succeeds.
 - `last_error` stores collection or storage error text for the latest run.
+
+Run log write failures are intentionally ignored by the scheduler so observability
+does not block the primary collection path.
 
 ## Current Implementation
 
