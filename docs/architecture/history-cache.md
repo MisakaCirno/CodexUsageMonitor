@@ -36,9 +36,28 @@ Use a table plus detail panel:
   - warnings
   - derived metrics
 
+## Current Implementation
+
+Current history commands:
+
+- `list_snapshots`
+- `get_snapshot_detail`
+
+`get_snapshot_detail` returns:
+
+- snapshot metadata
+- raw endpoint samples
+- projected usage windows
+- projected daily usage rows
+- projected daily client rows
+- projected daily model rows
+- parser warnings
+- derived metric snapshots
+
+The frontend history page displays structured projection data before raw JSON so
+normal inspection does not require expanding full endpoint responses.
+
 ## Future Work
 
-- Implement SQLite-backed snapshot list query.
-- Implement endpoint sample detail query.
+- Add trend/report queries backed by structured tables.
 - Add export path for report generation.
-

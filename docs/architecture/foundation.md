@@ -41,11 +41,15 @@ ApiClient
 SnapshotStore
   -> creates one snapshot per collection batch
   -> stores raw endpoint samples
-  -> later stores parsed rows and derived metric snapshots
+  -> stores parsed rows and derived metric snapshots
 
 Parser
   -> turns raw JSON into structured rows
   -> emits warnings instead of failing hard on missing optional fields
+
+SnapshotProjector
+  -> maps parsed data into durable structured tables
+  -> maps parser warnings and derived metrics into versioned records
 
 DerivedMetricEngine
   -> computes local metrics from parsed rows
@@ -61,8 +65,9 @@ Codex auth.json
   -> ApiClient
   -> Snapshot + Endpoint Samples
   -> Parser
-  -> Structured Usage Rows
   -> Derived Metrics
+  -> SnapshotProjector
+  -> Structured Usage Rows + Metric Snapshots
   -> UI / History / Reports
 ```
 
@@ -120,6 +125,7 @@ Parsed from `wham_usage`.
 | `window_key` | text | `primary` or `secondary` |
 | `used_percent` | real nullable | Direct API field |
 | `limit_window_seconds` | integer nullable | Direct API field |
+| `reset_at` | integer nullable | Direct API field |
 | `reset_at_ms` | integer nullable | Normalized from API epoch |
 | `reset_after_seconds` | integer nullable | Direct API field when present |
 | `parser_version` | integer | Parser version used |
@@ -209,5 +215,5 @@ This keeps collection useful even when ChatGPT backend responses drift.
 4. Add storage schema document and `SnapshotStore` interface.
 5. Add SQLite implementation for raw snapshots.
 6. Add structured parsed tables.
-7. Add history view backed by stored snapshots.
-
+7. Add `SnapshotProjector`.
+8. Add history view backed by stored snapshots.

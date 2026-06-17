@@ -19,6 +19,7 @@ mindmap
       API Client
     Data Processing
       Parser Contract
+      Snapshot Projector
       Derived Metric Engine
     Storage
       Snapshot Store
@@ -46,6 +47,7 @@ mindmap
   - [API Client](./api-client.md)
 - Data Processing
   - [Parser Contract](./parser-contract.md)
+  - [Snapshot Projector](./snapshot-projector.md)
   - [Derived Metric Engine](./derived-metric-engine.md)
 - Storage
   - [Snapshot Store](./snapshot-store.md)
@@ -68,4 +70,3 @@ Each major module should have a Markdown document that answers:
 
 If a module grows enough to need sub-pages, keep the top-level module document as
 the index and link sub-pages from there.
-

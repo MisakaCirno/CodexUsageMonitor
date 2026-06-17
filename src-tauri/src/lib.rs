@@ -1,6 +1,7 @@
 mod endpoints;
 mod metrics;
 mod parsers;
+mod projector;
 mod storage;
 
 use endpoints::{core_endpoints, EndpointDefinition, DAILY_WORKSPACE_USAGE, WHAM_USAGE};
@@ -339,7 +340,41 @@ fn persist_dashboard_snapshot(
         }
     };
 
-    match storage::write_snapshot(&db_path, &snapshot, &samples) {
+    let [usage_sample, daily_workspace_sample] = samples.as_slice() else {
+        result.storage_error = Some(format!(
+            "Expected 2 endpoint samples, got {}.",
+            samples.len()
+        ));
+        return;
+    };
+
+    let projection = match projector::project_snapshot(
+        &snapshot_id,
+        result.queried_at,
+        &[
+            projector::EndpointProjectionSource {
+                endpoint_sample_id: &usage_sample.id,
+                parser_version: result.usage.parser_version,
+                parsed_response: result.usage.parsed_response.as_ref(),
+                parser_warnings: &result.usage.parser_warnings,
+            },
+            projector::EndpointProjectionSource {
+                endpoint_sample_id: &daily_workspace_sample.id,
+                parser_version: result.daily_workspace.parser_version,
+                parsed_response: result.daily_workspace.parsed_response.as_ref(),
+                parser_warnings: &result.daily_workspace.parser_warnings,
+            },
+        ],
+        &result.derived_metrics,
+    ) {
+        Ok(projection) => projection,
+        Err(error) => {
+            result.storage_error = Some(error);
+            return;
+        }
+    };
+
+    match storage::write_snapshot(&db_path, &snapshot, &samples, &projection) {
         Ok(info) => result.snapshot = Some(info),
         Err(error) => result.storage_error = Some(error),
     }

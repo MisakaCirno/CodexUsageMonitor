@@ -78,7 +78,6 @@ display formatting in TypeScript.
 
 ## Future Work
 
-- Decide which metrics are computed on read and which are persisted per
-  snapshot.
-- Add durable metric storage after `SnapshotStore` is implemented.
+- Add chart/report query APIs that can read persisted metric snapshots.
+- Add metric replay when formula versions change.
 - Add 5-hour token estimate after enough local snapshots exist.

@@ -23,13 +23,10 @@ response. This is the foundation for history, reports, and parser reprocessing.
 
 The schema draft is in [storage-schema.sql](./storage-schema.sql).
 
-Runtime v1 currently creates and writes:
+Runtime v2 currently creates and writes:
 
 - `snapshots`
 - `endpoint_samples`
-
-Planned tables for later phases:
-
 - `usage_windows`
 - `daily_usage_rows`
 - `daily_client_rows`
@@ -63,12 +60,18 @@ Implemented in v1:
   - `list_snapshots`
   - `get_snapshot_detail`
 
+Implemented in v2:
+
+- Initialize SQLite schema for structured parser and derived metric tables.
+- Write structured projection rows in the same transaction as raw samples.
+- Store parser warnings.
+- Store selected derived metric snapshots with formula versions.
+
 Dashboard refresh is not blocked by storage failure. If writing fails, the
 dashboard still returns live API data and includes `storageError`.
 
 ## Future Work
 
 - Add migrations beyond `PRAGMA user_version`.
-- Add structured table writes only after parser output is stable.
-- Persist parser warnings.
-- Persist selected derived metric snapshots with formula versions.
+- Add replay commands for historical raw samples.
+- Add chart/report query APIs backed by structured tables.

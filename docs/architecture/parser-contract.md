@@ -80,3 +80,5 @@ Examples:
 
 The history database should persist warnings in `parser_warnings`.
 
+`SnapshotProjector` is responsible for that persistence. The parser only emits
+warnings; it does not open the database or choose storage keys.

@@ -7,7 +7,7 @@ use std::{
 };
 use tauri::Manager;
 
-pub const STORAGE_SCHEMA_VERSION: u16 = 1;
+pub const STORAGE_SCHEMA_VERSION: u16 = 2;
 pub const RAW_RESPONSE_FORMAT_VERSION: u16 = 1;
 pub const DEFAULT_DATABASE_FILE_NAME: &str = "codex-usage-monitor.sqlite3";
 const DATABASE_PATH_ENV: &str = "CODEX_USAGE_MONITOR_DB_PATH";
@@ -27,7 +27,7 @@ const PLANNED_TABLES: [&str; 8] = [
 
 const SCHEMA_SQL: &str = r#"
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 
 CREATE TABLE IF NOT EXISTS snapshots (
   id TEXT PRIMARY KEY,
@@ -64,6 +64,102 @@ CREATE INDEX IF NOT EXISTS idx_endpoint_samples_snapshot
 
 CREATE INDEX IF NOT EXISTS idx_endpoint_samples_key_time
   ON endpoint_samples (endpoint_key, collected_at_ms);
+
+CREATE TABLE IF NOT EXISTS usage_windows (
+  snapshot_id TEXT NOT NULL,
+  endpoint_sample_id TEXT NOT NULL,
+  window_key TEXT NOT NULL,
+  used_percent REAL,
+  limit_window_seconds INTEGER,
+  reset_at INTEGER,
+  reset_at_ms INTEGER,
+  reset_after_seconds INTEGER,
+  parser_version INTEGER NOT NULL,
+  PRIMARY KEY (snapshot_id, window_key),
+  FOREIGN KEY (snapshot_id) REFERENCES snapshots(id) ON DELETE CASCADE,
+  FOREIGN KEY (endpoint_sample_id) REFERENCES endpoint_samples(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS daily_usage_rows (
+  snapshot_id TEXT NOT NULL,
+  endpoint_sample_id TEXT NOT NULL,
+  usage_date TEXT NOT NULL,
+  users INTEGER NOT NULL DEFAULT 0,
+  threads INTEGER NOT NULL DEFAULT 0,
+  turns INTEGER NOT NULL DEFAULT 0,
+  credits REAL NOT NULL DEFAULT 0,
+  uncached_text_input_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_text_input_tokens INTEGER NOT NULL DEFAULT 0,
+  text_output_tokens INTEGER NOT NULL DEFAULT 0,
+  text_total_tokens INTEGER NOT NULL DEFAULT 0,
+  parser_version INTEGER NOT NULL,
+  PRIMARY KEY (snapshot_id, usage_date),
+  FOREIGN KEY (snapshot_id) REFERENCES snapshots(id) ON DELETE CASCADE,
+  FOREIGN KEY (endpoint_sample_id) REFERENCES endpoint_samples(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_usage_rows_date
+  ON daily_usage_rows (usage_date);
+
+CREATE TABLE IF NOT EXISTS daily_client_rows (
+  snapshot_id TEXT NOT NULL,
+  endpoint_sample_id TEXT NOT NULL,
+  usage_date TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  users INTEGER NOT NULL DEFAULT 0,
+  threads INTEGER NOT NULL DEFAULT 0,
+  turns INTEGER NOT NULL DEFAULT 0,
+  credits REAL NOT NULL DEFAULT 0,
+  uncached_text_input_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_text_input_tokens INTEGER NOT NULL DEFAULT 0,
+  text_output_tokens INTEGER NOT NULL DEFAULT 0,
+  text_total_tokens INTEGER NOT NULL DEFAULT 0,
+  parser_version INTEGER NOT NULL,
+  PRIMARY KEY (snapshot_id, usage_date, client_id),
+  FOREIGN KEY (snapshot_id) REFERENCES snapshots(id) ON DELETE CASCADE,
+  FOREIGN KEY (endpoint_sample_id) REFERENCES endpoint_samples(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS daily_model_rows (
+  snapshot_id TEXT NOT NULL,
+  endpoint_sample_id TEXT NOT NULL,
+  usage_date TEXT NOT NULL,
+  model TEXT NOT NULL,
+  users INTEGER NOT NULL DEFAULT 0,
+  threads INTEGER NOT NULL DEFAULT 0,
+  turns INTEGER NOT NULL DEFAULT 0,
+  credits REAL NOT NULL DEFAULT 0,
+  parser_version INTEGER NOT NULL,
+  PRIMARY KEY (snapshot_id, usage_date, model),
+  FOREIGN KEY (snapshot_id) REFERENCES snapshots(id) ON DELETE CASCADE,
+  FOREIGN KEY (endpoint_sample_id) REFERENCES endpoint_samples(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS parser_warnings (
+  id TEXT PRIMARY KEY,
+  endpoint_sample_id TEXT NOT NULL,
+  parser_name TEXT NOT NULL,
+  parser_version INTEGER NOT NULL,
+  warning_key TEXT NOT NULL,
+  message TEXT NOT NULL,
+  json_path TEXT,
+  created_at_ms INTEGER NOT NULL,
+  FOREIGN KEY (endpoint_sample_id) REFERENCES endpoint_samples(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_parser_warnings_sample
+  ON parser_warnings (endpoint_sample_id);
+
+CREATE TABLE IF NOT EXISTS derived_metric_snapshots (
+  snapshot_id TEXT NOT NULL,
+  metric_key TEXT NOT NULL,
+  metric_value_json TEXT NOT NULL,
+  formula_name TEXT NOT NULL,
+  formula_version INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (snapshot_id, metric_key, formula_name, formula_version),
+  FOREIGN KEY (snapshot_id) REFERENCES snapshots(id) ON DELETE CASCADE
+);
 "#;
 
 #[derive(Debug, Serialize)]
@@ -101,6 +197,97 @@ pub struct NewEndpointSample {
     pub parser_version: u16,
     pub schema_hash: Option<String>,
     pub collected_at_ms: i64,
+}
+
+#[derive(Debug, Default)]
+pub struct NewSnapshotProjection {
+    pub usage_windows: Vec<NewUsageWindow>,
+    pub daily_usage_rows: Vec<NewDailyUsageRow>,
+    pub daily_client_rows: Vec<NewDailyClientRow>,
+    pub daily_model_rows: Vec<NewDailyModelRow>,
+    pub parser_warnings: Vec<NewParserWarning>,
+    pub derived_metric_snapshots: Vec<NewDerivedMetricSnapshot>,
+}
+
+#[derive(Debug)]
+pub struct NewUsageWindow {
+    pub snapshot_id: String,
+    pub endpoint_sample_id: String,
+    pub window_key: String,
+    pub used_percent: Option<f64>,
+    pub limit_window_seconds: Option<i64>,
+    pub reset_at: Option<i64>,
+    pub reset_at_ms: Option<i64>,
+    pub reset_after_seconds: Option<i64>,
+    pub parser_version: u16,
+}
+
+#[derive(Debug)]
+pub struct NewDailyUsageRow {
+    pub snapshot_id: String,
+    pub endpoint_sample_id: String,
+    pub usage_date: String,
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+    pub uncached_text_input_tokens: i64,
+    pub cached_text_input_tokens: i64,
+    pub text_output_tokens: i64,
+    pub text_total_tokens: i64,
+    pub parser_version: u16,
+}
+
+#[derive(Debug)]
+pub struct NewDailyClientRow {
+    pub snapshot_id: String,
+    pub endpoint_sample_id: String,
+    pub usage_date: String,
+    pub client_id: String,
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+    pub uncached_text_input_tokens: i64,
+    pub cached_text_input_tokens: i64,
+    pub text_output_tokens: i64,
+    pub text_total_tokens: i64,
+    pub parser_version: u16,
+}
+
+#[derive(Debug)]
+pub struct NewDailyModelRow {
+    pub snapshot_id: String,
+    pub endpoint_sample_id: String,
+    pub usage_date: String,
+    pub model: String,
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+    pub parser_version: u16,
+}
+
+#[derive(Debug)]
+pub struct NewParserWarning {
+    pub id: String,
+    pub endpoint_sample_id: String,
+    pub parser_name: String,
+    pub parser_version: u16,
+    pub warning_key: String,
+    pub message: String,
+    pub json_path: Option<String>,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug)]
+pub struct NewDerivedMetricSnapshot {
+    pub snapshot_id: String,
+    pub metric_key: String,
+    pub metric_value_json: String,
+    pub formula_name: String,
+    pub formula_version: u16,
+    pub created_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -144,9 +331,107 @@ pub struct EndpointSampleRecord {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UsageWindowRecord {
+    pub snapshot_id: String,
+    pub endpoint_sample_id: String,
+    pub endpoint_key: String,
+    pub window_key: String,
+    pub used_percent: Option<f64>,
+    pub limit_window_seconds: Option<i64>,
+    pub reset_at: Option<i64>,
+    pub reset_at_ms: Option<i64>,
+    pub reset_after_seconds: Option<i64>,
+    pub parser_version: u16,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyUsageRowRecord {
+    pub snapshot_id: String,
+    pub endpoint_sample_id: String,
+    pub endpoint_key: String,
+    pub usage_date: String,
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+    pub uncached_text_input_tokens: i64,
+    pub cached_text_input_tokens: i64,
+    pub text_output_tokens: i64,
+    pub text_total_tokens: i64,
+    pub parser_version: u16,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyClientRowRecord {
+    pub snapshot_id: String,
+    pub endpoint_sample_id: String,
+    pub endpoint_key: String,
+    pub usage_date: String,
+    pub client_id: String,
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+    pub uncached_text_input_tokens: i64,
+    pub cached_text_input_tokens: i64,
+    pub text_output_tokens: i64,
+    pub text_total_tokens: i64,
+    pub parser_version: u16,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyModelRowRecord {
+    pub snapshot_id: String,
+    pub endpoint_sample_id: String,
+    pub endpoint_key: String,
+    pub usage_date: String,
+    pub model: String,
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+    pub parser_version: u16,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParserWarningRecord {
+    pub id: String,
+    pub endpoint_sample_id: String,
+    pub endpoint_key: String,
+    pub parser_name: String,
+    pub parser_version: u16,
+    pub warning_key: String,
+    pub message: String,
+    pub json_path: Option<String>,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DerivedMetricSnapshotRecord {
+    pub snapshot_id: String,
+    pub metric_key: String,
+    pub metric_value_json: String,
+    pub formula_name: String,
+    pub formula_version: u16,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SnapshotDetail {
     pub snapshot: SnapshotSummary,
     pub endpoint_samples: Vec<EndpointSampleRecord>,
+    pub usage_windows: Vec<UsageWindowRecord>,
+    pub daily_usage_rows: Vec<DailyUsageRowRecord>,
+    pub daily_client_rows: Vec<DailyClientRowRecord>,
+    pub daily_model_rows: Vec<DailyModelRowRecord>,
+    pub parser_warnings: Vec<ParserWarningRecord>,
+    pub derived_metric_snapshots: Vec<DerivedMetricSnapshotRecord>,
 }
 
 pub fn foundation_status() -> StorageFoundationStatus {
@@ -178,6 +463,7 @@ pub fn write_snapshot(
     db_path: &Path,
     snapshot: &NewSnapshot,
     endpoint_samples: &[NewEndpointSample],
+    projection: &NewSnapshotProjection,
 ) -> Result<StoredSnapshotInfo, String> {
     let mut connection = open_database(db_path)?;
     initialize_schema(&connection)?;
@@ -254,6 +540,8 @@ pub fn write_snapshot(
             })?;
     }
 
+    insert_projection(&transaction, projection)?;
+
     transaction
         .commit()
         .map_err(|error| format!("Failed to commit snapshot transaction: {error}"))?;
@@ -263,6 +551,283 @@ pub fn write_snapshot(
         database_path: db_path.display().to_string(),
         endpoint_sample_count: endpoint_samples.len(),
     })
+}
+
+fn insert_projection(
+    transaction: &rusqlite::Transaction<'_>,
+    projection: &NewSnapshotProjection,
+) -> Result<(), String> {
+    insert_usage_windows(transaction, &projection.usage_windows)?;
+    insert_daily_usage_rows(transaction, &projection.daily_usage_rows)?;
+    insert_daily_client_rows(transaction, &projection.daily_client_rows)?;
+    insert_daily_model_rows(transaction, &projection.daily_model_rows)?;
+    insert_parser_warnings(transaction, &projection.parser_warnings)?;
+    insert_derived_metric_snapshots(transaction, &projection.derived_metric_snapshots)?;
+    Ok(())
+}
+
+fn insert_usage_windows(
+    transaction: &rusqlite::Transaction<'_>,
+    rows: &[NewUsageWindow],
+) -> Result<(), String> {
+    for row in rows {
+        transaction
+            .execute(
+                r#"
+                INSERT OR REPLACE INTO usage_windows (
+                  snapshot_id,
+                  endpoint_sample_id,
+                  window_key,
+                  used_percent,
+                  limit_window_seconds,
+                  reset_at,
+                  reset_at_ms,
+                  reset_after_seconds,
+                  parser_version
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "#,
+                params![
+                    &row.snapshot_id,
+                    &row.endpoint_sample_id,
+                    &row.window_key,
+                    row.used_percent,
+                    row.limit_window_seconds,
+                    row.reset_at,
+                    row.reset_at_ms,
+                    row.reset_after_seconds,
+                    i64::from(row.parser_version)
+                ],
+            )
+            .map_err(|error| {
+                format!(
+                    "Failed to insert usage window '{}': {error}",
+                    row.window_key
+                )
+            })?;
+    }
+
+    Ok(())
+}
+
+fn insert_daily_usage_rows(
+    transaction: &rusqlite::Transaction<'_>,
+    rows: &[NewDailyUsageRow],
+) -> Result<(), String> {
+    for row in rows {
+        transaction
+            .execute(
+                r#"
+                INSERT OR REPLACE INTO daily_usage_rows (
+                  snapshot_id,
+                  endpoint_sample_id,
+                  usage_date,
+                  users,
+                  threads,
+                  turns,
+                  credits,
+                  uncached_text_input_tokens,
+                  cached_text_input_tokens,
+                  text_output_tokens,
+                  text_total_tokens,
+                  parser_version
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                "#,
+                params![
+                    &row.snapshot_id,
+                    &row.endpoint_sample_id,
+                    &row.usage_date,
+                    row.users,
+                    row.threads,
+                    row.turns,
+                    row.credits,
+                    row.uncached_text_input_tokens,
+                    row.cached_text_input_tokens,
+                    row.text_output_tokens,
+                    row.text_total_tokens,
+                    i64::from(row.parser_version)
+                ],
+            )
+            .map_err(|error| {
+                format!(
+                    "Failed to insert daily usage row '{}': {error}",
+                    row.usage_date
+                )
+            })?;
+    }
+
+    Ok(())
+}
+
+fn insert_daily_client_rows(
+    transaction: &rusqlite::Transaction<'_>,
+    rows: &[NewDailyClientRow],
+) -> Result<(), String> {
+    for row in rows {
+        transaction
+            .execute(
+                r#"
+                INSERT OR REPLACE INTO daily_client_rows (
+                  snapshot_id,
+                  endpoint_sample_id,
+                  usage_date,
+                  client_id,
+                  users,
+                  threads,
+                  turns,
+                  credits,
+                  uncached_text_input_tokens,
+                  cached_text_input_tokens,
+                  text_output_tokens,
+                  text_total_tokens,
+                  parser_version
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                "#,
+                params![
+                    &row.snapshot_id,
+                    &row.endpoint_sample_id,
+                    &row.usage_date,
+                    &row.client_id,
+                    row.users,
+                    row.threads,
+                    row.turns,
+                    row.credits,
+                    row.uncached_text_input_tokens,
+                    row.cached_text_input_tokens,
+                    row.text_output_tokens,
+                    row.text_total_tokens,
+                    i64::from(row.parser_version)
+                ],
+            )
+            .map_err(|error| {
+                format!(
+                    "Failed to insert daily client row '{}:{}': {error}",
+                    row.usage_date, row.client_id
+                )
+            })?;
+    }
+
+    Ok(())
+}
+
+fn insert_daily_model_rows(
+    transaction: &rusqlite::Transaction<'_>,
+    rows: &[NewDailyModelRow],
+) -> Result<(), String> {
+    for row in rows {
+        transaction
+            .execute(
+                r#"
+                INSERT OR REPLACE INTO daily_model_rows (
+                  snapshot_id,
+                  endpoint_sample_id,
+                  usage_date,
+                  model,
+                  users,
+                  threads,
+                  turns,
+                  credits,
+                  parser_version
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "#,
+                params![
+                    &row.snapshot_id,
+                    &row.endpoint_sample_id,
+                    &row.usage_date,
+                    &row.model,
+                    row.users,
+                    row.threads,
+                    row.turns,
+                    row.credits,
+                    i64::from(row.parser_version)
+                ],
+            )
+            .map_err(|error| {
+                format!(
+                    "Failed to insert daily model row '{}:{}': {error}",
+                    row.usage_date, row.model
+                )
+            })?;
+    }
+
+    Ok(())
+}
+
+fn insert_parser_warnings(
+    transaction: &rusqlite::Transaction<'_>,
+    rows: &[NewParserWarning],
+) -> Result<(), String> {
+    for row in rows {
+        transaction
+            .execute(
+                r#"
+                INSERT INTO parser_warnings (
+                  id,
+                  endpoint_sample_id,
+                  parser_name,
+                  parser_version,
+                  warning_key,
+                  message,
+                  json_path,
+                  created_at_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "#,
+                params![
+                    &row.id,
+                    &row.endpoint_sample_id,
+                    &row.parser_name,
+                    i64::from(row.parser_version),
+                    &row.warning_key,
+                    &row.message,
+                    &row.json_path,
+                    row.created_at_ms
+                ],
+            )
+            .map_err(|error| {
+                format!(
+                    "Failed to insert parser warning '{}': {error}",
+                    row.warning_key
+                )
+            })?;
+    }
+
+    Ok(())
+}
+
+fn insert_derived_metric_snapshots(
+    transaction: &rusqlite::Transaction<'_>,
+    rows: &[NewDerivedMetricSnapshot],
+) -> Result<(), String> {
+    for row in rows {
+        transaction
+            .execute(
+                r#"
+                INSERT OR REPLACE INTO derived_metric_snapshots (
+                  snapshot_id,
+                  metric_key,
+                  metric_value_json,
+                  formula_name,
+                  formula_version,
+                  created_at_ms
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "#,
+                params![
+                    &row.snapshot_id,
+                    &row.metric_key,
+                    &row.metric_value_json,
+                    &row.formula_name,
+                    i64::from(row.formula_version),
+                    row.created_at_ms
+                ],
+            )
+            .map_err(|error| {
+                format!(
+                    "Failed to insert derived metric snapshot '{}': {error}",
+                    row.metric_key
+                )
+            })?;
+    }
+
+    Ok(())
 }
 
 pub fn list_snapshots(db_path: &Path, limit: u32) -> Result<Vec<SnapshotSummary>, String> {
@@ -329,6 +894,22 @@ pub fn get_snapshot_detail(
         return Ok(None);
     };
 
+    Ok(Some(SnapshotDetail {
+        snapshot,
+        endpoint_samples: query_endpoint_samples(&connection, snapshot_id)?,
+        usage_windows: query_usage_windows(&connection, snapshot_id)?,
+        daily_usage_rows: query_daily_usage_rows(&connection, snapshot_id)?,
+        daily_client_rows: query_daily_client_rows(&connection, snapshot_id)?,
+        daily_model_rows: query_daily_model_rows(&connection, snapshot_id)?,
+        parser_warnings: query_parser_warnings(&connection, snapshot_id)?,
+        derived_metric_snapshots: query_derived_metric_snapshots(&connection, snapshot_id)?,
+    }))
+}
+
+fn query_endpoint_samples(
+    connection: &Connection,
+    snapshot_id: &str,
+) -> Result<Vec<EndpointSampleRecord>, String> {
     let mut statement = connection
         .prepare(
             r#"
@@ -358,10 +939,206 @@ pub fn get_snapshot_detail(
         .query_map(params![snapshot_id], endpoint_sample_from_row)
         .map_err(|error| format!("Failed to query endpoint samples: {error}"))?;
 
-    Ok(Some(SnapshotDetail {
-        snapshot,
-        endpoint_samples: collect_rows(rows, "endpoint samples")?,
-    }))
+    collect_rows(rows, "endpoint samples")
+}
+
+fn query_usage_windows(
+    connection: &Connection,
+    snapshot_id: &str,
+) -> Result<Vec<UsageWindowRecord>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT
+              w.snapshot_id,
+              w.endpoint_sample_id,
+              e.endpoint_key,
+              w.window_key,
+              w.used_percent,
+              w.limit_window_seconds,
+              w.reset_at,
+              w.reset_at_ms,
+              w.reset_after_seconds,
+              w.parser_version
+            FROM usage_windows w
+            JOIN endpoint_samples e ON e.id = w.endpoint_sample_id
+            WHERE w.snapshot_id = ?1
+            ORDER BY w.window_key ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare usage window query: {error}"))?;
+
+    let rows = statement
+        .query_map(params![snapshot_id], usage_window_from_row)
+        .map_err(|error| format!("Failed to query usage windows: {error}"))?;
+
+    collect_rows(rows, "usage windows")
+}
+
+fn query_daily_usage_rows(
+    connection: &Connection,
+    snapshot_id: &str,
+) -> Result<Vec<DailyUsageRowRecord>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT
+              d.snapshot_id,
+              d.endpoint_sample_id,
+              e.endpoint_key,
+              d.usage_date,
+              d.users,
+              d.threads,
+              d.turns,
+              d.credits,
+              d.uncached_text_input_tokens,
+              d.cached_text_input_tokens,
+              d.text_output_tokens,
+              d.text_total_tokens,
+              d.parser_version
+            FROM daily_usage_rows d
+            JOIN endpoint_samples e ON e.id = d.endpoint_sample_id
+            WHERE d.snapshot_id = ?1
+            ORDER BY d.usage_date ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare daily usage row query: {error}"))?;
+
+    let rows = statement
+        .query_map(params![snapshot_id], daily_usage_row_from_row)
+        .map_err(|error| format!("Failed to query daily usage rows: {error}"))?;
+
+    collect_rows(rows, "daily usage rows")
+}
+
+fn query_daily_client_rows(
+    connection: &Connection,
+    snapshot_id: &str,
+) -> Result<Vec<DailyClientRowRecord>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT
+              d.snapshot_id,
+              d.endpoint_sample_id,
+              e.endpoint_key,
+              d.usage_date,
+              d.client_id,
+              d.users,
+              d.threads,
+              d.turns,
+              d.credits,
+              d.uncached_text_input_tokens,
+              d.cached_text_input_tokens,
+              d.text_output_tokens,
+              d.text_total_tokens,
+              d.parser_version
+            FROM daily_client_rows d
+            JOIN endpoint_samples e ON e.id = d.endpoint_sample_id
+            WHERE d.snapshot_id = ?1
+            ORDER BY d.usage_date ASC, d.client_id ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare daily client row query: {error}"))?;
+
+    let rows = statement
+        .query_map(params![snapshot_id], daily_client_row_from_row)
+        .map_err(|error| format!("Failed to query daily client rows: {error}"))?;
+
+    collect_rows(rows, "daily client rows")
+}
+
+fn query_daily_model_rows(
+    connection: &Connection,
+    snapshot_id: &str,
+) -> Result<Vec<DailyModelRowRecord>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT
+              d.snapshot_id,
+              d.endpoint_sample_id,
+              e.endpoint_key,
+              d.usage_date,
+              d.model,
+              d.users,
+              d.threads,
+              d.turns,
+              d.credits,
+              d.parser_version
+            FROM daily_model_rows d
+            JOIN endpoint_samples e ON e.id = d.endpoint_sample_id
+            WHERE d.snapshot_id = ?1
+            ORDER BY d.usage_date ASC, d.turns DESC, d.model ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare daily model row query: {error}"))?;
+
+    let rows = statement
+        .query_map(params![snapshot_id], daily_model_row_from_row)
+        .map_err(|error| format!("Failed to query daily model rows: {error}"))?;
+
+    collect_rows(rows, "daily model rows")
+}
+
+fn query_parser_warnings(
+    connection: &Connection,
+    snapshot_id: &str,
+) -> Result<Vec<ParserWarningRecord>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT
+              w.id,
+              w.endpoint_sample_id,
+              e.endpoint_key,
+              w.parser_name,
+              w.parser_version,
+              w.warning_key,
+              w.message,
+              w.json_path,
+              w.created_at_ms
+            FROM parser_warnings w
+            JOIN endpoint_samples e ON e.id = w.endpoint_sample_id
+            WHERE e.snapshot_id = ?1
+            ORDER BY e.endpoint_key ASC, w.id ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare parser warning query: {error}"))?;
+
+    let rows = statement
+        .query_map(params![snapshot_id], parser_warning_from_row)
+        .map_err(|error| format!("Failed to query parser warnings: {error}"))?;
+
+    collect_rows(rows, "parser warnings")
+}
+
+fn query_derived_metric_snapshots(
+    connection: &Connection,
+    snapshot_id: &str,
+) -> Result<Vec<DerivedMetricSnapshotRecord>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT
+              snapshot_id,
+              metric_key,
+              metric_value_json,
+              formula_name,
+              formula_version,
+              created_at_ms
+            FROM derived_metric_snapshots
+            WHERE snapshot_id = ?1
+            ORDER BY metric_key ASC, formula_name ASC, formula_version ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare derived metric snapshot query: {error}"))?;
+
+    let rows = statement
+        .query_map(params![snapshot_id], derived_metric_snapshot_from_row)
+        .map_err(|error| format!("Failed to query derived metric snapshots: {error}"))?;
+
+    collect_rows(rows, "derived metric snapshots")
 }
 
 fn open_database(db_path: &Path) -> Result<Connection, String> {
@@ -398,7 +1175,6 @@ fn snapshot_summary_from_row(row: &Row<'_>) -> rusqlite::Result<SnapshotSummary>
 
 fn endpoint_sample_from_row(row: &Row<'_>) -> rusqlite::Result<EndpointSampleRecord> {
     let status_code: Option<i64> = row.get(5)?;
-    let parser_version: i64 = row.get(11)?;
 
     Ok(EndpointSampleRecord {
         id: row.get(0)?,
@@ -412,10 +1188,109 @@ fn endpoint_sample_from_row(row: &Row<'_>) -> rusqlite::Result<EndpointSampleRec
         raw_json: row.get(8)?,
         error: row.get(9)?,
         parser_name: row.get(10)?,
-        parser_version: parser_version as u16,
+        parser_version: parser_version_from_row(row, 11)?,
         schema_hash: row.get(12)?,
         collected_at_ms: row.get(13)?,
     })
+}
+
+fn usage_window_from_row(row: &Row<'_>) -> rusqlite::Result<UsageWindowRecord> {
+    Ok(UsageWindowRecord {
+        snapshot_id: row.get(0)?,
+        endpoint_sample_id: row.get(1)?,
+        endpoint_key: row.get(2)?,
+        window_key: row.get(3)?,
+        used_percent: row.get(4)?,
+        limit_window_seconds: row.get(5)?,
+        reset_at: row.get(6)?,
+        reset_at_ms: row.get(7)?,
+        reset_after_seconds: row.get(8)?,
+        parser_version: parser_version_from_row(row, 9)?,
+    })
+}
+
+fn daily_usage_row_from_row(row: &Row<'_>) -> rusqlite::Result<DailyUsageRowRecord> {
+    Ok(DailyUsageRowRecord {
+        snapshot_id: row.get(0)?,
+        endpoint_sample_id: row.get(1)?,
+        endpoint_key: row.get(2)?,
+        usage_date: row.get(3)?,
+        users: row.get(4)?,
+        threads: row.get(5)?,
+        turns: row.get(6)?,
+        credits: row.get(7)?,
+        uncached_text_input_tokens: row.get(8)?,
+        cached_text_input_tokens: row.get(9)?,
+        text_output_tokens: row.get(10)?,
+        text_total_tokens: row.get(11)?,
+        parser_version: parser_version_from_row(row, 12)?,
+    })
+}
+
+fn daily_client_row_from_row(row: &Row<'_>) -> rusqlite::Result<DailyClientRowRecord> {
+    Ok(DailyClientRowRecord {
+        snapshot_id: row.get(0)?,
+        endpoint_sample_id: row.get(1)?,
+        endpoint_key: row.get(2)?,
+        usage_date: row.get(3)?,
+        client_id: row.get(4)?,
+        users: row.get(5)?,
+        threads: row.get(6)?,
+        turns: row.get(7)?,
+        credits: row.get(8)?,
+        uncached_text_input_tokens: row.get(9)?,
+        cached_text_input_tokens: row.get(10)?,
+        text_output_tokens: row.get(11)?,
+        text_total_tokens: row.get(12)?,
+        parser_version: parser_version_from_row(row, 13)?,
+    })
+}
+
+fn daily_model_row_from_row(row: &Row<'_>) -> rusqlite::Result<DailyModelRowRecord> {
+    Ok(DailyModelRowRecord {
+        snapshot_id: row.get(0)?,
+        endpoint_sample_id: row.get(1)?,
+        endpoint_key: row.get(2)?,
+        usage_date: row.get(3)?,
+        model: row.get(4)?,
+        users: row.get(5)?,
+        threads: row.get(6)?,
+        turns: row.get(7)?,
+        credits: row.get(8)?,
+        parser_version: parser_version_from_row(row, 9)?,
+    })
+}
+
+fn parser_warning_from_row(row: &Row<'_>) -> rusqlite::Result<ParserWarningRecord> {
+    Ok(ParserWarningRecord {
+        id: row.get(0)?,
+        endpoint_sample_id: row.get(1)?,
+        endpoint_key: row.get(2)?,
+        parser_name: row.get(3)?,
+        parser_version: parser_version_from_row(row, 4)?,
+        warning_key: row.get(5)?,
+        message: row.get(6)?,
+        json_path: row.get(7)?,
+        created_at_ms: row.get(8)?,
+    })
+}
+
+fn derived_metric_snapshot_from_row(
+    row: &Row<'_>,
+) -> rusqlite::Result<DerivedMetricSnapshotRecord> {
+    Ok(DerivedMetricSnapshotRecord {
+        snapshot_id: row.get(0)?,
+        metric_key: row.get(1)?,
+        metric_value_json: row.get(2)?,
+        formula_name: row.get(3)?,
+        formula_version: parser_version_from_row(row, 4)?,
+        created_at_ms: row.get(5)?,
+    })
+}
+
+fn parser_version_from_row(row: &Row<'_>, index: usize) -> rusqlite::Result<u16> {
+    let value: i64 = row.get(index)?;
+    Ok(value as u16)
 }
 
 fn collect_rows<T>(
@@ -434,7 +1309,7 @@ mod tests {
     fn foundation_status_tracks_raw_response_storage_tables() {
         let status = foundation_status();
 
-        assert_eq!(status.schema_version, 1);
+        assert_eq!(status.schema_version, 2);
         assert_eq!(status.raw_response_format_version, 1);
         assert!(status.planned_tables.contains(&"snapshots"));
         assert!(status.planned_tables.contains(&"endpoint_samples"));
@@ -473,7 +1348,80 @@ mod tests {
             collected_at_ms: snapshot.collected_at_ms,
         }];
 
-        let stored = write_snapshot(&db_path, &snapshot, &samples).expect("write snapshot");
+        let projection = NewSnapshotProjection {
+            usage_windows: vec![NewUsageWindow {
+                snapshot_id: snapshot.id.clone(),
+                endpoint_sample_id: "sample-test".to_string(),
+                window_key: "primary".to_string(),
+                used_percent: Some(25.0),
+                limit_window_seconds: Some(18_000),
+                reset_at: Some(1_800_000_000),
+                reset_at_ms: Some(1_800_000_000_000),
+                reset_after_seconds: Some(60),
+                parser_version: 1,
+            }],
+            daily_usage_rows: vec![NewDailyUsageRow {
+                snapshot_id: snapshot.id.clone(),
+                endpoint_sample_id: "sample-test".to_string(),
+                usage_date: "2026-06-17".to_string(),
+                users: 1,
+                threads: 2,
+                turns: 3,
+                credits: 4.0,
+                uncached_text_input_tokens: 100,
+                cached_text_input_tokens: 50,
+                text_output_tokens: 25,
+                text_total_tokens: 175,
+                parser_version: 1,
+            }],
+            daily_client_rows: vec![NewDailyClientRow {
+                snapshot_id: snapshot.id.clone(),
+                endpoint_sample_id: "sample-test".to_string(),
+                usage_date: "2026-06-17".to_string(),
+                client_id: "codex".to_string(),
+                users: 1,
+                threads: 2,
+                turns: 3,
+                credits: 4.0,
+                uncached_text_input_tokens: 100,
+                cached_text_input_tokens: 50,
+                text_output_tokens: 25,
+                text_total_tokens: 175,
+                parser_version: 1,
+            }],
+            daily_model_rows: vec![NewDailyModelRow {
+                snapshot_id: snapshot.id.clone(),
+                endpoint_sample_id: "sample-test".to_string(),
+                usage_date: "2026-06-17".to_string(),
+                model: "gpt-5.5".to_string(),
+                users: 1,
+                threads: 2,
+                turns: 3,
+                credits: 4.0,
+                parser_version: 1,
+            }],
+            parser_warnings: vec![NewParserWarning {
+                id: "warning-test".to_string(),
+                endpoint_sample_id: "sample-test".to_string(),
+                parser_name: "wham_usage".to_string(),
+                parser_version: 1,
+                warning_key: "shape_drift".to_string(),
+                message: "test warning".to_string(),
+                json_path: Some("$.rate_limit".to_string()),
+                created_at_ms: snapshot.collected_at_ms,
+            }],
+            derived_metric_snapshots: vec![NewDerivedMetricSnapshot {
+                snapshot_id: snapshot.id.clone(),
+                metric_key: "recent_totals".to_string(),
+                metric_value_json: r#"{"totalTokens":175}"#.to_string(),
+                formula_name: "token_totals".to_string(),
+                formula_version: 1,
+                created_at_ms: snapshot.collected_at_ms,
+            }],
+        };
+
+        let stored =
+            write_snapshot(&db_path, &snapshot, &samples, &projection).expect("write snapshot");
         assert_eq!(stored.endpoint_sample_count, 1);
 
         let summaries = list_snapshots(&db_path, 20).expect("list snapshots");
@@ -489,11 +1437,42 @@ mod tests {
             detail.endpoint_samples[0].raw_json.as_deref(),
             Some(r#"{"ok":true}"#)
         );
+        assert_eq!(detail.usage_windows.len(), 1);
+        assert_eq!(detail.usage_windows[0].window_key, "primary");
+        assert_eq!(detail.daily_usage_rows.len(), 1);
+        assert_eq!(detail.daily_usage_rows[0].text_total_tokens, 175);
+        assert_eq!(detail.daily_client_rows.len(), 1);
+        assert_eq!(detail.daily_client_rows[0].client_id, "codex");
+        assert_eq!(detail.daily_model_rows.len(), 1);
+        assert_eq!(detail.daily_model_rows[0].model, "gpt-5.5");
+        assert_eq!(detail.parser_warnings.len(), 1);
+        assert_eq!(detail.parser_warnings[0].warning_key, "shape_drift");
+        assert_eq!(detail.derived_metric_snapshots.len(), 1);
+        assert_eq!(
+            detail.derived_metric_snapshots[0].metric_key,
+            "recent_totals"
+        );
+
+        let connection = Connection::open(&db_path).expect("open written database");
+        assert_eq!(table_count(&connection, "usage_windows"), 1);
+        assert_eq!(table_count(&connection, "daily_usage_rows"), 1);
+        assert_eq!(table_count(&connection, "daily_client_rows"), 1);
+        assert_eq!(table_count(&connection, "daily_model_rows"), 1);
+        assert_eq!(table_count(&connection, "parser_warnings"), 1);
+        assert_eq!(table_count(&connection, "derived_metric_snapshots"), 1);
 
         let _ = fs::remove_file(db_path);
     }
 
     fn temp_database_path(file_name: &str) -> PathBuf {
         env::temp_dir().join(file_name)
+    }
+
+    fn table_count(connection: &Connection, table_name: &str) -> i64 {
+        connection
+            .query_row(&format!("SELECT COUNT(*) FROM {table_name}"), [], |row| {
+                row.get(0)
+            })
+            .expect("table count")
     }
 }

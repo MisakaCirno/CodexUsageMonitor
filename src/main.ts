@@ -125,9 +125,82 @@ type EndpointSampleRecord = {
   collectedAtMs: number;
 };
 
+type UsageWindowRecord = {
+  snapshotId: string;
+  endpointSampleId: string;
+  endpointKey: string;
+  windowKey: string;
+  usedPercent: number | null;
+  limitWindowSeconds: number | null;
+  resetAt: number | null;
+  resetAtMs: number | null;
+  resetAfterSeconds: number | null;
+  parserVersion: number;
+};
+
+type DailyUsageRowRecord = {
+  snapshotId: string;
+  endpointSampleId: string;
+  endpointKey: string;
+  usageDate: string;
+  users: number;
+  threads: number;
+  turns: number;
+  credits: number;
+  uncachedTextInputTokens: number;
+  cachedTextInputTokens: number;
+  textOutputTokens: number;
+  textTotalTokens: number;
+  parserVersion: number;
+};
+
+type DailyClientRowRecord = DailyUsageRowRecord & {
+  clientId: string;
+};
+
+type DailyModelRowRecord = {
+  snapshotId: string;
+  endpointSampleId: string;
+  endpointKey: string;
+  usageDate: string;
+  model: string;
+  users: number;
+  threads: number;
+  turns: number;
+  credits: number;
+  parserVersion: number;
+};
+
+type ParserWarningRecord = {
+  id: string;
+  endpointSampleId: string;
+  endpointKey: string;
+  parserName: string;
+  parserVersion: number;
+  warningKey: string;
+  message: string;
+  jsonPath: string | null;
+  createdAtMs: number;
+};
+
+type DerivedMetricSnapshotRecord = {
+  snapshotId: string;
+  metricKey: string;
+  metricValueJson: string;
+  formulaName: string;
+  formulaVersion: number;
+  createdAtMs: number;
+};
+
 type SnapshotDetail = {
   snapshot: SnapshotSummary;
   endpointSamples: EndpointSampleRecord[];
+  usageWindows: UsageWindowRecord[];
+  dailyUsageRows: DailyUsageRowRecord[];
+  dailyClientRows: DailyClientRowRecord[];
+  dailyModelRows: DailyModelRowRecord[];
+  parserWarnings: ParserWarningRecord[];
+  derivedMetricSnapshots: DerivedMetricSnapshotRecord[];
 };
 
 type DerivedDashboardMetrics = {
@@ -365,10 +438,10 @@ app.innerHTML = `
           <article class="panel history-detail-panel">
             <div class="panel-title">
               <div>
-                <h2>Raw Response</h2>
-                <p>endpoint sample 明细</p>
+                <h2>Snapshot Detail</h2>
+                <p>结构化投影与 raw response</p>
               </div>
-              ${sourceBadge("api", "原始响应")}
+              ${sourceBadge("meta", "Detail")}
             </div>
             <div id="history-detail" class="snapshot-detail"></div>
           </article>
@@ -873,11 +946,242 @@ function renderSnapshotDetail(detail: SnapshotDetail): string {
       </dl>
     </section>
 
-    <section class="sample-list">
+    ${renderStructuredProjection(detail)}
+
+    <section class="history-section">
+      <div class="history-section-title">
+        <div>
+          <h3>Endpoint Samples</h3>
+          <p>raw response 与请求元数据</p>
+        </div>
+        ${sourceBadge("api", "Raw")}
+      </div>
+
+      <div class="sample-list">
       ${detail.endpointSamples.length
         ? detail.endpointSamples.map((sample) => renderEndpointSample(sample)).join("")
         : renderEmpty("这个 snapshot 没有 endpoint sample。")}
+      </div>
     </section>
+  `;
+}
+
+function renderStructuredProjection(detail: SnapshotDetail): string {
+  const latestDaily = detail.dailyUsageRows.at(-1);
+
+  return `
+    <section class="history-section">
+      <div class="history-section-title">
+        <div>
+          <h3>结构化解析</h3>
+          <p>来自 SQLite 投影表</p>
+        </div>
+        ${sourceBadge("computed", "Parsed")}
+      </div>
+
+      <section class="projection-grid">
+        ${projectionMetric("usage_windows", detail.usageWindows.length, "quota rows")}
+        ${projectionMetric("daily_usage_rows", detail.dailyUsageRows.length, latestDaily ? latestDaily.usageDate : "no rows")}
+        ${projectionMetric("daily_client_rows", detail.dailyClientRows.length, "client rows")}
+        ${projectionMetric("daily_model_rows", detail.dailyModelRows.length, "model rows")}
+        ${projectionMetric("parser_warnings", detail.parserWarnings.length, "warnings")}
+        ${projectionMetric("derived_metrics", detail.derivedMetricSnapshots.length, "metric snapshots")}
+      </section>
+
+      ${renderUsageWindowRecords(detail.usageWindows)}
+      ${renderDailyUsageRecords(detail.dailyUsageRows)}
+      <div class="history-two-col">
+        ${renderDailyClientRecords(detail.dailyClientRows)}
+        ${renderDailyModelRecords(detail.dailyModelRows)}
+      </div>
+      ${renderParserWarningRecords(detail.parserWarnings)}
+      ${renderDerivedMetricRecords(detail.derivedMetricSnapshots)}
+    </section>
+  `;
+}
+
+function projectionMetric(label: string, value: number, detail: string): string {
+  return `
+    <article class="projection-card">
+      <span>${escapeHtml(label)}</span>
+      <strong>${formatNumber(value)}</strong>
+      <em>${escapeHtml(detail)}</em>
+    </article>
+  `;
+}
+
+function renderUsageWindowRecords(rows: UsageWindowRecord[]): string {
+  return historySubsection("usage_windows", `${rows.length} rows`, rows.length ? `
+    <div class="history-table-wrap">
+      <table class="history-table">
+        <thead>
+          <tr>
+            <th>window_key</th>
+            <th>used_percent</th>
+            <th>limit_window_seconds</th>
+            <th>reset_at</th>
+            <th>reset_after_seconds</th>
+            <th>parser</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows.map((row) => `
+            <tr>
+              <td>${escapeHtml(row.windowKey)}</td>
+              <td>${escapeHtml(formatNullablePercent(row.usedPercent))}</td>
+              <td>${escapeHtml(formatWindowSeconds(row.limitWindowSeconds))}</td>
+              <td>${escapeHtml(formatDateTime(row.resetAtMs))}</td>
+              <td>${escapeHtml(formatDurationSeconds(row.resetAfterSeconds))}</td>
+              <td>${escapeHtml(`${row.endpointKey}@${row.parserVersion}`)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  ` : renderEmpty("没有 usage window 投影。"));
+}
+
+function renderDailyUsageRecords(rows: DailyUsageRowRecord[]): string {
+  const visibleRows = rows.slice(-14);
+
+  return historySubsection("daily_usage_rows", `${rows.length} rows`, rows.length ? `
+    <div class="history-table-wrap">
+      <table class="history-table">
+        <thead>
+          <tr>
+            <th>date</th>
+            <th>total_tokens</th>
+            <th>uncached_input</th>
+            <th>cached_input</th>
+            <th>output</th>
+            <th>turns</th>
+            <th>credits</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${visibleRows.map((row) => `
+            <tr>
+              <td>${escapeHtml(row.usageDate)}</td>
+              <td>${formatNumber(row.textTotalTokens)}</td>
+              <td>${formatNumber(row.uncachedTextInputTokens)}</td>
+              <td>${formatNumber(row.cachedTextInputTokens)}</td>
+              <td>${formatNumber(row.textOutputTokens)}</td>
+              <td>${formatNumber(row.turns)}</td>
+              <td>${formatDecimal(row.credits)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  ` : renderEmpty("没有 daily usage 投影。"));
+}
+
+function renderDailyClientRecords(rows: DailyClientRowRecord[]): string {
+  const visibleRows = [...rows]
+    .sort((a, b) => b.textTotalTokens - a.textTotalTokens)
+    .slice(0, 8);
+
+  return historySubsection("daily_client_rows", `${rows.length} rows`, rows.length ? `
+    <div class="history-table-wrap">
+      <table class="history-table compact">
+        <thead>
+          <tr>
+            <th>client_id</th>
+            <th>date</th>
+            <th>tokens</th>
+            <th>turns</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${visibleRows.map((row) => `
+            <tr>
+              <td>${escapeHtml(row.clientId)}</td>
+              <td>${escapeHtml(row.usageDate)}</td>
+              <td>${formatNumber(row.textTotalTokens)}</td>
+              <td>${formatNumber(row.turns)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  ` : renderEmpty("没有 client row 投影。"));
+}
+
+function renderDailyModelRecords(rows: DailyModelRowRecord[]): string {
+  const visibleRows = [...rows]
+    .sort((a, b) => b.turns - a.turns)
+    .slice(0, 8);
+
+  return historySubsection("daily_model_rows", `${rows.length} rows`, rows.length ? `
+    <div class="history-table-wrap">
+      <table class="history-table compact">
+        <thead>
+          <tr>
+            <th>model</th>
+            <th>date</th>
+            <th>turns</th>
+            <th>credits</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${visibleRows.map((row) => `
+            <tr>
+              <td>${escapeHtml(row.model)}</td>
+              <td>${escapeHtml(row.usageDate)}</td>
+              <td>${formatNumber(row.turns)}</td>
+              <td>${formatDecimal(row.credits)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  ` : renderEmpty("没有 model row 投影。"));
+}
+
+function renderParserWarningRecords(rows: ParserWarningRecord[]): string {
+  return historySubsection("parser_warnings", `${rows.length} warnings`, rows.length ? `
+    <div class="warning-list">
+      ${rows.map((row) => `
+        <article class="warning-card">
+          <div>
+            <strong>${escapeHtml(row.warningKey)}</strong>
+            <span>${escapeHtml(`${row.endpointKey} · ${row.parserName}@${row.parserVersion}`)}</span>
+          </div>
+          <p>${escapeHtml(row.message)}</p>
+          <em>${escapeHtml(row.jsonPath ?? "-")}</em>
+        </article>
+      `).join("")}
+    </div>
+  ` : `<div class="history-note ok">0 parser warnings</div>`);
+}
+
+function renderDerivedMetricRecords(rows: DerivedMetricSnapshotRecord[]): string {
+  return historySubsection("derived_metric_snapshots", `${rows.length} metrics`, rows.length ? `
+    <div class="metric-snapshot-list">
+      ${rows.map((row) => `
+        <article class="metric-snapshot-card">
+          <details>
+            <summary>
+              <strong>${escapeHtml(row.metricKey)}</strong>
+              <span>${escapeHtml(`${row.formulaName}@${row.formulaVersion}`)}</span>
+            </summary>
+            <pre>${escapeHtml(formatRawJson(row.metricValueJson))}</pre>
+          </details>
+        </article>
+      `).join("")}
+    </div>
+  ` : renderEmpty("没有 derived metric snapshot。"));
+}
+
+function historySubsection(title: string, meta: string, content: string): string {
+  return `
+    <details class="history-subsection" open>
+      <summary>
+        <strong>${escapeHtml(title)}</strong>
+        <span>${escapeHtml(meta)}</span>
+      </summary>
+      ${content}
+    </details>
   `;
 }
 
@@ -1074,6 +1378,12 @@ function formatCompact(value: number): string {
 
 function formatNumber(value: number): string {
   return Intl.NumberFormat("zh-CN").format(Math.round(value));
+}
+
+function formatDecimal(value: number): string {
+  return Intl.NumberFormat("zh-CN", {
+    maximumFractionDigits: 2
+  }).format(value);
 }
 
 function formatCurrency(value: number): string {
