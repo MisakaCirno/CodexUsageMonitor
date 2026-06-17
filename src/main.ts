@@ -844,6 +844,18 @@ app.innerHTML = `
                 <input id="setting-save-raw" type="checkbox" />
                 <span>保存 raw response</span>
               </label>
+              <label class="toggle-row">
+                <input id="setting-weekly-quota-enabled" type="checkbox" />
+                <span>周额度估算</span>
+              </label>
+              <label class="toggle-row">
+                <input id="setting-alerts-enabled" type="checkbox" />
+                <span>阈值提醒</span>
+              </label>
+              <label class="toggle-row">
+                <input id="setting-estimate-alert" type="checkbox" />
+                <span>估算不可用提醒</span>
+              </label>
             </section>
             <section class="settings-number-grid">
               <label class="field-row">
@@ -857,6 +869,22 @@ app.innerHTML = `
               <label class="field-row">
                 <span>价格 profile</span>
                 <select id="setting-active-price"></select>
+              </label>
+              <label class="field-row">
+                <span>周额度最小观测 tokens</span>
+                <input id="setting-weekly-min-tokens" type="number" min="1" />
+              </label>
+              <label class="field-row">
+                <span>周额度 fallback tokens</span>
+                <input id="setting-weekly-fallback-total" type="number" min="1" placeholder="留空不使用 fallback" />
+              </label>
+              <label class="field-row">
+                <span>5 小时低余量阈值 %</span>
+                <input id="setting-primary-alert-threshold" type="number" min="0" max="100" step="0.1" />
+              </label>
+              <label class="field-row">
+                <span>每周低余量阈值 %</span>
+                <input id="setting-secondary-alert-threshold" type="number" min="0" max="100" step="0.1" />
               </label>
             </section>
             <div class="settings-actions">
@@ -946,9 +974,16 @@ const settingsStartMinimizedInput = document.querySelector<HTMLInputElement>("#s
 const settingsAutoRefreshInput = document.querySelector<HTMLInputElement>("#setting-auto-refresh")!;
 const settingsCollectStartupInput = document.querySelector<HTMLInputElement>("#setting-collect-startup")!;
 const settingsSaveRawInput = document.querySelector<HTMLInputElement>("#setting-save-raw")!;
+const settingsWeeklyQuotaEnabledInput = document.querySelector<HTMLInputElement>("#setting-weekly-quota-enabled")!;
+const settingsAlertsEnabledInput = document.querySelector<HTMLInputElement>("#setting-alerts-enabled")!;
+const settingsEstimateAlertInput = document.querySelector<HTMLInputElement>("#setting-estimate-alert")!;
 const settingsRefreshIntervalInput = document.querySelector<HTMLInputElement>("#setting-refresh-interval")!;
 const settingsRetentionDaysInput = document.querySelector<HTMLInputElement>("#setting-retention-days")!;
 const settingsActivePriceSelect = document.querySelector<HTMLSelectElement>("#setting-active-price")!;
+const settingsWeeklyMinTokensInput = document.querySelector<HTMLInputElement>("#setting-weekly-min-tokens")!;
+const settingsWeeklyFallbackTotalInput = document.querySelector<HTMLInputElement>("#setting-weekly-fallback-total")!;
+const settingsPrimaryAlertThresholdInput = document.querySelector<HTMLInputElement>("#setting-primary-alert-threshold")!;
+const settingsSecondaryAlertThresholdInput = document.querySelector<HTMLInputElement>("#setting-secondary-alert-threshold")!;
 const settingsStatusNode = document.querySelector<HTMLElement>("#settings-status")!;
 const settingsSaveButton = document.querySelector<HTMLButtonElement>("#settings-save")!;
 const settingsResetButton = document.querySelector<HTMLButtonElement>("#settings-reset")!;
@@ -1523,8 +1558,15 @@ function renderSettings(state: SettingsState, storageStatus: StorageMaintenanceS
   settingsAutoRefreshInput.checked = settings.autoRefreshEnabled;
   settingsCollectStartupInput.checked = settings.collectOnStartup;
   settingsSaveRawInput.checked = settings.saveRawResponses;
+  settingsWeeklyQuotaEnabledInput.checked = settings.weeklyQuota.enabled;
+  settingsAlertsEnabledInput.checked = settings.usageAlerts.enabled;
+  settingsEstimateAlertInput.checked = settings.usageAlerts.estimateUnavailableWarning;
   settingsRefreshIntervalInput.value = String(settings.autoRefreshIntervalMinutes);
   settingsRetentionDaysInput.value = settings.historyRetentionDays === null ? "" : String(settings.historyRetentionDays);
+  settingsWeeklyMinTokensInput.value = String(settings.weeklyQuota.minObservedTokens);
+  settingsWeeklyFallbackTotalInput.value = settings.weeklyQuota.fallbackTotalTokens === null ? "" : String(settings.weeklyQuota.fallbackTotalTokens);
+  settingsPrimaryAlertThresholdInput.value = String(settings.usageAlerts.primaryRemainingPercentWarning);
+  settingsSecondaryAlertThresholdInput.value = String(settings.usageAlerts.secondaryRemainingPercentWarning);
   settingsActivePriceSelect.innerHTML = settings.priceProfiles.map((profile) => `
     <option value="${escapeHtml(profile.id)}" ${profile.id === settings.activePriceProfileId ? "selected" : ""}>
       ${escapeHtml(profile.label)}
@@ -1547,6 +1589,14 @@ function renderSettingsDetail(state: SettingsState, storageStatus: StorageMainte
       <div>
         <dt>effective_database_path</dt>
         <dd>${escapeHtml(state.effectiveDatabasePath)}</dd>
+      </div>
+      <div>
+        <dt>weekly_quota</dt>
+        <dd>${state.settings.weeklyQuota.enabled ? "enabled" : "disabled"} · min ${formatCompact(state.settings.weeklyQuota.minObservedTokens)} · fallback ${state.settings.weeklyQuota.fallbackTotalTokens === null ? "-" : formatCompact(state.settings.weeklyQuota.fallbackTotalTokens)}</dd>
+      </div>
+      <div>
+        <dt>usage_alerts</dt>
+        <dd>${state.settings.usageAlerts.enabled ? "enabled" : "disabled"} · primary ${formatNullablePercent(state.settings.usageAlerts.primaryRemainingPercentWarning)} · secondary ${formatNullablePercent(state.settings.usageAlerts.secondaryRemainingPercentWarning)}</dd>
       </div>
     </dl>
     <div class="history-table-wrap">
@@ -2703,13 +2753,34 @@ function settingsFromForm(previous: AppSettings): AppSettings {
       ? null
       : readNumberInput(settingsRetentionDaysInput, previous.historyRetentionDays ?? 180),
     saveRawResponses: settingsSaveRawInput.checked,
-    activePriceProfileId: settingsActivePriceSelect.value || previous.activePriceProfileId
+    activePriceProfileId: settingsActivePriceSelect.value || previous.activePriceProfileId,
+    weeklyQuota: {
+      ...previous.weeklyQuota,
+      enabled: settingsWeeklyQuotaEnabledInput.checked,
+      minObservedTokens: readNumberInput(settingsWeeklyMinTokensInput, previous.weeklyQuota.minObservedTokens),
+      fallbackTotalTokens: readOptionalNumberInput(settingsWeeklyFallbackTotalInput)
+    },
+    usageAlerts: {
+      ...previous.usageAlerts,
+      enabled: settingsAlertsEnabledInput.checked,
+      primaryRemainingPercentWarning: readNumberInput(settingsPrimaryAlertThresholdInput, previous.usageAlerts.primaryRemainingPercentWarning),
+      secondaryRemainingPercentWarning: readNumberInput(settingsSecondaryAlertThresholdInput, previous.usageAlerts.secondaryRemainingPercentWarning),
+      estimateUnavailableWarning: settingsEstimateAlertInput.checked
+    }
   };
 }
 
 function readNumberInput(input: HTMLInputElement, fallback: number): number {
   const value = Number(input.value);
   return Number.isFinite(value) ? value : fallback;
+}
+
+function readOptionalNumberInput(input: HTMLInputElement): number | null {
+  const raw = normalizedInputValue(input.value);
+  if (raw === null) return null;
+
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
 }
 
 function normalizedInputValue(value: string): string | null {
