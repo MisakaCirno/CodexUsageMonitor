@@ -86,14 +86,55 @@ type DashboardResult = {
   lastRefresh: string | null;
   usage: EndpointResult;
   dailyWorkspace: EndpointResult;
+  derivedMetrics: DerivedDashboardMetrics;
   error: string | null;
+};
+
+type DerivedDashboardMetrics = {
+  formulaSetVersion: number;
+  recentWindowDays: number;
+  formulaVersions: FormulaVersion[];
+  recentTotals: Totals;
+  allTotals: Totals;
+  outputSharePercent: number | null;
+  cachedInputSharePercent: number | null;
+  clients: ClientRow[];
+  models: ModelRow[];
+  remaining: RemainingMetrics;
+  costs: ApiEquivalentCostEstimate[];
+};
+
+type FormulaVersion = {
+  name: string;
+  version: number;
+};
+
+type RemainingMetrics = {
+  primaryRemainingPercent: number | null;
+  secondaryRemainingPercent: number | null;
+  weeklyEstimate: WeeklyEstimate | null;
+};
+
+type WeeklyEstimate = {
+  usedTokens: number;
+  usedPercent: number;
+  totalQuotaTokens: number;
+  remainingTokens: number;
+};
+
+type ApiEquivalentCostEstimate = {
+  profileId: string;
+  label: string;
+  inputPerMillion: number;
+  cachedInputPerMillion: number;
+  outputPerMillion: number;
+  total: number;
 };
 
 type QuotaWindow = {
   key: string;
   label: string;
   usedPercent: number | null;
-  remainingPercent: number | null;
   resetAtMs: number | null;
   resetAfterSeconds: number | null;
   windowSeconds: number | null;
@@ -143,20 +184,6 @@ type Totals = {
   outputTokens: number;
   totalTokens: number;
 };
-
-type PriceProfile = {
-  id: string;
-  label: string;
-  inputPerMillion: number;
-  cachedInputPerMillion: number;
-  outputPerMillion: number;
-};
-
-const priceProfiles: PriceProfile[] = [
-  { id: "gpt-5.5", label: "GPT-5.5", inputPerMillion: 5, cachedInputPerMillion: 0.5, outputPerMillion: 30 },
-  { id: "gpt-5.4", label: "GPT-5.4", inputPerMillion: 2.5, cachedInputPerMillion: 0.25, outputPerMillion: 15 },
-  { id: "gpt-5.4-mini", label: "GPT-5.4 mini", inputPerMillion: 0.75, cachedInputPerMillion: 0.075, outputPerMillion: 4.5 }
-];
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("App mount node not found.");
@@ -304,12 +331,8 @@ function setLoading(loading: boolean): void {
 function renderDashboard(result: DashboardResult): void {
   const quotaWindows = quotaWindowsFromParsed(result.usage.parsedResponse);
   const dailyRows = dailyRowsFromParsed(result.dailyWorkspace.parsedResponse);
-  const recentRows = dailyRows.slice(-30);
-  const totals = sumDailyRows(recentRows);
-  const allTotals = sumDailyRows(dailyRows);
-  const clientRows = aggregateClients(recentRows);
-  const modelRows = aggregateModels(recentRows);
-  const weeklyEstimate = estimateWeeklyRemaining(quotaWindows, dailyRows);
+  const derived = result.derivedMetrics;
+  const recentRows = dailyRows.slice(-derived.recentWindowDays);
 
   refreshStatusNode.textContent = `${formatDateTime(result.queriedAt)} · ${result.success ? "请求成功" : "部分失败"}`;
   endpointHealthNode.innerHTML = renderEndpointHealth(result);
@@ -317,17 +340,17 @@ function renderDashboard(result: DashboardResult): void {
     ? quotaWindows.map((window) => renderQuotaCard(window)).join("")
     : renderEmpty("没有解析到额度窗口。");
   apiDailySectionNode.innerHTML = renderApiDailyMetrics(dailyRows[dailyRows.length - 1]);
-  metricsSectionNode.innerHTML = renderMetrics(totals, allTotals, dailyRows);
+  metricsSectionNode.innerHTML = renderMetrics(derived, dailyRows);
 
   dailySubtitleNode.textContent = dailyRows.length
-    ? `${dailyRows.length} 天数据 · 最近 30 天合计 ${formatCompact(totals.totalTokens)} tokens`
+    ? `${dailyRows.length} 天数据 · 最近 ${derived.recentWindowDays} 天合计 ${formatCompact(derived.recentTotals.totalTokens)} tokens`
     : "没有 daily workspace 数据";
   dailyRangeNode.textContent = formatDateRange(recentRows);
   dailyChartNode.innerHTML = renderDailyChart(recentRows);
-  costPanelNode.innerHTML = renderCostPanel(totals);
-  clientPanelNode.innerHTML = renderRankList(clientRows, "totalTokens", (row) => row.clientId, renderClientDetail);
-  modelPanelNode.innerHTML = renderRankList(modelRows, "turns", (row) => row.model, renderModelDetail);
-  remainingPanelNode.innerHTML = renderRemainingPanel(quotaWindows, weeklyEstimate);
+  costPanelNode.innerHTML = renderCostPanel(derived.costs);
+  clientPanelNode.innerHTML = renderRankList(derived.clients, "totalTokens", (row) => row.clientId, renderClientDetail);
+  modelPanelNode.innerHTML = renderRankList(derived.models, "turns", (row) => row.model, renderModelDetail);
+  remainingPanelNode.innerHTML = renderRemainingPanel(derived.remaining);
 }
 
 function renderEndpointHealth(result: DashboardResult): string {
@@ -415,17 +438,17 @@ function apiMetricCard(label: string, value: string, detail: string): string {
   `;
 }
 
-function renderMetrics(totals: Totals, allTotals: Totals, dailyRows: DailyRow[]): string {
-  const cacheShare = totals.totalTokens > 0 ? (totals.cachedInputTokens / totals.totalTokens) * 100 : null;
-  const outputShare = totals.totalTokens > 0 ? (totals.outputTokens / totals.totalTokens) * 100 : null;
+function renderMetrics(metrics: DerivedDashboardMetrics, dailyRows: DailyRow[]): string {
+  const totals = metrics.recentTotals;
+  const allTotals = metrics.allTotals;
 
   return [
-    metricCard("30 天 Token 合计", formatCompact(totals.totalTokens), `${formatCompact(totals.uncachedInputTokens)} 非缓存输入`),
-    metricCard("输出占比", formatNullablePercent(outputShare), `${formatCompact(totals.outputTokens)} output tokens`),
-    metricCard("缓存输入占比", formatNullablePercent(cacheShare), `${formatCompact(totals.cachedInputTokens)} cached input`),
-    metricCard("30 天轮次合计", formatCompact(totals.turns), `${formatCompact(totals.threads)} threads`),
+    metricCard(`${metrics.recentWindowDays} 天 Token 合计`, formatCompact(totals.totalTokens), `${formatCompact(totals.uncachedInputTokens)} 非缓存输入`),
+    metricCard("输出占比", formatNullablePercent(metrics.outputSharePercent), `${formatCompact(totals.outputTokens)} output tokens`),
+    metricCard("缓存输入占比", formatNullablePercent(metrics.cachedInputSharePercent), `${formatCompact(totals.cachedInputTokens)} cached input`),
+    metricCard(`${metrics.recentWindowDays} 天轮次合计`, formatCompact(totals.turns), `${formatCompact(totals.threads)} threads`),
     metricCard("返回区间累计", formatCompact(allTotals.totalTokens), `${dailyRows.length} 天样本`),
-    metricCard("30 天 credits", formatCompact(totals.credits), "daily rows 聚合")
+    metricCard(`${metrics.recentWindowDays} 天 credits`, formatCompact(totals.credits), `formula set v${metrics.formulaSetVersion}`)
   ].join("");
 }
 
@@ -507,23 +530,20 @@ function valueHeight(value: number, max: number, plotHeight: number): number {
   return Math.max(0, (value / max) * plotHeight);
 }
 
-function renderCostPanel(totals: Totals): string {
-  if (totals.totalTokens <= 0) return renderEmpty("没有可换算的 token 数据。");
+function renderCostPanel(costs: ApiEquivalentCostEstimate[]): string {
+  if (!costs.length) return renderEmpty("没有可换算的 token 数据。");
 
   return `
     <div class="cost-list">
-      ${priceProfiles.map((profile) => {
-        const cost = estimateCost(totals, profile);
-        return `
+      ${costs.map((cost) => `
           <article class="cost-row">
             <div>
-              <strong>${escapeHtml(profile.label)}</strong>
-              <span>输入 $${profile.inputPerMillion}/M · 缓存 $${profile.cachedInputPerMillion}/M · 输出 $${profile.outputPerMillion}/M</span>
+              <strong>${escapeHtml(cost.label)}</strong>
+              <span>输入 $${cost.inputPerMillion}/M · 缓存 $${cost.cachedInputPerMillion}/M · 输出 $${cost.outputPerMillion}/M</span>
             </div>
             <em>${formatCurrency(cost.total)}</em>
           </article>
-        `;
-      }).join("")}
+        `).join("")}
     </div>
     <p class="muted">这是把 Codex token 用量按 API 价格表折算的估算，不代表 Codex plan 真实扣费。</p>
   `;
@@ -565,27 +585,24 @@ function renderModelDetail(row: ModelRow): string {
   return `${formatCompact(row.credits)} credits · ${formatCompact(row.threads)} threads`;
 }
 
-function renderRemainingPanel(windows: QuotaWindow[], weeklyEstimate: WeeklyEstimate | null): string {
-  const primary = windows.find((window) => window.key === "primary");
-  const secondary = windows.find((window) => window.key === "secondary");
-
+function renderRemainingPanel(remaining: RemainingMetrics): string {
   return `
     <div class="remaining-list">
       <article class="remaining-row">
         <span>5 小时窗口</span>
-        <strong>${formatNullablePercent(primary?.remainingPercent ?? null)}</strong>
+        <strong>${formatNullablePercent(remaining.primaryRemainingPercent)}</strong>
         <em>百分比可靠；token 余量需要后续积累 5 小时快照后推测。</em>
       </article>
       <article class="remaining-row">
         <span>每周窗口</span>
-        <strong>${formatNullablePercent(secondary?.remainingPercent ?? null)}</strong>
-        <em>${weeklyEstimate ? `估算剩余 ${formatCompact(weeklyEstimate.remainingTokens)} tokens` : "当前样本不足以估算 token 余量。"}</em>
+        <strong>${formatNullablePercent(remaining.secondaryRemainingPercent)}</strong>
+        <em>${remaining.weeklyEstimate ? `估算剩余 ${formatCompact(remaining.weeklyEstimate.remainingTokens)} tokens` : "当前样本不足以估算 token 余量。"}</em>
       </article>
-      ${weeklyEstimate ? `
+      ${remaining.weeklyEstimate ? `
         <article class="estimate-box">
           <span>周额度推测</span>
-          <strong>${formatCompact(weeklyEstimate.totalQuotaTokens)} tokens</strong>
-          <em>基于本周已用 ${formatCompact(weeklyEstimate.usedTokens)} tokens / ${formatNullablePercent(weeklyEstimate.usedPercent)}。</em>
+          <strong>${formatCompact(remaining.weeklyEstimate.totalQuotaTokens)} tokens</strong>
+          <em>基于本周已用 ${formatCompact(remaining.weeklyEstimate.usedTokens)} tokens / ${formatNullablePercent(remaining.weeklyEstimate.usedPercent)}。</em>
         </article>
       ` : ""}
     </div>
@@ -628,7 +645,6 @@ function quotaWindowsFromParsed(parsed: ParsedEndpointData | null): QuotaWindow[
       key: window.windowKey,
       label: formatWindowLabel(window.limitWindowSeconds, fallbackLabel),
       usedPercent,
-      remainingPercent: usedPercent === null ? null : Math.max(0, 100 - usedPercent),
       resetAtMs: window.resetAtMs,
       resetAfterSeconds: window.resetAfterSeconds,
       windowSeconds: window.limitWindowSeconds
@@ -667,124 +683,6 @@ function dailyTotalsToRowFields(totals: ParsedDailyUsageTotals): Omit<DailyRow, 
     outputTokens: totals.textOutputTokens,
     totalTokens: totals.textTotalTokens
   };
-}
-
-function sumDailyRows(rows: DailyRow[]): Totals {
-  return rows.reduce<Totals>((sum, row) => ({
-    users: sum.users + row.users,
-    threads: sum.threads + row.threads,
-    turns: sum.turns + row.turns,
-    credits: sum.credits + row.credits,
-    uncachedInputTokens: sum.uncachedInputTokens + row.uncachedInputTokens,
-    cachedInputTokens: sum.cachedInputTokens + row.cachedInputTokens,
-    outputTokens: sum.outputTokens + row.outputTokens,
-    totalTokens: sum.totalTokens + row.totalTokens
-  }), emptyTotals());
-}
-
-function emptyTotals(): Totals {
-  return {
-    users: 0,
-    threads: 0,
-    turns: 0,
-    credits: 0,
-    uncachedInputTokens: 0,
-    cachedInputTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0
-  };
-}
-
-function aggregateClients(rows: DailyRow[]): ClientRow[] {
-  const map = new Map<string, ClientRow>();
-  for (const row of rows) {
-    for (const client of row.clients) {
-      const current = map.get(client.clientId) ?? {
-        clientId: client.clientId,
-        users: 0,
-        threads: 0,
-        turns: 0,
-        credits: 0,
-        uncachedInputTokens: 0,
-        cachedInputTokens: 0,
-        outputTokens: 0,
-        totalTokens: 0
-      };
-      current.users += client.users;
-      current.threads += client.threads;
-      current.turns += client.turns;
-      current.credits += client.credits;
-      current.uncachedInputTokens += client.uncachedInputTokens;
-      current.cachedInputTokens += client.cachedInputTokens;
-      current.outputTokens += client.outputTokens;
-      current.totalTokens += client.totalTokens;
-      map.set(client.clientId, current);
-    }
-  }
-  return Array.from(map.values()).sort((a, b) => b.totalTokens - a.totalTokens);
-}
-
-function aggregateModels(rows: DailyRow[]): ModelRow[] {
-  const map = new Map<string, ModelRow>();
-  for (const row of rows) {
-    for (const model of row.models) {
-      const current = map.get(model.model) ?? {
-        model: model.model,
-        credits: 0,
-        users: 0,
-        threads: 0,
-        turns: 0
-      };
-      current.credits += model.credits;
-      current.users += model.users;
-      current.threads += model.threads;
-      current.turns += model.turns;
-      map.set(model.model, current);
-    }
-  }
-  return Array.from(map.values()).sort((a, b) => b.turns - a.turns);
-}
-
-type WeeklyEstimate = {
-  usedTokens: number;
-  usedPercent: number;
-  totalQuotaTokens: number;
-  remainingTokens: number;
-};
-
-function estimateWeeklyRemaining(windows: QuotaWindow[], rows: DailyRow[]): WeeklyEstimate | null {
-  const weekly = windows.find((window) => window.key === "secondary");
-  if (!weekly?.resetAtMs || !weekly.windowSeconds || !weekly.usedPercent || weekly.usedPercent <= 0) {
-    return null;
-  }
-
-  const startMs = weekly.resetAtMs - weekly.windowSeconds * 1000;
-  const endMs = weekly.resetAtMs;
-  const usedTokens = rows
-    .filter((row) => {
-      const dayMs = new Date(`${row.date}T00:00:00`).getTime();
-      return Number.isFinite(dayMs) && dayMs >= startMs && dayMs < endMs;
-    })
-    .reduce((sum, row) => sum + row.totalTokens, 0);
-
-  if (usedTokens <= 0) return null;
-
-  const totalQuotaTokens = usedTokens / (weekly.usedPercent / 100);
-  return {
-    usedTokens,
-    usedPercent: weekly.usedPercent,
-    totalQuotaTokens,
-    remainingTokens: Math.max(0, totalQuotaTokens - usedTokens)
-  };
-}
-
-function estimateCost(totals: Totals, profile: PriceProfile): { total: number } {
-  const total = (
-    totals.uncachedInputTokens * profile.inputPerMillion
-    + totals.cachedInputTokens * profile.cachedInputPerMillion
-    + totals.outputTokens * profile.outputPerMillion
-  ) / 1_000_000;
-  return { total };
 }
 
 function clampPercent(value: number | null | undefined): number | null {

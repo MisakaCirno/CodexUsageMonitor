@@ -27,11 +27,13 @@ The frontend currently consumes:
 DashboardResult
   usage.parsedResponse
   dailyWorkspace.parsedResponse
+  derivedMetrics
   parserWarnings
 ```
 
-It still computes local dashboard metrics such as 30-day totals, shares, and
-cost estimates. Those should move into `DerivedMetricEngine` next.
+Dashboard-level derived metrics such as 30-day totals, shares, aggregated
+clients/models, remaining estimates, and API-equivalent cost now come from
+`DerivedMetricEngine`.
 
 ## UI Classification
 
@@ -46,7 +48,5 @@ This prevents users from confusing upstream facts with local interpretation.
 
 ## Future Work
 
-- Replace frontend metric calculations with backend derived metrics.
 - Add a history page backed by `SnapshotStore`.
 - Add parser warning surfaces for endpoint shape drift.
-

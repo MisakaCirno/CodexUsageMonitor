@@ -1,8 +1,10 @@
 mod endpoints;
+mod metrics;
 mod parsers;
 mod storage;
 
 use endpoints::{core_endpoints, EndpointDefinition, DAILY_WORKSPACE_USAGE, WHAM_USAGE};
+use metrics::DerivedDashboardMetrics;
 use parsers::{ParsedEndpointData, ParserWarning};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -53,6 +55,7 @@ struct CodexDashboardResult {
     last_refresh: Option<String>,
     usage: EndpointResult,
     daily_workspace: EndpointResult,
+    derived_metrics: DerivedDashboardMetrics,
     error: Option<String>,
 }
 
@@ -254,6 +257,11 @@ fn dashboard_from_credentials(
     daily_workspace: EndpointResult,
     error: Option<String>,
 ) -> CodexDashboardResult {
+    let derived_metrics = metrics::derive_dashboard_metrics(
+        usage.parsed_response.as_ref(),
+        daily_workspace.parsed_response.as_ref(),
+    );
+
     CodexDashboardResult {
         success: usage.ok && daily_workspace.ok,
         queried_at: now_ms(),
@@ -265,6 +273,7 @@ fn dashboard_from_credentials(
         last_refresh: credentials.last_refresh.clone(),
         usage,
         daily_workspace,
+        derived_metrics,
         error,
     }
 }

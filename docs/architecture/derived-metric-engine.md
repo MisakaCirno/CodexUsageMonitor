@@ -20,7 +20,7 @@ estimates. It should be separate from both Parser and UI.
 
 ## Candidate Metrics
 
-Exact derived metrics:
+Current exact derived metrics:
 
 - 30-day token totals.
 - 30-day turns and threads.
@@ -29,11 +29,14 @@ Exact derived metrics:
 - Aggregated client usage.
 - Aggregated model activity.
 
-Estimated metrics:
+Current estimated metrics:
 
 - Remaining percentage from `100 - used_percent`.
 - Weekly remaining token estimate.
 - API-equivalent cost estimate.
+
+Future estimated metrics:
+
 - Future 5-hour token estimate after enough snapshots exist.
 
 ## Formula Versioning
@@ -50,10 +53,32 @@ metric_value_json
 If a formula changes, increment the version instead of silently changing old
 metric meaning.
 
+## Current Implementation
+
+Current code lives in [metrics.rs](../../src-tauri/src/metrics.rs).
+
+`DerivedDashboardMetrics` currently returns:
+
+```text
+formula_set_version
+recent_window_days
+formula_versions
+recent_totals
+all_totals
+output_share_percent
+cached_input_share_percent
+clients
+models
+remaining
+costs
+```
+
+The frontend consumes these values directly and keeps only chart geometry and
+display formatting in TypeScript.
+
 ## Future Work
 
-- Move current frontend calculations into a Rust `metrics` module.
-- Add formula constants such as `api_equivalent_cost@1`.
 - Decide which metrics are computed on read and which are persisted per
   snapshot.
-
+- Add durable metric storage after `SnapshotStore` is implemented.
+- Add 5-hour token estimate after enough local snapshots exist.
