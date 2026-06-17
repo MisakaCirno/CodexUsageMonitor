@@ -108,6 +108,17 @@ type SnapshotSummary = {
   endpointSampleCount: number;
 };
 
+type CollectionRunRecord = {
+  id: string;
+  trigger: string;
+  startedAtMs: number;
+  finishedAtMs: number | null;
+  success: boolean | null;
+  snapshotId: string | null;
+  error: string | null;
+  createdAtMs: number;
+};
+
 type EndpointSampleRecord = {
   id: string;
   snapshotId: string;
@@ -639,6 +650,17 @@ app.innerHTML = `
           </div>
         </div>
 
+        <article class="panel run-log-panel">
+          <div class="panel-title">
+            <div>
+              <h2>Collection Runs</h2>
+              <p>采集任务状态与关联 snapshot</p>
+            </div>
+            ${sourceBadge("meta", "Run Log")}
+          </div>
+          <div id="collection-run-list" class="run-log-list"></div>
+        </article>
+
         <section class="history-grid">
           <article class="panel history-list-panel">
             <div class="panel-title">
@@ -781,6 +803,7 @@ const historyRefreshButton = document.querySelector<HTMLButtonElement>("#history
 const historyStatusNode = document.querySelector<HTMLElement>("#history-status")!;
 const historyListNode = document.querySelector<HTMLElement>("#history-list")!;
 const historyDetailNode = document.querySelector<HTMLElement>("#history-detail")!;
+const collectionRunListNode = document.querySelector<HTMLElement>("#collection-run-list")!;
 const reportFromInput = document.querySelector<HTMLInputElement>("#report-from")!;
 const reportToInput = document.querySelector<HTMLInputElement>("#report-to")!;
 const reportTopInput = document.querySelector<HTMLInputElement>("#report-top")!;
@@ -917,7 +940,10 @@ async function refreshHistory(preferredSnapshotId?: string): Promise<void> {
   historyStatusNode.textContent = "正在读取";
 
   try {
-    const snapshots = await invoke<SnapshotSummary[]>("list_snapshots", { limit: 50 });
+    const [snapshots, collectionRuns] = await Promise.all([
+      invoke<SnapshotSummary[]>("list_snapshots", { limit: 50 }),
+      invoke<CollectionRunRecord[]>("list_collection_runs", { limit: 50 })
+    ]);
     latestSnapshots = snapshots;
     historyLoaded = true;
 
@@ -929,6 +955,7 @@ async function refreshHistory(preferredSnapshotId?: string): Promise<void> {
       : null;
     selectedSnapshotId = preferred ?? existing ?? snapshots[0]?.id ?? null;
 
+    renderCollectionRuns(collectionRuns);
     renderHistoryList(snapshots, selectedSnapshotId);
 
     if (selectedSnapshotId) {
@@ -941,6 +968,7 @@ async function refreshHistory(preferredSnapshotId?: string): Promise<void> {
     historyLoaded = false;
     historyStatusNode.textContent = "历史读取失败";
     historyListNode.innerHTML = renderEmpty(formatError(error));
+    collectionRunListNode.innerHTML = "";
     historyDetailNode.innerHTML = "";
   } finally {
     historyRefreshButton.disabled = false;
@@ -1605,6 +1633,64 @@ function renderHistoryList(snapshots: SnapshotSummary[], activeSnapshotId: strin
   });
 }
 
+function renderCollectionRuns(runs: CollectionRunRecord[]): void {
+  if (!runs.length) {
+    collectionRunListNode.innerHTML = renderEmpty("还没有采集运行记录。");
+    return;
+  }
+
+  collectionRunListNode.innerHTML = `
+    <div class="history-table-wrap">
+      <table class="history-table run-log-table">
+        <thead>
+          <tr>
+            <th>started_at</th>
+            <th>trigger</th>
+            <th>status</th>
+            <th>duration</th>
+            <th>snapshot_id</th>
+            <th>error</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${runs.map((run) => `
+            <tr>
+              <td>${escapeHtml(formatFullDateTime(run.startedAtMs))}</td>
+              <td>${escapeHtml(run.trigger)}</td>
+              <td>${renderRunStatus(run)}</td>
+              <td>${escapeHtml(formatDurationMs(run.startedAtMs, run.finishedAtMs))}</td>
+              <td>${renderRunSnapshotLink(run.snapshotId)}</td>
+              <td class="truncate-cell" title="${escapeHtml(run.error ?? "")}">${escapeHtml(run.error ?? "-")}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `;
+
+  collectionRunListNode.querySelectorAll<HTMLButtonElement>("[data-run-snapshot-id]").forEach((node) => {
+    node.addEventListener("click", () => {
+      const snapshotId = node.dataset.runSnapshotId;
+      if (snapshotId) void loadSnapshotDetail(snapshotId);
+    });
+  });
+}
+
+function renderRunStatus(run: CollectionRunRecord): string {
+  if (run.success === null) return `<span class="status-pill neutral">running</span>`;
+  return renderStatusPill(run.success ? "success" : "failed", run.success);
+}
+
+function renderRunSnapshotLink(snapshotId: string | null): string {
+  if (!snapshotId) return "-";
+
+  return `
+    <button type="button" class="inline-link-button" data-run-snapshot-id="${escapeHtml(snapshotId)}">
+      ${escapeHtml(snapshotId)}
+    </button>
+  `;
+}
+
 function renderSnapshotDetail(detail: SnapshotDetail): string {
   return `
     <section class="snapshot-summary">
@@ -2103,6 +2189,15 @@ function formatDurationSeconds(seconds: number | null): string {
   if (days > 0) return `${days} 天 ${hours} 小时`;
   if (hours > 0) return `${hours} 小时 ${minutes} 分钟`;
   return `${minutes} 分钟`;
+}
+
+function formatDurationMs(startedAtMs: number, finishedAtMs: number | null): string {
+  if (!finishedAtMs) return "running";
+  const durationMs = Math.max(0, finishedAtMs - startedAtMs);
+  if (durationMs < 1000) return `${durationMs} ms`;
+  const seconds = Math.floor(durationMs / 1000);
+  if (seconds < 60) return `${seconds} 秒`;
+  return formatDurationSeconds(seconds);
 }
 
 function formatDateTime(value: number | null): string {

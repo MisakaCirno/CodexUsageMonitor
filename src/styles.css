@@ -618,15 +618,21 @@ input[type="checkbox"] {
   min-height: 420px;
 }
 
+.run-log-panel {
+  margin-bottom: 12px;
+}
+
 .snapshot-list,
 .snapshot-detail,
-.sample-list {
+.sample-list,
+.run-log-list {
   display: grid;
   gap: 10px;
 }
 
 .snapshot-list,
-.snapshot-detail {
+.snapshot-detail,
+.run-log-list {
   padding: 14px;
 }
 
@@ -781,6 +787,33 @@ input[type="checkbox"] {
   color: #b42318;
 }
 
+.status-pill.neutral {
+  background: #eef2f4;
+  color: #607282;
+}
+
+.inline-link-button {
+  background: transparent;
+  border: 0;
+  color: #164e63;
+  display: inline;
+  font-weight: 800;
+  height: auto;
+  justify-content: flex-start;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  text-align: left;
+  text-overflow: ellipsis;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+
+.inline-link-button:hover {
+  color: #0f3948;
+}
+
 .snapshot-summary dl,
 .sample-meta {
   display: grid;
@@ -906,12 +939,22 @@ input[type="checkbox"] {
   min-width: 440px;
 }
 
+.history-table.run-log-table {
+  min-width: 820px;
+}
+
 .history-table th,
 .history-table td {
   border-bottom: 1px solid rgba(108, 124, 139, 0.14);
   padding: 8px 10px;
   text-align: left;
   white-space: nowrap;
+}
+
+.history-table .truncate-cell {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .history-table th {
