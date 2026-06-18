@@ -16,7 +16,8 @@
     "probe:endpoints": "node scripts/probe-codex-endpoints.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.0.0"
+    "@tauri-apps/api": "^2.0.0",
+    "echarts": "^6.1.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",

@@ -7,7 +7,7 @@ view adaptation. It should not understand upstream raw JSON response paths.
 
 - Render dashboard, history, settings, and report views.
 - Adapt backend domain models into UI-friendly rows.
-- Calculate chart geometry, ordering, and display formatting.
+- Adapt chart-ready rows into chart options, ordering, and display formatting.
 - Show parser warnings and collection errors clearly.
 - Keep API-returned, visualized, derived, and estimated data visually distinct.
 
@@ -64,6 +64,22 @@ The UI should keep these categories separate:
 - Local estimates.
 
 This prevents users from confusing upstream facts with local interpretation.
+
+## Charting Boundary
+
+Charts use Apache ECharts through a thin local adapter in `src/main.ts`.
+Frontend code should keep business calculations outside chart options:
+
+- Backend and storage modules produce durable rows and metrics.
+- View code selects the visible range and labels.
+- Chart adapter functions convert rows into ECharts options.
+- ECharts owns geometry, hover emphasis, tooltip behavior, legends, time axes,
+  and data zoom.
+
+Prefer adding a new adapter function over hand-writing SVG geometry for new
+charts. Hand-written SVG is still acceptable for small icons or non-data
+decorations, but usage trends and report charts should stay on the charting
+library path.
 
 ## View Information Architecture
 

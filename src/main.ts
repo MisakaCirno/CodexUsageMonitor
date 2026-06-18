@@ -1,5 +1,28 @@
 import { invoke } from "@tauri-apps/api/core";
+import { BarChart, LineChart } from "echarts/charts";
+import {
+  AriaComponent,
+  DataZoomComponent,
+  GridComponent,
+  LegendComponent,
+  TooltipComponent
+} from "echarts/components";
+import * as echarts from "echarts/core";
+import type { EChartsType } from "echarts/core";
+import { CanvasRenderer } from "echarts/renderers";
+import type { EChartsOption } from "echarts/types/dist/shared";
 import "./styles.css";
+
+echarts.use([
+  AriaComponent,
+  BarChart,
+  CanvasRenderer,
+  DataZoomComponent,
+  GridComponent,
+  LegendComponent,
+  LineChart,
+  TooltipComponent
+]);
 
 type CredentialStatus = "valid" | "expired" | "not_found" | "parse_error" | "unsupported";
 
@@ -638,8 +661,23 @@ type GuidanceAction = {
   view: ViewKey;
 };
 
+type UsageWindowChartTone = "primary" | "secondary";
+
 const DEFAULT_VIEW: ViewKey = "overview";
 const DEFAULT_LOCALE: LocaleCode = "zh-CN";
+const CHART_COLORS = {
+  uncached: "#0f62fe",
+  cached: "#007d79",
+  output: "#6929c4",
+  primaryWindow: "#0f62fe",
+  secondaryWindow: "#007d79",
+  accent: "#ff832b",
+  text: "#1f2937",
+  muted: "#667085",
+  axis: "#98a2b3",
+  grid: "#d9e2ec",
+  tooltipBg: "#111827"
+} as const;
 const VIEW_DEFINITIONS: ViewDefinition[] = [
   { key: "overview", labelKey: "view.overview", panelId: "overview-view" },
   { key: "report", labelKey: "view.report", panelId: "report-view" },
@@ -1198,6 +1236,11 @@ let latestSnapshots: SnapshotSummary[] = [];
 let selectedSnapshotId: string | null = null;
 let currentSettingsState: SettingsState | null = null;
 let editingPriceProfileId: string | null = null;
+const chartInstances = new Map<string, EChartsType>();
+
+window.addEventListener("resize", () => {
+  resizeCharts();
+});
 
 viewTabNodes.forEach((node) => {
   node.addEventListener("click", () => {
@@ -1304,6 +1347,8 @@ function switchView(view: ViewKey): void {
   if (view === "settings" && !settingsLoaded) {
     void refreshSettings();
   }
+
+  requestAnimationFrame(resizeCharts);
 }
 
 async function refreshDashboard(): Promise<void> {
@@ -1684,7 +1729,7 @@ function renderDashboard(result: DashboardResult): void {
     ? `${dailyRows.length} 天数据 · 最近 ${derived.recentWindowDays} 天合计 ${formatCompact(derived.recentTotals.totalTokens)} tokens`
     : "没有 daily workspace 数据";
   dailyRangeNode.textContent = formatDateRange(recentRows);
-  dailyChartNode.innerHTML = renderDailyChart(recentRows);
+  renderDailyChart(dailyChartNode, recentRows, "overview-daily-token-chart");
   costPanelNode.innerHTML = renderCostPanel(derived.costs);
   clientPanelNode.innerHTML = renderRankList(derived.clients, "totalTokens", (row) => row.clientId, renderClientDetail);
   modelPanelNode.innerHTML = renderRankList(derived.models, "turns", (row) => row.model, renderModelDetail);
@@ -1710,8 +1755,8 @@ function renderReport(report: UsageReport, trends: UsageTrends, windowHistory: R
     metricCard("Credits", formatCompact(totals.credits), `${formatNumber(report.dailyTotals.length)} days`),
     metricCard("Latest Snapshot", report.latestSnapshot ? formatDateTime(report.latestSnapshot.collectedAtMs) : "-", report.latestSnapshot?.overallStatus ?? "none")
   ].join("");
-  reportDailyChartNode.innerHTML = renderDailyChart(dailyRows);
-  reportWindowHistoryChartNode.innerHTML = renderUsageWindowHistoryCharts(windowHistory);
+  renderDailyChart(reportDailyChartNode, dailyRows, "report-daily-token-chart");
+  renderUsageWindowHistoryCharts(reportWindowHistoryChartNode, windowHistory);
   reportTrendPanelNode.innerHTML = renderUsageTrends(trends);
   reportWindowPanelNode.innerHTML = renderReportWindows(report.latestUsageWindows);
   reportClientPanelNode.innerHTML = renderReportClients(report.clientTotals);
@@ -1752,20 +1797,28 @@ function renderUsageTrends(trends: UsageTrends): string {
   `;
 }
 
-function renderUsageWindowHistoryCharts(rows: ReportUsageWindow[]): string {
+function renderUsageWindowHistoryCharts(container: HTMLElement, rows: ReportUsageWindow[]): void {
+  const primaryChartId = "report-primary-window-chart";
+  const secondaryChartId = "report-secondary-window-chart";
   const primaryRows = filterUsageWindowHistory(rows, "primary", 18_000);
   const secondaryRows = filterUsageWindowHistory(rows, "secondary", 604_800);
 
   if (!primaryRows.length && !secondaryRows.length) {
-    return renderEmpty("还没有缓存 wham_usage 额度窗口历史。开启自动定时采集后，这里会逐步形成 5h / 7d 曲线。");
+    disposeChart(primaryChartId);
+    disposeChart(secondaryChartId);
+    container.innerHTML = renderEmpty("还没有缓存 wham_usage 额度窗口历史。开启自动定时采集后，这里会逐步形成 5h / 7d 曲线。");
+    return;
   }
 
-  return `
+  container.innerHTML = `
     <div class="history-two-col">
-      ${renderUsageWindowLineChart(primaryRows, "5 小时窗口", "#28666e")}
-      ${renderUsageWindowLineChart(secondaryRows, "7 天窗口", "#7c6a0a")}
+      ${renderUsageWindowLineChartShell(primaryRows, "5 小时窗口", primaryChartId)}
+      ${renderUsageWindowLineChartShell(secondaryRows, "7 天窗口", secondaryChartId)}
     </div>
   `;
+
+  mountUsageWindowLineChart(container, primaryChartId, primaryRows, "5 小时窗口", "primary");
+  mountUsageWindowLineChart(container, secondaryChartId, secondaryRows, "7 天窗口", "secondary");
 }
 
 function filterUsageWindowHistory(
@@ -1778,7 +1831,7 @@ function filterUsageWindowHistory(
     .sort((a, b) => a.sourceCollectedAtMs - b.sourceCollectedAtMs || a.sourceSnapshotId.localeCompare(b.sourceSnapshotId));
 }
 
-function renderUsageWindowLineChart(rows: ReportUsageWindow[], title: string, color: string): string {
+function renderUsageWindowLineChartShell(rows: ReportUsageWindow[], title: string, chartId: string): string {
   const chartRows = rows
     .filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent))
     .slice(-120);
@@ -1787,67 +1840,12 @@ function renderUsageWindowLineChart(rows: ReportUsageWindow[], title: string, co
     return historySubsection(title, "0 samples", renderEmpty("这个窗口还没有可绘制的 used_percent 样本。"));
   }
 
-  const width = Math.max(520, chartRows.length * 44);
-  const height = 230;
-  const top = 22;
-  const bottom = 42;
-  const left = 46;
-  const right = 18;
-  const plotWidth = width - left - right;
-  const plotHeight = height - top - bottom;
-  const minTime = chartRows[0].sourceCollectedAtMs;
-  const maxTime = chartRows[chartRows.length - 1].sourceCollectedAtMs;
-  const timeSpan = Math.max(1, maxTime - minTime);
-
-  const pointFor = (row: ReportUsageWindow): { x: number; y: number } => {
-    const used = clampPercent(row.usedPercent) ?? 0;
-    return {
-      x: left + ((row.sourceCollectedAtMs - minTime) / timeSpan) * plotWidth,
-      y: top + plotHeight - (used / 100) * plotHeight
-    };
-  };
-
-  const points = chartRows.map((row) => {
-    const point = pointFor(row);
-    return `${point.x},${point.y}`;
-  }).join(" ");
-  const circles = chartRows.map((row) => {
-    const point = pointFor(row);
-    const label = `${formatFullDateTime(row.sourceCollectedAtMs)}\nused_percent ${formatNullablePercent(row.usedPercent)}\nreset ${formatDateTime(row.resetAtMs)}\n${row.sourceSnapshotId}`;
-    return `
-      <circle cx="${point.x}" cy="${point.y}" r="4" fill="${color}">
-        <title>${escapeHtml(label)}</title>
-      </circle>
-    `;
-  }).join("");
-  const labelStep = Math.max(1, Math.ceil(chartRows.length / 6));
-  const xLabels = chartRows.map((row, index) => {
-    if (index % labelStep !== 0 && index !== chartRows.length - 1) return "";
-    const point = pointFor(row);
-    return `<text x="${point.x}" y="${height - 16}" text-anchor="middle">${escapeHtml(formatDateTime(row.sourceCollectedAtMs))}</text>`;
-  }).join("");
-  const grid = [0, 25, 50, 75, 100].map((value) => {
-    const y = top + plotHeight - (value / 100) * plotHeight;
-    return `
-      <line x1="${left}" x2="${width - right}" y1="${y}" y2="${y}" class="grid-line"></line>
-      <text x="${left - 10}" y="${y + 4}" text-anchor="end">${value}%</text>
-    `;
-  }).join("");
   const latest = chartRows[chartRows.length - 1];
 
   return historySubsection(
     title,
     `${chartRows.length} samples · latest ${formatNullablePercent(latest.usedPercent)}`,
-    `
-      <div class="chart-scroll">
-        <svg class="daily-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(title)} used_percent 趋势图">
-          ${grid}
-          <polyline points="${points}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></polyline>
-          ${circles}
-          ${xLabels}
-        </svg>
-      </div>
-    `
+    chartHost(chartId, `${title} used_percent 趋势图`, "window-chart")
   );
 }
 
@@ -2419,69 +2417,333 @@ function metricCard(label: string, value: string, detail: string): string {
   `;
 }
 
-function renderDailyChart(rows: DailyRow[]): string {
-  if (!rows.length) return renderEmpty("等待 daily workspace usage。");
+function renderDailyChart(container: HTMLElement, rows: DailyRow[], chartId: string): void {
+  disposeChart(chartId);
+
+  if (!rows.length) {
+    container.innerHTML = renderEmpty("等待 daily workspace usage。");
+    return;
+  }
 
   const chartRows = rows.slice(-30);
-  const maxTokens = Math.max(...chartRows.map((row) => row.totalTokens), 1);
-  const width = Math.max(760, chartRows.length * 34);
-  const height = 280;
-  const top = 22;
-  const bottom = 42;
-  const left = 48;
-  const right = 16;
-  const plotHeight = height - top - bottom;
-  const barGap = 8;
-  const barWidth = Math.max(12, (width - left - right) / chartRows.length - barGap);
+  container.innerHTML = chartHost(chartId, "每日 Token 使用堆叠柱状图", "daily-token-chart");
 
-  const bars = chartRows.map((row, index) => {
-    const x = left + index * (barWidth + barGap);
-    const uncachedHeight = valueHeight(row.uncachedInputTokens, maxTokens, plotHeight);
-    const cachedHeight = valueHeight(row.cachedInputTokens, maxTokens, plotHeight);
-    const outputHeight = valueHeight(row.outputTokens, maxTokens, plotHeight);
-    const base = top + plotHeight;
-    const yOutput = base - outputHeight;
-    const yCached = yOutput - cachedHeight;
-    const yUncached = yCached - uncachedHeight;
-    const label = row.date.slice(5);
-    const title = `${row.date}\n总量 ${formatNumber(row.totalTokens)}\n非缓存输入 ${formatNumber(row.uncachedInputTokens)}\n缓存输入 ${formatNumber(row.cachedInputTokens)}\n输出 ${formatNumber(row.outputTokens)}`;
+  const host = chartHostElement(container, chartId);
+  if (!host) return;
 
-    return `
-      <g>
-        <title>${escapeHtml(title)}</title>
-        <rect x="${x}" y="${yUncached}" width="${barWidth}" height="${uncachedHeight}" rx="3" fill="#28666e"></rect>
-        <rect x="${x}" y="${yCached}" width="${barWidth}" height="${cachedHeight}" rx="3" fill="#7c6a0a"></rect>
-        <rect x="${x}" y="${yOutput}" width="${barWidth}" height="${outputHeight}" rx="3" fill="#b24c3f"></rect>
-        <text x="${x + barWidth / 2}" y="${height - 18}" text-anchor="middle">${escapeHtml(label)}</text>
-      </g>
-    `;
-  }).join("");
+  mountChart(chartId, host, dailyTokenChartOption(chartRows));
+}
 
-  const grid = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-    const y = top + plotHeight - plotHeight * ratio;
-    return `
-      <line x1="${left}" x2="${width - right}" y1="${y}" y2="${y}" class="grid-line"></line>
-      <text x="${left - 10}" y="${y + 4}" text-anchor="end">${escapeHtml(formatCompact(maxTokens * ratio))}</text>
-    `;
-  }).join("");
+function mountUsageWindowLineChart(
+  container: HTMLElement,
+  chartId: string,
+  rows: ReportUsageWindow[],
+  title: string,
+  tone: UsageWindowChartTone
+): void {
+  disposeChart(chartId);
 
+  const chartRows = rows
+    .filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent))
+    .slice(-120);
+  if (!chartRows.length) return;
+
+  const host = chartHostElement(container, chartId);
+  if (!host) return;
+
+  mountChart(chartId, host, usageWindowChartOption(chartRows, title, tone));
+}
+
+function chartHost(chartId: string, ariaLabel: string, className = ""): string {
   return `
-    <div class="legend">
-      <span><i class="dot uncached"></i>非缓存输入</span>
-      <span><i class="dot cached"></i>缓存输入</span>
-      <span><i class="dot output"></i>输出</span>
-    </div>
-    <div class="chart-scroll">
-      <svg class="daily-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="每日 Token 使用柱状图">
-        ${grid}
-        ${bars}
-      </svg>
+    <div class="echart-shell">
+      <div
+        id="${escapeHtml(chartId)}"
+        class="echart-host ${escapeHtml(className)}"
+        role="img"
+        aria-label="${escapeHtml(ariaLabel)}"
+      ></div>
     </div>
   `;
 }
 
-function valueHeight(value: number, max: number, plotHeight: number): number {
-  return Math.max(0, (value / max) * plotHeight);
+function chartHostElement(container: HTMLElement, chartId: string): HTMLElement | null {
+  return container.querySelector<HTMLElement>(`#${CSS.escape(chartId)}`);
+}
+
+function mountChart(chartId: string, host: HTMLElement, option: EChartsOption): void {
+  const chart = echarts.init(host, undefined, { renderer: "canvas" });
+  chart.setOption(option, true);
+  chartInstances.set(chartId, chart);
+
+  requestAnimationFrame(() => {
+    chart.resize();
+  });
+}
+
+function disposeChart(chartId: string): void {
+  const chart = chartInstances.get(chartId);
+  if (!chart) return;
+
+  chart.dispose();
+  chartInstances.delete(chartId);
+}
+
+function resizeCharts(): void {
+  chartInstances.forEach((chart) => {
+    chart.resize();
+  });
+}
+
+function dailyTokenChartOption(rows: DailyRow[]): EChartsOption {
+  const needsZoom = rows.length > 14;
+
+  return {
+    aria: { enabled: true },
+    color: [CHART_COLORS.uncached, CHART_COLORS.cached, CHART_COLORS.output],
+    animationDuration: 220,
+    grid: {
+      top: 42,
+      right: 18,
+      bottom: needsZoom ? 58 : 30,
+      left: 58,
+      containLabel: true
+    },
+    legend: {
+      top: 0,
+      left: 0,
+      itemWidth: 10,
+      itemHeight: 10,
+      textStyle: chartTextStyle()
+    },
+    tooltip: {
+      trigger: "axis",
+      confine: true,
+      backgroundColor: CHART_COLORS.tooltipBg,
+      borderWidth: 0,
+      textStyle: { color: "#f9fafb" },
+      axisPointer: {
+        type: "shadow",
+        shadowStyle: { color: "rgba(15, 98, 254, 0.08)" }
+      },
+      formatter: (params: unknown) => dailyTokenTooltip(params, rows)
+    },
+    xAxis: {
+      type: "category",
+      data: rows.map((row) => row.date),
+      axisLabel: {
+        color: CHART_COLORS.muted,
+        formatter: (value: string) => value.slice(5)
+      },
+      axisLine: { lineStyle: { color: CHART_COLORS.axis } },
+      axisTick: { show: false }
+    },
+    yAxis: {
+      type: "value",
+      axisLabel: {
+        color: CHART_COLORS.muted,
+        formatter: (value: number) => formatCompact(value)
+      },
+      splitLine: { lineStyle: { color: CHART_COLORS.grid, type: "dashed" } }
+    },
+    dataZoom: needsZoom
+      ? [
+          { type: "inside", xAxisIndex: 0, filterMode: "none" },
+          {
+            type: "slider",
+            xAxisIndex: 0,
+            height: 18,
+            bottom: 10,
+            borderColor: "transparent",
+            fillerColor: "rgba(15, 98, 254, 0.12)",
+            handleStyle: { color: CHART_COLORS.uncached },
+            textStyle: chartTextStyle(11)
+          }
+        ]
+      : undefined,
+    series: [
+      dailyBarSeries("非缓存输入", rows.map((row) => row.uncachedInputTokens)),
+      dailyBarSeries("缓存输入", rows.map((row) => row.cachedInputTokens)),
+      dailyBarSeries("输出", rows.map((row) => row.outputTokens))
+    ]
+  };
+}
+
+function dailyBarSeries(name: string, data: number[]): Record<string, unknown> {
+  return {
+    name,
+    type: "bar",
+    stack: "tokens",
+    data,
+    barMaxWidth: 28,
+    emphasis: {
+      focus: "series",
+      itemStyle: {
+        shadowBlur: 10,
+        shadowColor: "rgba(15, 23, 42, 0.18)"
+      }
+    }
+  };
+}
+
+function usageWindowChartOption(
+  rows: ReportUsageWindow[],
+  title: string,
+  tone: UsageWindowChartTone
+): EChartsOption {
+  const color = tone === "primary" ? CHART_COLORS.primaryWindow : CHART_COLORS.secondaryWindow;
+  const needsZoom = rows.length > 10;
+
+  return {
+    aria: { enabled: true },
+    color: [color],
+    animationDuration: 220,
+    grid: {
+      top: 18,
+      right: 18,
+      bottom: needsZoom ? 54 : 30,
+      left: 46,
+      containLabel: true
+    },
+    tooltip: {
+      trigger: "axis",
+      confine: true,
+      backgroundColor: CHART_COLORS.tooltipBg,
+      borderWidth: 0,
+      textStyle: { color: "#f9fafb" },
+      axisPointer: {
+        type: "line",
+        lineStyle: { color: CHART_COLORS.accent, width: 1.5 }
+      },
+      formatter: (params: unknown) => usageWindowTooltip(params, title)
+    },
+    xAxis: {
+      type: "time",
+      axisLabel: {
+        color: CHART_COLORS.muted,
+        formatter: (value: number) => formatDateTime(value)
+      },
+      axisLine: { lineStyle: { color: CHART_COLORS.axis } },
+      axisTick: { show: false }
+    },
+    yAxis: {
+      type: "value",
+      min: 0,
+      max: 100,
+      axisLabel: {
+        color: CHART_COLORS.muted,
+        formatter: "{value}%"
+      },
+      splitLine: { lineStyle: { color: CHART_COLORS.grid, type: "dashed" } }
+    },
+    dataZoom: needsZoom
+      ? [
+          { type: "inside", xAxisIndex: 0, filterMode: "none" },
+          {
+            type: "slider",
+            xAxisIndex: 0,
+            height: 16,
+            bottom: 8,
+            borderColor: "transparent",
+            fillerColor: `${color}22`,
+            handleStyle: { color },
+            textStyle: chartTextStyle(11)
+          }
+        ]
+      : undefined,
+    series: [
+      {
+        name: title,
+        type: "line",
+        smooth: true,
+        showSymbol: true,
+        symbol: "circle",
+        symbolSize: 7,
+        lineStyle: { width: 3 },
+        itemStyle: { color },
+        areaStyle: { color: `${color}18` },
+        emphasis: {
+          focus: "series",
+          scale: 1.35,
+          itemStyle: {
+            borderColor: "#ffffff",
+            borderWidth: 2,
+            shadowBlur: 10,
+            shadowColor: `${color}55`
+          }
+        },
+        data: rows.map((row) => [
+          row.sourceCollectedAtMs,
+          clampPercent(row.usedPercent) ?? 0,
+          row.sourceSnapshotId,
+          row.resetAtMs,
+          row.limitWindowSeconds
+        ])
+      }
+    ]
+  };
+}
+
+function chartTextStyle(fontSize = 12): { color: string; fontSize: number; fontFamily: string } {
+  return {
+    color: CHART_COLORS.muted,
+    fontSize,
+    fontFamily: "Inter, Segoe UI, Microsoft YaHei, sans-serif"
+  };
+}
+
+type EChartTooltipParam = {
+  axisValue?: string | number;
+  axisValueLabel?: string;
+  marker?: string;
+  name?: string;
+  seriesName?: string;
+  value?: unknown;
+  data?: unknown;
+};
+
+function dailyTokenTooltip(params: unknown, rows: DailyRow[]): string {
+  const items = tooltipItems(params);
+  const first = items[0];
+  const date = String(first?.axisValue ?? first?.name ?? "");
+  const row = rows.find((candidate) => candidate.date === date);
+  const lines = items
+    .map((item) => `${item.marker ?? ""}${escapeHtml(item.seriesName ?? "-")}: <strong>${escapeHtml(formatNumber(tooltipNumber(item.value)))}</strong>`)
+    .join("<br/>");
+  const total = row ? `<br/><span>总量: <strong>${escapeHtml(formatNumber(row.totalTokens))}</strong></span>` : "";
+
+  return `<strong>${escapeHtml(date || "-")}</strong><br/>${lines}${total}`;
+}
+
+function usageWindowTooltip(params: unknown, title: string): string {
+  const item = tooltipItems(params)[0];
+  const data = Array.isArray(item?.data) ? item.data : [];
+  const collectedAt = Number(data[0] ?? item?.axisValue ?? 0);
+  const used = Number(data[1] ?? 0);
+  const snapshotId = String(data[2] ?? "-");
+  const resetAtMs = data[3] === null || data[3] === undefined ? null : Number(data[3]);
+  const limitSeconds = data[4] === null || data[4] === undefined ? null : Number(data[4]);
+
+  return [
+    `<strong>${escapeHtml(title)}</strong>`,
+    `采集: <strong>${escapeHtml(formatFullDateTime(collectedAt))}</strong>`,
+    `used_percent: <strong>${escapeHtml(formatNullablePercent(used))}</strong>`,
+    `reset: <strong>${escapeHtml(formatDateTime(resetAtMs))}</strong>`,
+    `窗口: <strong>${escapeHtml(formatWindowSeconds(limitSeconds))}</strong>`,
+    `<span class="tooltip-muted">${escapeHtml(snapshotId)}</span>`
+  ].join("<br/>");
+}
+
+function tooltipItems(params: unknown): EChartTooltipParam[] {
+  return (Array.isArray(params) ? params : [params]).filter(Boolean) as EChartTooltipParam[];
+}
+
+function tooltipNumber(value: unknown): number {
+  if (Array.isArray(value)) {
+    return Number(value[1]) || 0;
+  }
+
+  return Number(value) || 0;
 }
 
 function renderCostPanel(costs: ApiEquivalentCostEstimate[]): string {
