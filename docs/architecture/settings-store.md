@@ -28,6 +28,7 @@ Those are handled by separate modules.
 
 ```text
 schema_version
+locale
 codex_auth_path_override
 database_path_override
 launch_on_startup
@@ -92,6 +93,8 @@ effective_database_path
 - `save_settings` also synchronizes the OS autostart entry.
 - `StartupRuntime` consumes `launch_on_startup` and
   `start_minimized_to_tray`.
+- `FrontendBoundary` consumes `locale` for UI language selection. Unsupported
+  locale values normalize to `zh-CN`.
 - `BackgroundScheduler` consumes `auto_refresh_enabled`, `collect_on_startup`,
   and `auto_refresh_interval_minutes`.
 - `SnapshotStore` consumes `history_retention_days` after successful collection

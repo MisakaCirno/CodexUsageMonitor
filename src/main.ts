@@ -521,6 +521,7 @@ type SettingsState = {
 
 type AppSettings = {
   schemaVersion: number;
+  locale: string;
   codexAuthPathOverride: string | null;
   databasePathOverride: string | null;
   launchOnStartup: boolean;
@@ -620,9 +621,17 @@ type ViewKey = "overview" | "report" | "history" | "settings";
 
 type ViewDefinition = {
   key: ViewKey;
-  label: string;
+  labelKey: TranslationKey;
   panelId: string;
 };
+
+type LocaleCode = "zh-CN" | "en-US";
+
+type TranslationKey =
+  | "view.overview"
+  | "view.report"
+  | "view.history"
+  | "view.settings";
 
 type GuidanceAction = {
   label: string;
@@ -630,14 +639,31 @@ type GuidanceAction = {
 };
 
 const DEFAULT_VIEW: ViewKey = "overview";
+const DEFAULT_LOCALE: LocaleCode = "zh-CN";
 const VIEW_DEFINITIONS: ViewDefinition[] = [
-  { key: "overview", label: "用量概览", panelId: "overview-view" },
-  { key: "report", label: "报表", panelId: "report-view" },
-  { key: "history", label: "采集历史", panelId: "history-view" },
-  { key: "settings", label: "设置", panelId: "settings-view" }
+  { key: "overview", labelKey: "view.overview", panelId: "overview-view" },
+  { key: "report", labelKey: "view.report", panelId: "report-view" },
+  { key: "history", labelKey: "view.history", panelId: "history-view" },
+  { key: "settings", labelKey: "view.settings", panelId: "settings-view" }
 ];
 
+const TRANSLATIONS: Record<LocaleCode, Record<TranslationKey, string>> = {
+  "zh-CN": {
+    "view.overview": "用量概览",
+    "view.report": "报表",
+    "view.history": "采集历史",
+    "view.settings": "设置"
+  },
+  "en-US": {
+    "view.overview": "Overview",
+    "view.report": "Reports",
+    "view.history": "History",
+    "view.settings": "Settings"
+  }
+};
+
 const SETTING_TOOLTIPS = {
+  locale: "界面语言。当前先用于顶层导航和后续多语言迁移的基础配置；未迁移的文案会继续显示中文。",
   codexAuthPathOverride: "Codex OAuth auth.json 的自定义路径。留空时按 CODEX_AUTH_PATH、CODEX_HOME/auth.json、~/.codex/auth.json 的顺序自动解析。",
   databasePathOverride: "SQLite 历史数据库的自定义路径。留空时使用 Tauri app data 目录；长期监测建议放在稳定且可写的位置。",
   launchOnStartup: "登录 Windows 后自动启动本工具。保存设置时会同步系统自启动项。",
@@ -660,6 +686,8 @@ const SETTING_TOOLTIPS = {
   primaryAlertThreshold: "5 小时窗口剩余百分比低于或等于此阈值时生成本地提醒。",
   secondaryAlertThreshold: "每周窗口剩余百分比低于或等于此阈值时生成本地提醒。"
 } as const;
+
+let currentLocale: LocaleCode = DEFAULT_LOCALE;
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("App mount node not found.");
@@ -940,6 +968,13 @@ app.innerHTML = `
             ${sourceBadge("meta", "SettingsStore")}
           </div>
           <form id="settings-form" class="settings-form">
+            <label class="field-row" ${settingTooltipAttr("locale")}>
+              <span>界面语言</span>
+              <select id="setting-locale">
+                <option value="zh-CN">简体中文</option>
+                <option value="en-US">English</option>
+              </select>
+            </label>
             <label class="field-row" ${settingTooltipAttr("codexAuthPathOverride")}>
               <span>Codex auth path override</span>
               <input id="setting-auth-path" type="text" placeholder="留空使用默认 auth.json" />
@@ -1123,6 +1158,7 @@ const reportWindowPanelNode = document.querySelector<HTMLElement>("#report-windo
 const reportClientPanelNode = document.querySelector<HTMLElement>("#report-client-panel")!;
 const reportModelPanelNode = document.querySelector<HTMLElement>("#report-model-panel")!;
 const settingsFormNode = document.querySelector<HTMLFormElement>("#settings-form")!;
+const settingsLocaleSelect = document.querySelector<HTMLSelectElement>("#setting-locale")!;
 const settingsAuthPathInput = document.querySelector<HTMLInputElement>("#setting-auth-path")!;
 const settingsDbPathInput = document.querySelector<HTMLInputElement>("#setting-db-path")!;
 const settingsLaunchStartupInput = document.querySelector<HTMLInputElement>("#setting-launch-startup")!;
@@ -1212,6 +1248,10 @@ reportExportCsvButton.addEventListener("click", () => {
 settingsFormNode.addEventListener("submit", (event) => {
   event.preventDefault();
   void saveSettings();
+});
+
+settingsLocaleSelect.addEventListener("change", () => {
+  applyLocale(settingsLocaleSelect.value);
 });
 
 settingsActivePriceSelect.addEventListener("change", () => {
@@ -1891,6 +1931,8 @@ function renderReportModels(rows: ReportModelUsageTotal[]): string {
 
 function renderSettings(state: SettingsState, storageStatus: StorageMaintenanceStatus): void {
   const settings = state.settings;
+  settingsLocaleSelect.value = normalizeLocale(settings.locale);
+  applyLocale(settings.locale);
   settingsAuthPathInput.value = settings.codexAuthPathOverride ?? "";
   settingsDbPathInput.value = settings.databasePathOverride ?? "";
   settingsLaunchStartupInput.checked = settings.launchOnStartup;
@@ -3082,6 +3124,23 @@ function sourceBadge(kind: "api" | "computed" | "estimate" | "meta", label: stri
   return `<span class="source-badge ${kind}">${escapeHtml(label)}</span>`;
 }
 
+function normalizeLocale(value: string | null | undefined): LocaleCode {
+  return value === "en-US" ? "en-US" : DEFAULT_LOCALE;
+}
+
+function applyLocale(value: string | null | undefined): void {
+  currentLocale = normalizeLocale(value);
+  settingsLocaleSelect.value = currentLocale;
+  viewTabNodes.forEach((node) => {
+    const view = VIEW_DEFINITIONS.find((definition) => definition.key === node.dataset.view);
+    if (view) node.textContent = t(view.labelKey);
+  });
+}
+
+function t(key: TranslationKey): string {
+  return TRANSLATIONS[currentLocale][key] ?? TRANSLATIONS[DEFAULT_LOCALE][key] ?? key;
+}
+
 function settingTooltipAttr(key: keyof typeof SETTING_TOOLTIPS): string {
   const tip = SETTING_TOOLTIPS[key];
   return `title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}"`;
@@ -3095,7 +3154,7 @@ function renderViewTabs(active: ViewKey): string {
       data-view="${escapeHtml(view.key)}"
       aria-pressed="${view.key === active ? "true" : "false"}"
     >
-      ${escapeHtml(view.label)}
+      ${escapeHtml(t(view.labelKey))}
     </button>
   `).join("");
 }
@@ -3164,6 +3223,7 @@ function settingsFromForm(previous: AppSettings): AppSettings {
   const activePriceProfileId = settingsActivePriceSelect.value || previous.activePriceProfileId;
   return {
     ...previous,
+    locale: normalizeLocale(settingsLocaleSelect.value),
     codexAuthPathOverride: normalizedInputValue(settingsAuthPathInput.value),
     databasePathOverride: normalizedInputValue(settingsDbPathInput.value),
     launchOnStartup: settingsLaunchStartupInput.checked,

@@ -20,6 +20,7 @@ mindmap
       Tray Runtime
       Startup Runtime
       Usage Trends
+      Localization
     Collection
       Credential Provider
       Endpoint Registry
@@ -67,6 +68,8 @@ mindmap
   - Autostart synchronization and start-minimized behavior
 - [Usage Trends](./usage-trends.md)
   - Daily burn summaries and quota depletion estimates from cached history
+- [Localization](./localization.md)
+  - UI locale settings and translation key migration policy
 - Collection
   - [Credential Provider](./credential-provider.md)
   - [Endpoint Registry](./endpoint-registry.md)

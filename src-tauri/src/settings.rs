@@ -7,16 +7,18 @@ use tauri::Manager;
 
 use crate::storage;
 
-pub const SETTINGS_SCHEMA_VERSION: u16 = 2;
+pub const SETTINGS_SCHEMA_VERSION: u16 = 3;
 pub const DEFAULT_SETTINGS_FILE_NAME: &str = "settings.json";
 const CODEX_AUTH_PATH_ENV: &str = "CODEX_AUTH_PATH";
 const CODEX_HOME_ENV: &str = "CODEX_HOME";
 const DATABASE_PATH_ENV: &str = "CODEX_USAGE_MONITOR_DB_PATH";
+const DEFAULT_LOCALE: &str = "zh-CN";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub schema_version: u16,
+    pub locale: String,
     pub codex_auth_path_override: Option<String>,
     pub database_path_override: Option<String>,
     pub launch_on_startup: bool,
@@ -72,6 +74,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
+            locale: DEFAULT_LOCALE.to_string(),
             codex_auth_path_override: None,
             database_path_override: None,
             launch_on_startup: false,
@@ -241,6 +244,7 @@ fn settings_state_from_settings(
 
 fn normalize_settings(mut settings: AppSettings) -> AppSettings {
     settings.schema_version = SETTINGS_SCHEMA_VERSION;
+    settings.locale = normalize_locale(settings.locale);
     settings.codex_auth_path_override = normalize_optional_path(settings.codex_auth_path_override);
     settings.database_path_override = normalize_optional_path(settings.database_path_override);
     settings.auto_refresh_interval_minutes =
@@ -276,6 +280,13 @@ fn normalize_settings(mut settings: AppSettings) -> AppSettings {
     }
 
     settings
+}
+
+fn normalize_locale(locale: String) -> String {
+    match locale.trim() {
+        "zh-CN" | "en-US" => locale.trim().to_string(),
+        _ => DEFAULT_LOCALE.to_string(),
+    }
 }
 
 fn normalize_price_profiles(profiles: Vec<PriceProfileSetting>) -> Vec<PriceProfileSetting> {
@@ -372,6 +383,7 @@ mod tests {
         let settings = load_settings_file(&path).expect("default settings");
 
         assert_eq!(settings.schema_version, SETTINGS_SCHEMA_VERSION);
+        assert_eq!(settings.locale, "zh-CN");
         assert!(!settings.launch_on_startup);
         assert!(!settings.start_minimized_to_tray);
         assert!(settings.collect_on_startup);
@@ -389,6 +401,7 @@ mod tests {
         let _ = fs::remove_file(&path);
         let settings = AppSettings {
             schema_version: 0,
+            locale: " unsupported ".to_string(),
             codex_auth_path_override: Some("  C:/codex/auth.json  ".to_string()),
             database_path_override: Some(" ".to_string()),
             launch_on_startup: true,
@@ -415,6 +428,7 @@ mod tests {
         let loaded = load_settings_file(&path).expect("load settings");
 
         assert_eq!(loaded.schema_version, SETTINGS_SCHEMA_VERSION);
+        assert_eq!(loaded.locale, "zh-CN");
         assert_eq!(
             loaded.codex_auth_path_override.as_deref(),
             Some("C:/codex/auth.json")
