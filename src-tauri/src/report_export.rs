@@ -79,6 +79,7 @@ fn save_export_file(
     export: UsageReportExport,
     export_dir: &Path,
 ) -> Result<SavedUsageReportExport, String> {
+    validate_export_file_name(&export.file_name)?;
     fs::create_dir_all(export_dir).map_err(|error| {
         format!(
             "Failed to create report export directory '{}': {error}",
@@ -103,6 +104,19 @@ fn save_export_file(
         mime_type: export.mime_type,
         byte_count,
     })
+}
+
+fn validate_export_file_name(file_name: &str) -> Result<(), String> {
+    if file_name.trim().is_empty()
+        || file_name.contains(['/', '\\', ':'])
+        || file_name == "."
+        || file_name == ".."
+        || file_name.contains("..")
+    {
+        return Err(format!("Unsafe report export file name '{file_name}'."));
+    }
+
+    Ok(())
 }
 
 fn export_markdown(report: &UsageReport, trends: Option<&UsageTrends>) -> String {
@@ -787,6 +801,20 @@ mod tests {
         assert!(content.contains("# Codex Usage Report"));
 
         let _ = fs::remove_dir_all(export_dir);
+    }
+
+    #[test]
+    fn save_report_export_rejects_unsafe_file_name() {
+        let export_dir = env::temp_dir().join("codex-usage-monitor-report-export-unsafe-test");
+        let _ = fs::remove_dir_all(&export_dir);
+        let mut report = fixture_report();
+        report.range.from_date = Some("..\\escape".to_string());
+
+        let error = save_usage_report_export(&report, "markdown", &export_dir)
+            .expect_err("unsafe file name should fail");
+
+        assert!(error.contains("Unsafe report export file name"));
+        assert!(!export_dir.exists());
     }
 
     fn fixture_report() -> UsageReport {

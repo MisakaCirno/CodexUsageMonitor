@@ -1,4 +1,5 @@
 use crate::migrations;
+use chrono::NaiveDate;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
 use std::{
@@ -1240,7 +1241,7 @@ pub fn get_snapshot_detail(
 pub fn get_usage_report(db_path: &Path, query: UsageReportQuery) -> Result<UsageReport, String> {
     let connection = open_database(db_path)?;
     initialize_schema(&connection)?;
-    let range = normalize_report_query(query);
+    let range = normalize_report_query(query)?;
 
     Ok(UsageReport {
         snapshot_stats: query_report_snapshot_stats(&connection)?,
@@ -1302,26 +1303,38 @@ pub fn list_usage_window_history(
     collect_rows(rows, "usage window history rows")
 }
 
-fn normalize_report_query(query: UsageReportQuery) -> UsageReportRange {
-    let mut from_date = normalize_optional_filter(query.from_date);
-    let mut to_date = normalize_optional_filter(query.to_date);
+fn normalize_report_query(query: UsageReportQuery) -> Result<UsageReportRange, String> {
+    let mut from_date = normalize_optional_filter(query.from_date)?;
+    let mut to_date = normalize_optional_filter(query.to_date)?;
     if let (Some(from), Some(to)) = (&from_date, &to_date) {
         if from > to {
             std::mem::swap(&mut from_date, &mut to_date);
         }
     }
 
-    UsageReportRange {
+    Ok(UsageReportRange {
         from_date,
         to_date,
         top_n: query.top_n.clamp(1, 100),
-    }
+    })
 }
 
-fn normalize_optional_filter(value: Option<String>) -> Option<String> {
-    value
+fn normalize_optional_filter(value: Option<String>) -> Result<Option<String>, String> {
+    let Some(value) = value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+
+    validate_report_date_filter(&value)?;
+    Ok(Some(value))
+}
+
+fn validate_report_date_filter(value: &str) -> Result<(), String> {
+    NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .map(|_| ())
+        .map_err(|_| format!("Invalid report date '{value}'. Expected YYYY-MM-DD."))
 }
 
 fn query_report_snapshot_stats(connection: &Connection) -> Result<ReportSnapshotStats, String> {
@@ -2569,6 +2582,26 @@ mod tests {
             "snapshot-report-2"
         );
         assert_eq!(report.latest_usage_windows[0].used_percent, Some(40.0));
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn usage_report_rejects_invalid_date_filters() {
+        let db_path = temp_database_path("usage-report-invalid-date-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+
+        let error = get_usage_report(
+            &db_path,
+            UsageReportQuery {
+                from_date: Some("..\\escape".to_string()),
+                to_date: None,
+                top_n: 10,
+            },
+        )
+        .expect_err("invalid report date should fail");
+
+        assert!(error.contains("Invalid report date"));
 
         let _ = fs::remove_file(db_path);
     }
