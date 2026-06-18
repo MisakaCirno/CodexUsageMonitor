@@ -9,6 +9,45 @@
 - Source: browser-observed reference
 - Probe status: HTTP 200, JSON object, about 39 KB
 
+## Date Range Query
+
+Probed on 2026-06-18 with local Codex OAuth credentials.
+
+Supported query parameters:
+
+```text
+start_date=YYYY-MM-DD
+end_date=YYYY-MM-DD
+```
+
+Observed behavior:
+
+- `start_date` / `end_date` are honored.
+- `start` / `end` are ignored and return the default window.
+- No query params return the default 31-day response.
+- `end_date` behaves like an exclusive upper bound for completed daily rows.
+- Asking through tomorrow did not return the current day in the probe; the
+  latest returned row was still the previous completed day.
+- A 364-day date diff succeeds.
+- A 365-day date diff returns HTTP 400:
+
+```json
+{"detail":"Date range must be between 1 and 365 days."}
+```
+
+Probe summary:
+
+| Query | HTTP | Rows | First date | Last date |
+| --- | ---: | ---: | --- | --- |
+| none | 200 | 31 | 2026-05-18 | 2026-06-17 |
+| `start_date=2026-06-11&end_date=2026-06-18` | 200 | 7 | 2026-06-11 | 2026-06-17 |
+| `start=2026-06-11&end=2026-06-18` | 200 | 31 | 2026-05-18 | 2026-06-17 |
+| `start_date=2025-06-19&end_date=2026-06-18` | 200 | 70 | 2026-03-19 | 2026-06-17 |
+| `start_date=2025-06-18&end_date=2026-06-18` | 400 | 0 | - | - |
+
+The 70-row result means this account only had visible data from 2026-03-19 in
+that probe. It does not prove a global server retention limit.
+
 ## Response Shape
 
 Top-level fields observed:
@@ -16,7 +55,7 @@ Top-level fields observed:
 - `data`
 - `group_by`
 
-`data` is an array of daily rows. The probe returned 29 rows. Each row contains:
+`data` is an array of daily rows. Each row contains:
 
 - `date`
 - `totals`
@@ -86,8 +125,15 @@ Store normalized daily rows:
 
 Raw body storage is unnecessary once normalized.
 
-## Notes
+## App Collection Policy
 
-The endpoint returned data without query params in the probe. Still, a browser
-discovery pass should verify whether the official page adds date range or
-grouping query params in some states.
+Codex Usage Monitor requests this endpoint with `start_date` and `end_date`.
+
+- If local `daily_usage_rows` is empty, request a 364-day backfill window.
+- If local history exists, request at least the last 5 completed days.
+- If the newest local row is older than 5 days, widen the range from one day
+  before the newest local row so collection gaps can be filled.
+- Never request more than the observed 364-day safe window in a single call.
+
+The actual request URL, including query params, is stored in
+`endpoint_samples.url` for auditability.

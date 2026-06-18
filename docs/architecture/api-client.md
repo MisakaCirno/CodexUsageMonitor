@@ -6,6 +6,7 @@ endpoint samples. It should stay transport-focused.
 ## Responsibilities
 
 - Build HTTP requests from `EndpointDefinition`.
+- Accept a collection-provided request URL when an endpoint needs query params.
 - Attach required headers:
   - `Authorization: Bearer ...` when auth is required
   - `Accept: application/json`
@@ -29,6 +30,8 @@ endpoint samples. It should stay transport-focused.
 Current transport code lives in [api_client.rs](../../src-tauri/src/api_client.rs):
 
 - `query_json_endpoint`
+- `query_json_endpoint_with_url`
+- `endpoint_url_with_query`
 - `query_codex_usage`
 - `EndpointResult`
 
@@ -52,6 +55,10 @@ parsed_response
 parser_warnings
 error
 ```
+
+`endpoint` stores the actual request URL used for the call. For
+`daily_workspace_usage`, this includes the `start_date` and `end_date` query
+params so cached endpoint samples can be audited later.
 
 ## Future Work
 

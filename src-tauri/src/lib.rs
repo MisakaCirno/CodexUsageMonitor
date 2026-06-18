@@ -1,4 +1,5 @@
 mod api_client;
+mod collection_plan;
 mod credentials;
 mod endpoints;
 mod metrics;
@@ -427,9 +428,18 @@ pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardR
         credentials.account_id.as_deref(),
     )
     .await;
-    let daily_workspace = api_client::query_json_endpoint(
+    let daily_workspace_range = daily_workspace_usage_date_range(app, &app_settings);
+    let daily_workspace_url = api_client::endpoint_url_with_query(
+        &endpoints[1],
+        &[
+            ("start_date", daily_workspace_range.start_date.as_str()),
+            ("end_date", daily_workspace_range.end_date.as_str()),
+        ],
+    );
+    let daily_workspace = api_client::query_json_endpoint_with_url(
         &client,
         &endpoints[1],
+        &daily_workspace_url,
         token,
         credentials.account_id.as_deref(),
     )
@@ -837,6 +847,16 @@ fn metric_price_profiles(app_settings: &settings::AppSettings) -> Vec<PriceProfi
             output_per_million: profile.output_per_million,
         })
         .collect()
+}
+
+fn daily_workspace_usage_date_range(
+    app: &tauri::AppHandle,
+    app_settings: &settings::AppSettings,
+) -> collection_plan::DailyWorkspaceUsageDateRange {
+    let bounds = settings::resolve_database_path(app, app_settings)
+        .ok()
+        .and_then(|db_path| storage::daily_usage_history_bounds(&db_path).ok());
+    collection_plan::daily_workspace_usage_date_range(bounds.as_ref())
 }
 
 pub(crate) fn now_ms() -> i64 {

@@ -56,6 +56,13 @@ pub struct StorageMaintenanceStatus {
     pub latest_collection_run_started_at_ms: Option<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DailyUsageHistoryBounds {
+    pub row_count: i64,
+    pub first_usage_date: Option<String>,
+    pub latest_usage_date: Option<String>,
+}
+
 #[derive(Debug)]
 pub struct NewSnapshot {
     pub id: String,
@@ -754,6 +761,31 @@ pub fn prune_old_snapshots(
         deleted_snapshots: deleted_snapshots as i64,
         deleted_collection_runs: deleted_collection_runs as i64,
     })
+}
+
+pub fn daily_usage_history_bounds(db_path: &Path) -> Result<DailyUsageHistoryBounds, String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+
+    connection
+        .query_row(
+            r#"
+            SELECT
+              COUNT(*),
+              MIN(usage_date),
+              MAX(usage_date)
+            FROM daily_usage_rows
+            "#,
+            [],
+            |row| {
+                Ok(DailyUsageHistoryBounds {
+                    row_count: row.get(0)?,
+                    first_usage_date: row.get(1)?,
+                    latest_usage_date: row.get(2)?,
+                })
+            },
+        )
+        .map_err(|error| format!("Failed to query daily usage history bounds: {error}"))
 }
 
 fn clear_snapshot_projection(
@@ -2370,6 +2402,58 @@ mod tests {
         assert_eq!(detail.usage_windows[0].window_key, "secondary");
         assert!(detail.daily_usage_rows.is_empty());
         assert!(detail.parser_warnings.is_empty());
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn reports_daily_usage_history_bounds() {
+        let db_path = temp_database_path("daily-history-bounds-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+
+        let empty_bounds = daily_usage_history_bounds(&db_path).expect("empty bounds");
+        assert_eq!(empty_bounds.row_count, 0);
+        assert!(empty_bounds.first_usage_date.is_none());
+        assert!(empty_bounds.latest_usage_date.is_none());
+
+        let snapshot = NewSnapshot {
+            id: "snapshot-bounds".to_string(),
+            collected_at_ms: 1_800_000_000_000,
+            account_id: None,
+            credential_status: "valid".to_string(),
+            overall_status: "success".to_string(),
+            created_at_ms: 1_800_000_001,
+        };
+        let samples = vec![NewEndpointSample {
+            id: "sample-bounds".to_string(),
+            snapshot_id: snapshot.id.clone(),
+            endpoint_key: "daily_workspace_usage".to_string(),
+            method: "GET".to_string(),
+            url: "https://example.test/daily".to_string(),
+            status_code: Some(200),
+            duration_ms: 123,
+            ok: true,
+            raw_json: None,
+            error: None,
+            parser_name: "daily_workspace_usage".to_string(),
+            parser_version: 1,
+            schema_hash: None,
+            collected_at_ms: snapshot.collected_at_ms,
+        }];
+        let projection = NewSnapshotProjection {
+            daily_usage_rows: vec![
+                report_daily_row(&snapshot.id, "sample-bounds", "2026-06-16", 100, 1),
+                report_daily_row(&snapshot.id, "sample-bounds", "2026-06-17", 200, 2),
+            ],
+            ..NewSnapshotProjection::default()
+        };
+
+        write_snapshot(&db_path, &snapshot, &samples, &projection).expect("write snapshot");
+
+        let bounds = daily_usage_history_bounds(&db_path).expect("stored bounds");
+        assert_eq!(bounds.row_count, 2);
+        assert_eq!(bounds.first_usage_date.as_deref(), Some("2026-06-16"));
+        assert_eq!(bounds.latest_usage_date.as_deref(), Some("2026-06-17"));
 
         let _ = fs::remove_file(db_path);
     }

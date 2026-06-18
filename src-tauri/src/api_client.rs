@@ -122,6 +122,20 @@ pub(crate) fn empty_endpoint_result(
     }
 }
 
+pub(crate) fn endpoint_url_with_query(
+    endpoint: &EndpointDefinition,
+    params: &[(&str, &str)],
+) -> String {
+    let mut url = reqwest::Url::parse(endpoint.url).expect("registered endpoint URL is valid");
+    {
+        let mut query = url.query_pairs_mut();
+        for (key, value) in params {
+            query.append_pair(key, value);
+        }
+    }
+    url.to_string()
+}
+
 pub(crate) async fn query_codex_usage(
     access_token: &str,
     account_id: Option<&str>,
@@ -193,9 +207,19 @@ pub(crate) async fn query_json_endpoint(
     access_token: &str,
     account_id: Option<&str>,
 ) -> EndpointResult {
+    query_json_endpoint_with_url(client, endpoint, endpoint.url, access_token, account_id).await
+}
+
+pub(crate) async fn query_json_endpoint_with_url(
+    client: &reqwest::Client,
+    endpoint: &EndpointDefinition,
+    request_url: &str,
+    access_token: &str,
+    account_id: Option<&str>,
+) -> EndpointResult {
     let started_at = crate::now_ms();
     let mut request = client
-        .get(endpoint.url)
+        .get(request_url)
         .header("Accept", "application/json")
         .header("User-Agent", "codex-cli")
         .timeout(Duration::from_secs(endpoint.timeout_seconds));
@@ -213,7 +237,7 @@ pub(crate) async fn query_json_endpoint(
         Err(error) => {
             return EndpointResult {
                 key: endpoint.key.to_string(),
-                endpoint: endpoint.url.to_string(),
+                endpoint: request_url.to_string(),
                 method: endpoint.method.as_str().to_string(),
                 parser_name: endpoint.parser.name.to_string(),
                 parser_version: endpoint.parser.version,
@@ -235,7 +259,7 @@ pub(crate) async fn query_json_endpoint(
         Err(error) => {
             return EndpointResult {
                 key: endpoint.key.to_string(),
-                endpoint: endpoint.url.to_string(),
+                endpoint: request_url.to_string(),
                 method: endpoint.method.as_str().to_string(),
                 parser_name: endpoint.parser.name.to_string(),
                 parser_version: endpoint.parser.version,
@@ -259,7 +283,7 @@ pub(crate) async fn query_json_endpoint(
 
     EndpointResult {
         key: endpoint.key.to_string(),
-        endpoint: endpoint.url.to_string(),
+        endpoint: request_url.to_string(),
         method: endpoint.method.as_str().to_string(),
         parser_name: endpoint.parser.name.to_string(),
         parser_version: endpoint.parser.version,
@@ -319,6 +343,19 @@ mod tests {
         assert_eq!(
             epoch_to_ms(Some(1_800_000_000_000)),
             Some(1_800_000_000_000)
+        );
+    }
+
+    #[test]
+    fn builds_endpoint_url_with_query_params() {
+        let url = endpoint_url_with_query(
+            &crate::endpoints::DAILY_WORKSPACE_USAGE,
+            &[("start_date", "2026-06-11"), ("end_date", "2026-06-18")],
+        );
+
+        assert_eq!(
+            url,
+            "https://chatgpt.com/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=2026-06-11&end_date=2026-06-18"
         );
     }
 }

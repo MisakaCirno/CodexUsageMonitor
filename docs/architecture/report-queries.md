@@ -32,6 +32,11 @@ modules.
 new snapshot for every collection batch, the same `usage_date` can appear many
 times over long-term use.
 
+Collection intentionally overlaps daily ranges. The first run requests the
+largest observed safe range, then later runs request a smaller recent or catch-up
+range. Report queries therefore must continue to treat repeated rows as normal
+cache history, not duplicates caused by corruption.
+
 Report queries therefore treat structured daily tables as an observed history
 and select the newest row per key before aggregating:
 

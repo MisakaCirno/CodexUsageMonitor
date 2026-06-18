@@ -25,6 +25,7 @@ mindmap
       Credential Provider
       Endpoint Registry
       API Client
+      Collection Plan
     Data Processing
       Parser Contract
       Snapshot Projector
@@ -74,6 +75,7 @@ mindmap
   - [Credential Provider](./credential-provider.md)
   - [Endpoint Registry](./endpoint-registry.md)
   - [API Client](./api-client.md)
+  - [Collection Plan](./collection-plan.md)
 - Data Processing
   - [Parser Contract](./parser-contract.md)
   - [Snapshot Projector](./snapshot-projector.md)
