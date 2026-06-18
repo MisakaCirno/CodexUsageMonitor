@@ -42,6 +42,10 @@ Current strategy:
 The structured daily tables deduplicate repeated rows by choosing the newest
 snapshot per `usage_date`, so overlapping refresh windows are intentional.
 
+This policy is for normal lightweight collection. Manual long-range backfill is
+owned by [History Sync](./history-sync.md), which can walk backward through
+multiple 364-day windows.
+
 ## Current Implementation
 
 Current planning code lives in

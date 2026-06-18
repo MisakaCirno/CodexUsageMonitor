@@ -143,6 +143,54 @@ type CollectionRunRecord = {
   createdAtMs: number;
 };
 
+type HistoryDateRange = {
+  startDate: string;
+  endDate: string;
+  dayCount: number;
+};
+
+type HistorySyncStatus = {
+  databasePath: string;
+  rowCount: number;
+  observedDayCount: number;
+  firstUsageDate: string | null;
+  latestUsageDate: string | null;
+  latestCompletedUsageDate: string;
+  calendarSpanDays: number | null;
+  calendarGapCount: number;
+  calendarGapRanges: HistoryDateRange[];
+  nextBackfillRange: HistoryDateRange | null;
+  incrementalRefreshDays: number;
+  maxRequestRangeDays: number;
+};
+
+type HistoryBackfillWindowResult = {
+  startDate: string;
+  endDate: string;
+  ok: boolean;
+  status: number | null;
+  durationMs: number;
+  rowCount: number;
+  firstUsageDate: string | null;
+  latestUsageDate: string | null;
+  snapshotId: string | null;
+  error: string | null;
+};
+
+type HistoryBackfillResult = {
+  startedAtMs: number;
+  finishedAtMs: number;
+  success: boolean;
+  requestedWindowCount: number;
+  storedSnapshotCount: number;
+  emptyWindowCount: number;
+  runId: string | null;
+  latestSnapshotId: string | null;
+  error: string | null;
+  windows: HistoryBackfillWindowResult[];
+  status: HistorySyncStatus;
+};
+
 type EndpointSampleRecord = {
   id: string;
   snapshotId: string;
@@ -978,10 +1026,22 @@ app.innerHTML = `
           </div>
           <div class="history-actions">
             <span id="history-status" class="refresh-status">未加载</span>
-            <button id="history-refresh" type="button">同步历史</button>
+            <button id="history-refresh" type="button">刷新列表</button>
+            <button id="history-backfill" type="button" class="secondary-button">向前回填</button>
             <button id="history-reproject-all" type="button" class="secondary-button">重解析最近</button>
           </div>
         </div>
+
+        <article class="panel history-sync-panel">
+          <div class="panel-title">
+            <div>
+              <h2>History Sync</h2>
+              <p>daily_workspace_usage 本地覆盖范围与回填计划</p>
+            </div>
+            ${sourceBadge("computed", "SQLite")}
+          </div>
+          <div id="history-sync-panel"></div>
+        </article>
 
         <article class="panel run-log-panel">
           <div class="panel-title">
@@ -1202,12 +1262,14 @@ const clientPanelNode = document.querySelector<HTMLElement>("#client-panel")!;
 const modelPanelNode = document.querySelector<HTMLElement>("#model-panel")!;
 const remainingPanelNode = document.querySelector<HTMLElement>("#remaining-panel")!;
 const historyRefreshButton = document.querySelector<HTMLButtonElement>("#history-refresh")!;
+const historyBackfillButton = document.querySelector<HTMLButtonElement>("#history-backfill")!;
 const historyReprojectAllButton = document.querySelector<HTMLButtonElement>("#history-reproject-all")!;
 const historyReprojectCurrentButton = document.querySelector<HTMLButtonElement>("#history-reproject-current")!;
 const historyStatusNode = document.querySelector<HTMLElement>("#history-status")!;
 const historyListNode = document.querySelector<HTMLElement>("#history-list")!;
 const historyDetailNode = document.querySelector<HTMLElement>("#history-detail")!;
 const collectionRunListNode = document.querySelector<HTMLElement>("#collection-run-list")!;
+const historySyncPanelNode = document.querySelector<HTMLElement>("#history-sync-panel")!;
 const reportFromInput = document.querySelector<HTMLInputElement>("#report-from")!;
 const reportToInput = document.querySelector<HTMLInputElement>("#report-to")!;
 const reportTopInput = document.querySelector<HTMLInputElement>("#report-top")!;
@@ -1294,6 +1356,10 @@ refreshButton.addEventListener("click", () => {
 
 historyRefreshButton.addEventListener("click", () => {
   void refreshHistory(selectedSnapshotId ?? undefined);
+});
+
+historyBackfillButton.addEventListener("click", () => {
+  void runHistoryBackfill();
 });
 
 historyReprojectCurrentButton.addEventListener("click", () => {
@@ -1408,9 +1474,10 @@ async function refreshHistory(preferredSnapshotId?: string): Promise<void> {
   historyStatusNode.textContent = "正在读取";
 
   try {
-    const [snapshots, collectionRuns] = await Promise.all([
+    const [snapshots, collectionRuns, syncStatus] = await Promise.all([
       invoke<SnapshotSummary[]>("list_snapshots", { limit: 50 }),
-      invoke<CollectionRunRecord[]>("list_collection_runs", { limit: 50 })
+      invoke<CollectionRunRecord[]>("list_collection_runs", { limit: 50 }),
+      invoke<HistorySyncStatus>("get_history_sync_status")
     ]);
     latestSnapshots = snapshots;
     historyLoaded = true;
@@ -1423,6 +1490,7 @@ async function refreshHistory(preferredSnapshotId?: string): Promise<void> {
       : null;
     selectedSnapshotId = preferred ?? existing ?? snapshots[0]?.id ?? null;
 
+    historySyncPanelNode.innerHTML = renderHistorySyncStatus(syncStatus);
     renderCollectionRuns(collectionRuns);
     renderHistoryList(snapshots, selectedSnapshotId);
 
@@ -1452,9 +1520,36 @@ async function refreshHistory(preferredSnapshotId?: string): Promise<void> {
       [{ label: "打开设置", view: "settings" }]
     );
     collectionRunListNode.innerHTML = "";
+    historySyncPanelNode.innerHTML = "";
     historyDetailNode.innerHTML = "";
   } finally {
     historyRefreshButton.disabled = false;
+  }
+}
+
+async function runHistoryBackfill(): Promise<void> {
+  setHistoryMaintenanceBusy(true, "正在向前回填历史");
+
+  try {
+    const result = await invoke<HistoryBackfillResult>("run_history_backfill", { maxWindows: 4 });
+    historyLoaded = false;
+    reportLoaded = false;
+    await refreshHistory(result.latestSnapshotId ?? selectedSnapshotId ?? undefined);
+    historyStatusNode.textContent = result.success
+      ? `回填完成 · ${result.requestedWindowCount} windows`
+      : "回填部分失败";
+    historySyncPanelNode.insertAdjacentHTML("afterbegin", renderHistoryBackfillResult(result));
+  } catch (error) {
+    historyStatusNode.textContent = "回填失败";
+    historySyncPanelNode.insertAdjacentHTML("afterbegin", renderGuidancePanel(
+      "历史回填失败",
+      formatError(error),
+      ["历史回填需要可用的 Codex OAuth，并会按 364 天窗口请求 daily_workspace_usage。", "如果 OAuth 过期，请先打开 Codex 或重新登录。"],
+      "error",
+      [{ label: "打开设置", view: "settings" }]
+    ));
+  } finally {
+    setHistoryMaintenanceBusy(false);
   }
 }
 
@@ -3072,6 +3167,88 @@ function renderCollectionRuns(runs: CollectionRunRecord[]): void {
   });
 }
 
+function renderHistorySyncStatus(status: HistorySyncStatus): string {
+  const latestLag = dateDiffDays(status.latestUsageDate, status.latestCompletedUsageDate);
+  const nextRange = status.nextBackfillRange
+    ? `${status.nextBackfillRange.startDate} - ${status.nextBackfillRange.endDate}`
+    : "-";
+  const gapPreview = status.calendarGapRanges.slice(0, 5);
+
+  return `
+    <section class="projection-grid">
+      ${projectionMetric("daily_rows", status.rowCount, `${formatNumber(status.observedDayCount)} observed days`)}
+      ${projectionMetric("date_range", formatNullableDateRange(status.firstUsageDate, status.latestUsageDate), `${formatDays(status.calendarSpanDays)} span`)}
+      ${projectionMetric("latest_lag", latestLag === null ? "-" : `${formatNumber(latestLag)}d`, `latest completed ${status.latestCompletedUsageDate}`)}
+      ${projectionMetric("next_backfill", nextRange, `${formatNumber(status.maxRequestRangeDays)}d window`)}
+      ${projectionMetric("recent_refresh", `${formatNumber(status.incrementalRefreshDays)}d`, "normal collection overlap")}
+      ${projectionMetric("calendar_gaps", status.calendarGapCount, "empty days or possible cache gaps")}
+    </section>
+    <div class="history-note">
+      日接口通常不会返回 0 用量日期，所以 calendar_gaps 只能表示“日历空缺或可能断档”，不能直接视为采集失败。
+    </div>
+    ${gapPreview.length ? `
+      <div class="history-table-wrap">
+        <table class="history-table compact">
+          <thead>
+            <tr>
+              <th>gap_start</th>
+              <th>gap_end</th>
+              <th>days</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${gapPreview.map((range) => `
+              <tr>
+                <td>${escapeHtml(range.startDate)}</td>
+                <td>${escapeHtml(range.endDate)}</td>
+                <td>${formatNumber(range.dayCount)}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    ` : `<div class="history-note ok">当前 observed dates 内没有日历空缺。</div>`}
+  `;
+}
+
+function renderHistoryBackfillResult(result: HistoryBackfillResult): string {
+  return historySubsection("history_backfill", result.success ? "success" : "partial failure", `
+    <section class="projection-grid">
+      ${projectionMetric("requested_windows", result.requestedWindowCount, `${formatDurationMs(result.startedAtMs, result.finishedAtMs)}`)}
+      ${projectionMetric("stored_snapshots", result.storedSnapshotCount, result.latestSnapshotId ?? "-")}
+      ${projectionMetric("empty_windows", result.emptyWindowCount, "stop condition")}
+      ${projectionMetric("run_id", result.runId ?? "-", result.success ? "success" : "failed")}
+    </section>
+    ${result.error ? `<div class="history-note warning">${escapeHtml(result.error)}</div>` : ""}
+    <div class="history-table-wrap">
+      <table class="history-table compact">
+        <thead>
+          <tr>
+            <th>range</th>
+            <th>http</th>
+            <th>rows</th>
+            <th>returned_dates</th>
+            <th>snapshot</th>
+            <th>error</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${result.windows.map((window) => `
+            <tr>
+              <td>${escapeHtml(window.startDate)} - ${escapeHtml(window.endDate)}</td>
+              <td>${window.status ?? "-"}</td>
+              <td>${formatNumber(window.rowCount)}</td>
+              <td>${escapeHtml(formatNullableDateRange(window.firstUsageDate, window.latestUsageDate))}</td>
+              <td>${window.snapshotId ? escapeHtml(window.snapshotId) : "-"}</td>
+              <td>${window.error ? escapeHtml(window.error) : renderStatusPill(window.ok ? "ok" : "failed", window.ok)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `);
+}
+
 function renderRunStatus(run: CollectionRunRecord): string {
   if (run.success === null) return `<span class="status-pill neutral">running</span>`;
   return renderStatusPill(run.success ? "success" : "failed", run.success);
@@ -3712,6 +3889,7 @@ function setSettingsBusy(busy: boolean, status?: string): void {
 
 function setHistoryMaintenanceBusy(busy: boolean, status?: string): void {
   historyRefreshButton.disabled = busy;
+  historyBackfillButton.disabled = busy;
   historyReprojectAllButton.disabled = busy;
   historyReprojectCurrentButton.disabled = busy || !selectedSnapshotId;
   if (status) historyStatusNode.textContent = status;
@@ -3895,6 +4073,14 @@ function formatDays(value: number | null | undefined): string {
     return `${Math.max(0, value * 24).toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 小时`;
   }
   return `${value.toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 天`;
+}
+
+function dateDiffDays(fromDate: string | null, toDate: string | null): number | null {
+  if (!fromDate || !toDate) return null;
+  const from = new Date(`${fromDate}T00:00:00`);
+  const to = new Date(`${toDate}T00:00:00`);
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null;
+  return Math.max(0, Math.round((to.getTime() - from.getTime()) / (24 * HOUR_MS)));
 }
 
 function formatTrendStatus(status: string): string {

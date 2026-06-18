@@ -2,6 +2,7 @@ mod api_client;
 mod collection_plan;
 mod credentials;
 mod endpoints;
+mod history_sync;
 mod metrics;
 mod migrations;
 mod notifications;
@@ -96,6 +97,8 @@ pub fn run() {
             get_usage_report,
             get_usage_trends,
             get_usage_window_history,
+            get_history_sync_status,
+            run_history_backfill,
             export_usage_report,
             save_usage_report_export
         ])
@@ -263,6 +266,21 @@ fn get_usage_window_history(
     let app_settings = settings::load_settings(&app)?;
     let db_path = settings::resolve_database_path(&app, &app_settings)?;
     storage::list_usage_window_history(&db_path, limit.unwrap_or(500))
+}
+
+#[tauri::command]
+fn get_history_sync_status(
+    app: tauri::AppHandle,
+) -> Result<history_sync::HistorySyncStatus, String> {
+    history_sync::sync_status(&app)
+}
+
+#[tauri::command]
+async fn run_history_backfill(
+    app: tauri::AppHandle,
+    max_windows: Option<u32>,
+) -> Result<history_sync::HistoryBackfillResult, String> {
+    history_sync::run_backfill(app, max_windows).await
 }
 
 #[tauri::command]
@@ -763,7 +781,7 @@ fn endpoint_samples_for_snapshot(
     ])
 }
 
-fn endpoint_sample_for_result(
+pub(crate) fn endpoint_sample_for_result(
     snapshot_id: &str,
     collected_at_ms: i64,
     endpoint: &EndpointResult,
@@ -813,7 +831,7 @@ fn dashboard_overall_status(result: &CodexDashboardResult) -> &'static str {
     }
 }
 
-fn metric_config(app_settings: &settings::AppSettings) -> MetricConfig {
+pub(crate) fn metric_config(app_settings: &settings::AppSettings) -> MetricConfig {
     MetricConfig {
         price_profiles: metric_price_profiles(app_settings),
         active_price_profile_id: Some(app_settings.active_price_profile_id.clone()),

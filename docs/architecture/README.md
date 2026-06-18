@@ -26,6 +26,7 @@ mindmap
       Endpoint Registry
       API Client
       Collection Plan
+      History Sync
     Data Processing
       Parser Contract
       Snapshot Projector
@@ -76,6 +77,7 @@ mindmap
   - [Endpoint Registry](./endpoint-registry.md)
   - [API Client](./api-client.md)
   - [Collection Plan](./collection-plan.md)
+  - [History Sync](./history-sync.md)
 - Data Processing
   - [Parser Contract](./parser-contract.md)
   - [Snapshot Projector](./snapshot-projector.md)

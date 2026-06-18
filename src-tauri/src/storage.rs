@@ -788,6 +788,26 @@ pub fn daily_usage_history_bounds(db_path: &Path) -> Result<DailyUsageHistoryBou
         .map_err(|error| format!("Failed to query daily usage history bounds: {error}"))
 }
 
+pub fn list_daily_usage_dates(db_path: &Path) -> Result<Vec<String>, String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT DISTINCT usage_date
+            FROM daily_usage_rows
+            ORDER BY usage_date ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare daily usage date query: {error}"))?;
+    let rows = statement
+        .query_map([], |row| row.get(0))
+        .map_err(|error| format!("Failed to query daily usage dates: {error}"))?;
+
+    collect_rows(rows, "daily usage dates")
+}
+
 fn clear_snapshot_projection(
     transaction: &rusqlite::Transaction<'_>,
     snapshot_id: &str,
@@ -2454,6 +2474,8 @@ mod tests {
         assert_eq!(bounds.row_count, 2);
         assert_eq!(bounds.first_usage_date.as_deref(), Some("2026-06-16"));
         assert_eq!(bounds.latest_usage_date.as_deref(), Some("2026-06-17"));
+        let dates = list_daily_usage_dates(&db_path).expect("usage dates");
+        assert_eq!(dates, vec!["2026-06-16", "2026-06-17"]);
 
         let _ = fs::remove_file(db_path);
     }
