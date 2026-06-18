@@ -806,6 +806,13 @@ let currentLocale: LocaleCode = DEFAULT_LOCALE;
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("App mount node not found.");
 
+window.addEventListener("error", (event) => {
+  renderBootError(event.error ?? event.message);
+});
+window.addEventListener("unhandledrejection", (event) => {
+  renderBootError(event.reason);
+});
+
 app.innerHTML = `
   <section class="app-shell">
     <header class="app-header">
@@ -2256,7 +2263,7 @@ function renderNotificationStatus(status: NotificationStatus): void {
 function renderMvpSummary(result: DashboardResult, quotaWindows: QuotaWindow[], dailyRows: DailyRow[]): string {
   const metrics = result.derivedMetrics;
   const primaryWindow = quotaWindows.find((window) => window.key === "primary") ?? quotaWindows[0];
-  const latestDaily = dailyRows.at(-1);
+  const latestDaily = lastItem(dailyRows);
   const activeCost = metrics.usageEstimate.activeApiEquivalentCost ?? metrics.costs[0];
   const storageValue = result.storageError
     ? "缓存失败"
@@ -2569,7 +2576,7 @@ function chartHost(chartId: string, ariaLabel: string, className = ""): string {
 }
 
 function chartHostElement(container: HTMLElement, chartId: string): HTMLElement | null {
-  return container.querySelector<HTMLElement>(`#${CSS.escape(chartId)}`);
+  return container.querySelector<HTMLElement>(`#${cssEscape(chartId)}`);
 }
 
 function mountChart(chartId: string, host: HTMLElement, option: EChartsOption): void {
@@ -3408,7 +3415,7 @@ function renderSnapshotDetail(detail: SnapshotDetail): string {
 }
 
 function renderStructuredProjection(detail: SnapshotDetail): string {
-  const latestDaily = detail.dailyUsageRows.at(-1);
+  const latestDaily = lastItem(detail.dailyUsageRows);
 
   return `
     <section class="history-section">
@@ -3881,6 +3888,24 @@ function normalizedInputValue(value: string): string | null {
   return trimmed.length ? trimmed : null;
 }
 
+function renderBootError(error: unknown): void {
+  const mount = document.querySelector<HTMLElement>("#app");
+  if (!mount) return;
+  const message = formatError(error);
+  mount.innerHTML = `
+    <main class="app-shell">
+      <section class="guidance-card error">
+        <strong>启动失败</strong>
+        <p>${escapeHtml(message)}</p>
+        <ul>
+          <li>这通常是前端运行时异常或 Tauri 命令注册失败。</li>
+          <li>如果你是从终端启动，请把终端里的错误日志也一起看。</li>
+        </ul>
+      </section>
+    </main>
+  `;
+}
+
 function setSettingsBusy(busy: boolean, status?: string): void {
   settingsSaveButton.disabled = busy;
   settingsResetButton.disabled = busy;
@@ -4083,6 +4108,16 @@ function dateDiffDays(fromDate: string | null, toDate: string | null): number | 
   return Math.max(0, Math.round((to.getTime() - from.getTime()) / (24 * HOUR_MS)));
 }
 
+function lastItem<T>(items: T[]): T | undefined {
+  return items.length ? items[items.length - 1] : undefined;
+}
+
+function cssEscape(value: string): string {
+  const css = globalThis.CSS as { escape?: (value: string) => string } | undefined;
+  if (typeof css?.escape === "function") return css.escape(value);
+  return value.replace(/[^a-zA-Z0-9_-]/g, (char) => `\\${char}`);
+}
+
 function formatTrendStatus(status: string): string {
   switch (status) {
     case "depleted":
@@ -4155,8 +4190,8 @@ function formatError(error: unknown): string {
 
 function escapeHtml(value: string): string {
   return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
