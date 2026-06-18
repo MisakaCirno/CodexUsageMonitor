@@ -136,6 +136,14 @@ pub(crate) fn endpoint_url_with_query(
     url.to_string()
 }
 
+pub(crate) fn endpoint_is_auth_error(result: &EndpointResult) -> bool {
+    matches!(
+        result.status,
+        Some(status) if status == StatusCode::UNAUTHORIZED.as_u16()
+            || status == StatusCode::FORBIDDEN.as_u16()
+    )
+}
+
 pub(crate) async fn query_codex_usage(
     access_token: &str,
     account_id: Option<&str>,
@@ -357,5 +365,18 @@ mod tests {
             url,
             "https://chatgpt.com/backend-api/wham/analytics/daily-workspace-usage-counts?start_date=2026-06-11&end_date=2026-06-18"
         );
+    }
+
+    #[test]
+    fn detects_endpoint_auth_errors() {
+        let mut result = empty_endpoint_result(&WHAM_USAGE, None);
+        result.status = Some(StatusCode::UNAUTHORIZED.as_u16());
+        assert!(endpoint_is_auth_error(&result));
+
+        result.status = Some(StatusCode::FORBIDDEN.as_u16());
+        assert!(endpoint_is_auth_error(&result));
+
+        result.status = Some(StatusCode::INTERNAL_SERVER_ERROR.as_u16());
+        assert!(!endpoint_is_auth_error(&result));
     }
 }

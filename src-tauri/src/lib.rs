@@ -462,6 +462,19 @@ pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardR
         credentials.account_id.as_deref(),
     )
     .await;
+    let credentials = if api_client::endpoint_is_auth_error(&usage)
+        || api_client::endpoint_is_auth_error(&daily_workspace)
+    {
+        CodexCredentials {
+            status: CredentialStatus::Expired,
+            message: Some(
+                "Codex OAuth authentication failed. Run `codex login` again.".to_string(),
+            ),
+            ..credentials
+        }
+    } else {
+        credentials
+    };
 
     finalize_dashboard(
         app,
