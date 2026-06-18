@@ -1257,10 +1257,12 @@ pub fn get_usage_report(db_path: &Path, query: UsageReportQuery) -> Result<Usage
 pub fn list_usage_window_history(
     db_path: &Path,
     limit: u32,
+    from_collected_at_ms: Option<i64>,
+    to_collected_at_ms: Option<i64>,
 ) -> Result<Vec<ReportUsageWindow>, String> {
     let connection = open_database(db_path)?;
     initialize_schema(&connection)?;
-    let limit = i64::from(limit.clamp(1, 2_000));
+    let limit = i64::from(limit.clamp(1, 50_000));
     let mut statement = connection
         .prepare(
             r#"
@@ -1277,6 +1279,8 @@ pub fn list_usage_window_history(
                 w.parser_version
               FROM usage_windows w
               JOIN snapshots s ON s.id = w.snapshot_id
+              WHERE (?2 IS NULL OR s.collected_at_ms >= ?2)
+                AND (?3 IS NULL OR s.collected_at_ms <= ?3)
               ORDER BY s.collected_at_ms DESC, w.snapshot_id DESC, w.window_key ASC
               LIMIT ?1
             )
@@ -1297,7 +1301,10 @@ pub fn list_usage_window_history(
         .map_err(|error| format!("Failed to prepare usage window history query: {error}"))?;
 
     let rows = statement
-        .query_map(params![limit], report_usage_window_from_row)
+        .query_map(
+            params![limit, from_collected_at_ms, to_collected_at_ms],
+            report_usage_window_from_row,
+        )
         .map_err(|error| format!("Failed to query usage window history: {error}"))?;
 
     collect_rows(rows, "usage window history rows")
@@ -2626,7 +2633,8 @@ mod tests {
             vec![("primary", 15.0), ("secondary", 25.0)],
         );
 
-        let history = list_usage_window_history(&db_path, 10).expect("usage window history");
+        let history =
+            list_usage_window_history(&db_path, 10, None, None).expect("usage window history");
 
         assert_eq!(history.len(), 4);
         assert_eq!(history[0].source_snapshot_id, "snapshot-window-1");
@@ -2634,6 +2642,18 @@ mod tests {
         assert_eq!(history[1].window_key, "secondary");
         assert_eq!(history[2].source_snapshot_id, "snapshot-window-2");
         assert_eq!(history[2].used_percent, Some(15.0));
+
+        let scoped_history = list_usage_window_history(
+            &db_path,
+            10,
+            Some(1_800_000_060_000),
+            Some(1_800_000_060_000),
+        )
+        .expect("scoped usage window history");
+        assert_eq!(scoped_history.len(), 2);
+        assert!(scoped_history
+            .iter()
+            .all(|row| row.source_snapshot_id == "snapshot-window-2"));
 
         let _ = fs::remove_file(db_path);
     }

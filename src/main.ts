@@ -5,6 +5,7 @@ import {
   DataZoomComponent,
   GridComponent,
   LegendComponent,
+  MarkLineComponent,
   TooltipComponent
 } from "echarts/components";
 import * as echarts from "echarts/core";
@@ -21,6 +22,7 @@ echarts.use([
   GridComponent,
   LegendComponent,
   LineChart,
+  MarkLineComponent,
   ScatterChart,
   TooltipComponent
 ]);
@@ -725,12 +727,20 @@ type QuotaWindowCombinedChartRows = {
 
 type QuotaWindowPointValue = [number, number, string, number | null, number | null];
 
+type DailyChartOptions = {
+  visibleWindowDays?: number;
+  emptyText?: string;
+};
+
 const DEFAULT_VIEW: ViewKey = "overview";
 const DEFAULT_LOCALE: LocaleCode = "zh-CN";
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const FIVE_HOUR_WINDOW_MS = 5 * HOUR_MS;
 const SEVEN_DAY_WINDOW_MS = 7 * 24 * HOUR_MS;
+const OVERVIEW_DAILY_CHART_ID = "overview-daily-token-chart";
+const REPORT_DAILY_CHART_ID = "report-daily-token-chart";
+const OVERVIEW_QUOTA_WINDOW_CHART_ID = "overview-quota-window-combined-chart";
 const CHART_COLORS = {
   uncached: "#0f62fe",
   cached: "#007d79",
@@ -845,6 +855,19 @@ app.innerHTML = `
 
         <section id="endpoint-health" class="endpoint-health"></section>
         <section id="quota-section" class="quota-grid"></section>
+        <article class="panel panel-wide">
+          <div class="panel-title">
+            <div>
+              <h2>额度窗口趋势</h2>
+              <p id="overview-window-subtitle">等待 wham_usage 历史</p>
+            </div>
+            <div class="panel-meta">
+              ${sourceBadge("api", "wham_usage")}
+              <span id="overview-window-range"></span>
+            </div>
+          </div>
+          <div id="overview-window-history-chart" class="chart-wrap"></div>
+        </article>
         <section id="api-daily-section" class="api-daily-grid"></section>
       </section>
 
@@ -949,6 +972,7 @@ app.innerHTML = `
         </div>
 
         <section id="report-summary" class="metric-grid"></section>
+        <section id="report-range-scope" class="range-scope"></section>
 
         <section class="layout-grid">
           <article class="panel panel-wide">
@@ -963,17 +987,6 @@ app.innerHTML = `
               </div>
             </div>
             <div id="report-daily-chart" class="chart-wrap"></div>
-          </article>
-
-          <article class="panel panel-wide">
-            <div class="panel-title">
-              <div>
-                <h2>当前 7d 窗口额度趋势</h2>
-                <p>7d 线与 5h 彩色刷新点共享同一服务端窗口时间轴</p>
-              </div>
-              ${sourceBadge("api", "wham_usage")}
-            </div>
-            <div id="report-window-history-chart" class="chart-wrap"></div>
           </article>
 
           <article class="panel panel-wide">
@@ -1259,6 +1272,9 @@ const overviewGuidanceNode = document.querySelector<HTMLElement>("#overview-guid
 const mvpSummaryNode = document.querySelector<HTMLElement>("#mvp-summary")!;
 const endpointHealthNode = document.querySelector<HTMLElement>("#endpoint-health")!;
 const quotaSectionNode = document.querySelector<HTMLElement>("#quota-section")!;
+const overviewWindowSubtitleNode = document.querySelector<HTMLElement>("#overview-window-subtitle")!;
+const overviewWindowRangeNode = document.querySelector<HTMLElement>("#overview-window-range")!;
+const overviewWindowHistoryChartNode = document.querySelector<HTMLElement>("#overview-window-history-chart")!;
 const apiDailySectionNode = document.querySelector<HTMLElement>("#api-daily-section")!;
 const metricsSectionNode = document.querySelector<HTMLElement>("#metrics-section")!;
 const dailySubtitleNode = document.querySelector<HTMLElement>("#daily-subtitle")!;
@@ -1285,9 +1301,9 @@ const reportExportMarkdownButton = document.querySelector<HTMLButtonElement>("#r
 const reportExportCsvButton = document.querySelector<HTMLButtonElement>("#report-export-csv")!;
 const reportStatusNode = document.querySelector<HTMLElement>("#report-status")!;
 const reportSummaryNode = document.querySelector<HTMLElement>("#report-summary")!;
+const reportRangeScopeNode = document.querySelector<HTMLElement>("#report-range-scope")!;
 const reportDailySubtitleNode = document.querySelector<HTMLElement>("#report-daily-subtitle")!;
 const reportDailyChartNode = document.querySelector<HTMLElement>("#report-daily-chart")!;
-const reportWindowHistoryChartNode = document.querySelector<HTMLElement>("#report-window-history-chart")!;
 const reportTrendPanelNode = document.querySelector<HTMLElement>("#report-trend-panel")!;
 const reportWindowPanelNode = document.querySelector<HTMLElement>("#report-window-panel")!;
 const reportClientPanelNode = document.querySelector<HTMLElement>("#report-client-panel")!;
@@ -1458,6 +1474,7 @@ async function refreshDashboard(): Promise<void> {
   try {
     const result = await invoke<DashboardResult>("refresh_dashboard");
     renderDashboard(result);
+    await refreshOverviewWindowHistory();
     if (activeView === "history") {
       void refreshHistory(result.snapshot?.id ?? undefined);
     } else if (result.snapshot) {
@@ -1473,6 +1490,54 @@ async function refreshDashboard(): Promise<void> {
     }
   } finally {
     setLoading(false);
+  }
+}
+
+async function refreshOverviewWindowHistory(): Promise<void> {
+  overviewWindowSubtitleNode.textContent = "正在读取 wham_usage 历史";
+  overviewWindowRangeNode.textContent = "";
+  clearChart(
+    OVERVIEW_QUOTA_WINDOW_CHART_ID,
+    overviewWindowHistoryChartNode,
+    renderEmpty("正在读取额度窗口历史。")
+  );
+
+  try {
+    const recentRows = await invoke<ReportUsageWindow[]>("get_usage_window_history", {
+      limit: 200
+    });
+    const recentChartRows = usageWindowChartRows(recentRows);
+    if (!recentChartRows) {
+      overviewWindowSubtitleNode.textContent = "还没有 wham_usage 历史";
+      overviewWindowRangeNode.textContent = "";
+      clearChart(
+        OVERVIEW_QUOTA_WINDOW_CHART_ID,
+        overviewWindowHistoryChartNode,
+        renderEmpty("还没有缓存 wham_usage 额度窗口历史。开启自动定时采集后，这里会逐步形成 5h / 7d 曲线。")
+      );
+      return;
+    }
+
+    const scopedRows = await invoke<ReportUsageWindow[]>("get_usage_window_history", {
+      limit: 50_000,
+      fromMs: recentChartRows.domain.min,
+      toMs: recentChartRows.domain.max
+    });
+    renderOverviewWindowHistoryChart(scopedRows);
+  } catch (error) {
+    overviewWindowSubtitleNode.textContent = "窗口历史读取失败";
+    overviewWindowRangeNode.textContent = "";
+    clearChart(
+      OVERVIEW_QUOTA_WINDOW_CHART_ID,
+      overviewWindowHistoryChartNode,
+      renderGuidancePanel(
+        "额度窗口历史读取失败",
+        formatError(error),
+        ["这不会影响当前额度卡片；历史趋势依赖本地 SQLite usage_windows 缓存。"],
+        "warning",
+        [{ label: "打开历史", view: "history" }]
+      )
+    );
   }
 }
 
@@ -1651,26 +1716,25 @@ async function refreshReport(): Promise<void> {
     const fromDate = normalizedInputValue(reportFromInput.value);
     const toDate = normalizedInputValue(reportToInput.value);
     const topN = Number(reportTopInput.value) || 10;
-    const [report, trends, windowHistory] = await Promise.all([
+    const [report, trends] = await Promise.all([
       invoke<UsageReport>("get_usage_report", { fromDate, toDate, topN }),
-      invoke<UsageTrends>("get_usage_trends", { fromDate, toDate }),
-      invoke<ReportUsageWindow[]>("get_usage_window_history", { limit: 500 })
+      invoke<UsageTrends>("get_usage_trends", { fromDate, toDate })
     ]);
     reportLoaded = true;
-    renderReport(report, trends, windowHistory);
+    renderReport(report, trends);
   } catch (error) {
     reportLoaded = false;
     reportStatusNode.textContent = "读取失败";
     reportSummaryNode.innerHTML = "";
+    reportRangeScopeNode.innerHTML = "";
     reportDailySubtitleNode.textContent = "";
-    reportDailyChartNode.innerHTML = renderGuidancePanel(
+    clearChart(REPORT_DAILY_CHART_ID, reportDailyChartNode, renderGuidancePanel(
       "报表读取失败",
       formatError(error),
       ["报表依赖 SQLite 结构化缓存表。", "先确认历史页可以读取 snapshot，再回到报表页刷新。"],
       "error",
       [{ label: "打开历史", view: "history" }]
-    );
-    reportWindowHistoryChartNode.innerHTML = "";
+    ));
     reportTrendPanelNode.innerHTML = "";
     reportWindowPanelNode.innerHTML = "";
     reportClientPanelNode.innerHTML = "";
@@ -1859,14 +1923,14 @@ function renderDashboard(result: DashboardResult): void {
     ? `${dailyRows.length} 天数据 · 最近 ${derived.recentWindowDays} 天合计 ${formatCompact(derived.recentTotals.totalTokens)} tokens`
     : "没有 daily workspace 数据";
   dailyRangeNode.textContent = formatDateRange(recentRows);
-  renderDailyChart(dailyChartNode, recentRows, "overview-daily-token-chart");
+  renderDailyChart(dailyChartNode, recentRows, OVERVIEW_DAILY_CHART_ID);
   costPanelNode.innerHTML = renderCostPanel(derived.costs);
   clientPanelNode.innerHTML = renderRankList(derived.clients, "totalTokens", (row) => row.clientId, renderClientDetail);
   modelPanelNode.innerHTML = renderRankList(derived.models, "turns", (row) => row.model, renderModelDetail);
   remainingPanelNode.innerHTML = renderRemainingPanel(derived.remaining, derived.usageEstimate);
 }
 
-function renderReport(report: UsageReport, trends: UsageTrends, windowHistory: ReportUsageWindow[]): void {
+function renderReport(report: UsageReport, trends: UsageTrends): void {
   const dailyRows = report.dailyTotals.map(reportDailyToChartRow);
   const totals = sumReportDailyRows(report.dailyTotals);
   const successRate = report.snapshotStats.totalSnapshots > 0
@@ -1885,8 +1949,11 @@ function renderReport(report: UsageReport, trends: UsageTrends, windowHistory: R
     metricCard("Credits", formatCompact(totals.credits), `${formatNumber(report.dailyTotals.length)} days`),
     metricCard("Latest Snapshot", report.latestSnapshot ? formatDateTime(report.latestSnapshot.collectedAtMs) : "-", report.latestSnapshot?.overallStatus ?? "none")
   ].join("");
-  renderDailyChart(reportDailyChartNode, dailyRows, "report-daily-token-chart");
-  renderUsageWindowHistoryCharts(reportWindowHistoryChartNode, windowHistory);
+  reportRangeScopeNode.innerHTML = renderReportRangeScope(report, trends);
+  renderDailyChart(reportDailyChartNode, dailyRows, REPORT_DAILY_CHART_ID, {
+    visibleWindowDays: 30,
+    emptyText: "这个报表范围内没有 daily workspace usage。"
+  });
   reportTrendPanelNode.innerHTML = renderUsageTrends(trends);
   reportWindowPanelNode.innerHTML = renderReportWindows(report.latestUsageWindows);
   reportClientPanelNode.innerHTML = renderReportClients(report.clientTotals);
@@ -1927,31 +1994,68 @@ function renderUsageTrends(trends: UsageTrends): string {
   `;
 }
 
-function renderUsageWindowHistoryCharts(container: HTMLElement, rows: ReportUsageWindow[]): void {
-  const chartId = "report-quota-window-combined-chart";
+function renderReportRangeScope(report: UsageReport, trends: UsageTrends): string {
+  return `
+    <article>
+      <span>报表范围</span>
+      <strong>${escapeHtml(formatReportRange(report.range))}</strong>
+      <em>${escapeHtml(`${formatNumber(report.dailyTotals.length)} daily rows`)}</em>
+    </article>
+    <article>
+      <span>趋势样本</span>
+      <strong>${escapeHtml(formatNullableDateRange(trends.firstDate, trends.lastDate))}</strong>
+      <em>${escapeHtml(`${formatNumber(trends.sampleDayCount)} sample days`)}</em>
+    </article>
+    <article>
+      <span>Top N</span>
+      <strong>${escapeHtml(formatNumber(report.range.topN))}</strong>
+      <em>client / model</em>
+    </article>
+  `;
+}
+
+function renderOverviewWindowHistoryChart(rows: ReportUsageWindow[]): void {
+  const chartRows = usageWindowChartRows(rows);
+  if (!chartRows) {
+    overviewWindowSubtitleNode.textContent = "当前窗口内没有可绘制样本";
+    overviewWindowRangeNode.textContent = "";
+    clearChart(
+      OVERVIEW_QUOTA_WINDOW_CHART_ID,
+      overviewWindowHistoryChartNode,
+      renderEmpty("当前 7d 额度窗口内还没有可绘制的 wham_usage 样本。")
+    );
+    return;
+  }
+
+  overviewWindowSubtitleNode.textContent = `${chartRows.primaryRows.length} 5h samples · ${chartRows.secondaryRows.length} 7d samples`;
+  overviewWindowRangeNode.textContent = quotaWindowRangeLabel(chartRows);
+  overviewWindowHistoryChartNode.innerHTML = chartHost(
+    OVERVIEW_QUOTA_WINDOW_CHART_ID,
+    "当前 7d 额度窗口内的 5h 与 7d used_percent 共享时间轴图",
+    "quota-window-combined-chart"
+  );
+
+  mountQuotaWindowCombinedChart(overviewWindowHistoryChartNode, OVERVIEW_QUOTA_WINDOW_CHART_ID, chartRows);
+}
+
+function usageWindowChartRows(rows: ReportUsageWindow[]): QuotaWindowCombinedChartRows | null {
   const primaryRows = filterUsageWindowHistory(rows, "primary", 18_000);
   const secondaryRows = filterUsageWindowHistory(rows, "secondary", 604_800);
 
   if (!primaryRows.length && !secondaryRows.length) {
-    disposeChart(chartId);
-    container.innerHTML = renderEmpty("还没有缓存 wham_usage 额度窗口历史。开启自动定时采集后，这里会逐步形成 5h / 7d 曲线。");
-    return;
+    return null;
   }
 
   const chartRows = quotaWindowCombinedChartRows(primaryRows, secondaryRows);
   if (!chartRows.primaryRows.length && !chartRows.secondaryRows.length) {
-    disposeChart(chartId);
-    container.innerHTML = renderEmpty("当前 7d 额度窗口内还没有可绘制的 wham_usage 样本。");
-    return;
+    return null;
   }
 
-  container.innerHTML = historySubsection(
-    "当前 7d 额度窗口",
-    `${chartRows.primaryRows.length} 5h samples · ${chartRows.secondaryRows.length} 7d samples · reset ${formatDateTime(chartRows.domain.max)}`,
-    chartHost(chartId, "当前 7d 额度窗口内的 5h 与 7d used_percent 共享时间轴图", "quota-window-combined-chart")
-  );
+  return chartRows;
+}
 
-  mountQuotaWindowCombinedChart(container, chartId, chartRows);
+function quotaWindowRangeLabel(chartRows: QuotaWindowCombinedChartRows): string {
+  return `${formatDateTime(chartRows.domain.min)} - ${formatDateTime(chartRows.domain.max)}`;
 }
 
 function filterUsageWindowHistory(
@@ -2532,21 +2636,25 @@ function metricCard(label: string, value: string, detail: string): string {
   `;
 }
 
-function renderDailyChart(container: HTMLElement, rows: DailyRow[], chartId: string): void {
-  disposeChart(chartId);
+function renderDailyChart(
+  container: HTMLElement,
+  rows: DailyRow[],
+  chartId: string,
+  options: DailyChartOptions = {}
+): void {
+  const emptyText = options.emptyText ?? "等待 daily workspace usage。";
 
   if (!rows.length) {
-    container.innerHTML = renderEmpty("等待 daily workspace usage。");
+    clearChart(chartId, container, renderEmpty(emptyText));
     return;
   }
 
-  const chartRows = rows.slice(-30);
   container.innerHTML = chartHost(chartId, "每日 Token 使用堆叠柱状图", "daily-token-chart");
 
   const host = chartHostElement(container, chartId);
   if (!host) return;
 
-  mountChart(chartId, host, dailyTokenChartOption(chartRows));
+  mountChart(chartId, host, dailyTokenChartOption(rows, options.visibleWindowDays));
 }
 
 function mountQuotaWindowCombinedChart(
@@ -2579,7 +2687,13 @@ function chartHostElement(container: HTMLElement, chartId: string): HTMLElement 
   return container.querySelector<HTMLElement>(`#${cssEscape(chartId)}`);
 }
 
+function clearChart(chartId: string, container: HTMLElement, content = ""): void {
+  disposeChart(chartId);
+  container.innerHTML = content;
+}
+
 function mountChart(chartId: string, host: HTMLElement, option: EChartsOption): void {
+  disposeChart(chartId);
   const chart = echarts.init(host, undefined, { renderer: "canvas" });
   chart.setOption(option, true);
   chartInstances.set(chartId, chart);
@@ -2603,8 +2717,11 @@ function resizeCharts(): void {
   });
 }
 
-function dailyTokenChartOption(rows: DailyRow[]): EChartsOption {
-  const needsZoom = rows.length > 14;
+function dailyTokenChartOption(rows: DailyRow[], visibleWindowDays?: number): EChartsOption {
+  const visibleDays = Math.max(1, visibleWindowDays ?? rows.length);
+  const needsZoom = rows.length > visibleDays;
+  const visibleStart = rows[Math.max(0, rows.length - visibleDays)]?.date;
+  const visibleEnd = lastItem(rows)?.date;
 
   return {
     aria: { enabled: true },
@@ -2656,7 +2773,13 @@ function dailyTokenChartOption(rows: DailyRow[]): EChartsOption {
     },
     dataZoom: needsZoom
       ? [
-          { type: "inside", xAxisIndex: 0, filterMode: "none" },
+          {
+            type: "inside",
+            xAxisIndex: 0,
+            filterMode: "none",
+            startValue: visibleStart,
+            endValue: visibleEnd
+          },
           {
             type: "slider",
             xAxisIndex: 0,
@@ -2665,6 +2788,8 @@ function dailyTokenChartOption(rows: DailyRow[]): EChartsOption {
             borderColor: "transparent",
             fillerColor: "rgba(15, 98, 254, 0.12)",
             handleStyle: { color: CHART_COLORS.uncached },
+            startValue: visibleStart,
+            endValue: visibleEnd,
             textStyle: chartTextStyle(11)
           }
         ]
@@ -2695,6 +2820,10 @@ function dailyBarSeries(name: string, data: number[]): Record<string, unknown> {
 }
 
 function quotaWindowCombinedChartOption(rows: QuotaWindowCombinedChartRows): EChartsOption {
+  const denseSecondary = rows.secondaryRows.length > 240;
+  const densePrimary = rows.primaryRows.length > 720;
+  const resetBoundaries = fiveHourResetBoundaries(rows.primaryRows, rows.domain);
+
   return {
     aria: { enabled: true },
     color: [CHART_COLORS.secondaryWindow, CHART_COLORS.primaryWindow],
@@ -2775,10 +2904,10 @@ function quotaWindowCombinedChartOption(rows: QuotaWindowCombinedChartRows): ECh
       {
         name: "7d used_percent",
         type: "line",
-        smooth: true,
-        showSymbol: true,
+        smooth: false,
+        showSymbol: !denseSecondary,
         symbol: "circle",
-        symbolSize: 7,
+        symbolSize: denseSecondary ? 3 : 7,
         lineStyle: { width: 3 },
         itemStyle: { color: CHART_COLORS.secondaryWindow },
         areaStyle: { color: `${CHART_COLORS.secondaryWindow}18` },
@@ -2792,13 +2921,27 @@ function quotaWindowCombinedChartOption(rows: QuotaWindowCombinedChartRows): ECh
             shadowColor: `${CHART_COLORS.secondaryWindow}55`
           }
         },
+        markLine: resetBoundaries.length > 0
+          ? {
+              silent: true,
+              symbol: "none",
+              label: { show: false },
+              lineStyle: {
+                color: "rgba(102, 112, 133, 0.24)",
+                type: "dashed",
+                width: 1
+              },
+              data: resetBoundaries.map((value) => ({ xAxis: value }))
+            }
+          : undefined,
         data: rows.secondaryRows.map((row) => quotaWindowPointValue(row))
       },
       {
         name: "5h samples",
         type: "scatter",
         symbol: "circle",
-        symbolSize: 9,
+        symbolSize: densePrimary ? 6 : 9,
+        large: densePrimary,
         itemStyle: {
           borderColor: "#ffffff",
           borderWidth: 1
@@ -2843,6 +2986,18 @@ function drawableUsageWindowRows(rows: ReportUsageWindow[]): ReportUsageWindow[]
 
 function rowsInsideDomain(rows: ReportUsageWindow[], domain: TimeDomain): ReportUsageWindow[] {
   return rows.filter((row) => row.sourceCollectedAtMs >= domain.min && row.sourceCollectedAtMs <= domain.max);
+}
+
+function fiveHourResetBoundaries(rows: ReportUsageWindow[], domain: TimeDomain): number[] {
+  const boundaries = new Set<number>();
+
+  rows.forEach((row) => {
+    if (row.resetAtMs === null || !Number.isFinite(row.resetAtMs)) return;
+    if (row.resetAtMs <= domain.min || row.resetAtMs >= domain.max) return;
+    boundaries.add(row.resetAtMs);
+  });
+
+  return [...boundaries].sort((left, right) => left - right);
 }
 
 function currentSevenDayWindowDomain(
@@ -3768,7 +3923,10 @@ function renderFatalError(error: unknown): void {
   quotaSectionNode.innerHTML = "";
   apiDailySectionNode.innerHTML = "";
   metricsSectionNode.innerHTML = "";
-  dailyChartNode.innerHTML = "";
+  overviewWindowSubtitleNode.textContent = "";
+  overviewWindowRangeNode.textContent = "";
+  clearChart(OVERVIEW_DAILY_CHART_ID, dailyChartNode);
+  clearChart(OVERVIEW_QUOTA_WINDOW_CHART_ID, overviewWindowHistoryChartNode);
   costPanelNode.innerHTML = "";
   clientPanelNode.innerHTML = "";
   modelPanelNode.innerHTML = "";

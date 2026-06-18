@@ -262,10 +262,12 @@ fn get_usage_trends(
 fn get_usage_window_history(
     app: tauri::AppHandle,
     limit: Option<u32>,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
 ) -> Result<Vec<storage::ReportUsageWindow>, String> {
     let app_settings = settings::load_settings(&app)?;
     let db_path = settings::resolve_database_path(&app, &app_settings)?;
-    storage::list_usage_window_history(&db_path, limit.unwrap_or(500))
+    storage::list_usage_window_history(&db_path, limit.unwrap_or(500), from_ms, to_ms)
 }
 
 #[tauri::command]

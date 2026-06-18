@@ -534,6 +534,38 @@ input[type="checkbox"] {
   display: block;
 }
 
+.range-scope {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 12px 0 0;
+}
+
+.range-scope article {
+  background: var(--color-panel-soft);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+}
+
+.range-scope span,
+.range-scope em {
+  color: var(--color-muted);
+  display: block;
+  font-size: 0.75rem;
+  font-style: normal;
+}
+
+.range-scope strong {
+  color: var(--color-text);
+  display: block;
+  font-size: 0.95rem;
+  line-height: 1.35;
+  margin: 3px 0;
+  overflow-wrap: anywhere;
+}
+
 .panel {
   min-height: 280px;
   overflow: hidden;
@@ -1319,7 +1351,8 @@ input[type="checkbox"] {
   .endpoint-health,
   .api-daily-grid,
   .mvp-summary-grid,
-  .metric-grid {
+  .metric-grid,
+  .range-scope {
     grid-template-columns: 1fr;
   }
 
