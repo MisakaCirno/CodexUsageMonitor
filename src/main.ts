@@ -691,7 +691,7 @@ type StorageMaintenanceStatus = {
   latestCollectionRunStartedAtMs: number | null;
 };
 
-type ViewKey = "overview" | "report" | "history" | "settings";
+type ViewKey = "overview" | "api" | "report" | "history" | "settings";
 
 type ViewDefinition = {
   key: ViewKey;
@@ -703,6 +703,7 @@ type LocaleCode = "zh-CN" | "en-US";
 
 type TranslationKey =
   | "view.overview"
+  | "view.api"
   | "view.report"
   | "view.history"
   | "view.settings";
@@ -738,7 +739,7 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const FIVE_HOUR_WINDOW_MS = 5 * HOUR_MS;
 const SEVEN_DAY_WINDOW_MS = 7 * 24 * HOUR_MS;
-const OVERVIEW_DAILY_CHART_ID = "overview-daily-token-chart";
+const API_DAILY_CHART_ID = "api-daily-token-chart";
 const REPORT_DAILY_CHART_ID = "report-daily-token-chart";
 const OVERVIEW_QUOTA_WINDOW_CHART_ID = "overview-quota-window-combined-chart";
 const CHART_COLORS = {
@@ -766,6 +767,7 @@ const FIVE_HOUR_POINT_COLORS = [
 ] as const;
 const VIEW_DEFINITIONS: ViewDefinition[] = [
   { key: "overview", labelKey: "view.overview", panelId: "overview-view" },
+  { key: "api", labelKey: "view.api", panelId: "api-view" },
   { key: "report", labelKey: "view.report", panelId: "report-view" },
   { key: "history", labelKey: "view.history", panelId: "history-view" },
   { key: "settings", labelKey: "view.settings", panelId: "settings-view" }
@@ -774,12 +776,14 @@ const VIEW_DEFINITIONS: ViewDefinition[] = [
 const TRANSLATIONS: Record<LocaleCode, Record<TranslationKey, string>> = {
   "zh-CN": {
     "view.overview": "用量概览",
+    "view.api": "API 数据",
     "view.report": "报表",
     "view.history": "采集历史",
     "view.settings": "设置"
   },
   "en-US": {
     "view.overview": "Overview",
+    "view.api": "API Data",
     "view.report": "Reports",
     "view.history": "History",
     "view.settings": "Settings"
@@ -847,18 +851,17 @@ app.innerHTML = `
       <section class="data-group">
         <div class="group-title">
           <div>
-            ${sourceBadge("api", "API 直接返回")}
-            <h2>接口返回字段</h2>
-            <p>usage 与 daily workspace usage 的原始字段，仅做单位与时间格式化。</p>
+            ${sourceBadge("api", "wham_usage")}
+            <h2>当前额度</h2>
+            <p>5h 与 7d 是最需要随时看的额度窗口，首页只保留这组当前状态与趋势。</p>
           </div>
         </div>
 
-        <section id="endpoint-health" class="endpoint-health"></section>
         <section id="quota-section" class="quota-grid"></section>
         <article class="panel panel-wide">
           <div class="panel-title">
             <div>
-              <h2>额度窗口趋势</h2>
+              <h2>5h / 7d 额度窗口趋势</h2>
               <p id="overview-window-subtitle">等待 wham_usage 历史</p>
             </div>
             <div class="panel-meta">
@@ -868,34 +871,52 @@ app.innerHTML = `
           </div>
           <div id="overview-window-history-chart" class="chart-wrap"></div>
         </article>
+      </section>
+    </section>
+
+    <section id="api-view" class="view-panel">
+      <section class="data-group">
+        <div class="group-title">
+          <div>
+            ${sourceBadge("api", "API 返回范围")}
+            <h2>API 原生数据</h2>
+            <p>接口返回后自带固定时间范围的数据，不受报表日期筛选影响。</p>
+          </div>
+        </div>
+
+        <section id="endpoint-health" class="endpoint-health"></section>
+        <section id="api-range-scope" class="range-scope"></section>
         <section id="api-daily-section" class="api-daily-grid"></section>
+
+        <section class="layout-grid">
+          <article class="panel panel-wide">
+            <div class="panel-title">
+              <div>
+                <h2>Daily Workspace Usage</h2>
+                <p id="daily-subtitle"></p>
+              </div>
+              <div class="panel-meta">
+                ${sourceBadge("api", "daily_workspace_usage")}
+                <span id="daily-range"></span>
+              </div>
+            </div>
+            <div id="daily-chart" class="chart-wrap"></div>
+          </article>
+        </section>
       </section>
 
       <section class="data-group">
         <div class="group-title">
           <div>
-            ${sourceBadge("computed", "本地计算")}
-            <h2>聚合、换算与推测</h2>
-            <p>基于 API 返回字段生成统计、图表、余量估算与 API 价格折算。</p>
+            ${sourceBadge("computed", "即时派生")}
+            <h2>基于 API 返回范围的派生指标</h2>
+            <p>这些卡片由当前 API 响应计算得出，跟随 API 原生返回范围，而不是报表筛选条件。</p>
           </div>
         </div>
 
         <section id="metrics-section" class="metric-grid"></section>
 
         <section class="layout-grid">
-          <article class="panel panel-wide">
-            <div class="panel-title">
-              <div>
-                <h2>每日 Token</h2>
-                <p id="daily-subtitle"></p>
-              </div>
-              <div class="panel-meta">
-                ${sourceBadge("computed", "本地可视化")}
-                <span id="daily-range"></span>
-              </div>
-            </div>
-            <div id="daily-chart" class="chart-wrap"></div>
-          </article>
 
           <article class="panel">
             <div class="panel-title">
@@ -949,8 +970,8 @@ app.innerHTML = `
         <div class="group-title">
           <div>
             ${sourceBadge("computed", "SQLite 汇总")}
-            <h2>报表</h2>
-            <p>从结构化缓存表读取，按日期去重后聚合。</p>
+            <h2>自定义范围报表</h2>
+            <p>这里的数据由用户筛选日期范围决定，从结构化缓存表读取并按日期去重聚合。</p>
           </div>
           <div class="report-actions">
             <label>
@@ -1275,6 +1296,7 @@ const quotaSectionNode = document.querySelector<HTMLElement>("#quota-section")!;
 const overviewWindowSubtitleNode = document.querySelector<HTMLElement>("#overview-window-subtitle")!;
 const overviewWindowRangeNode = document.querySelector<HTMLElement>("#overview-window-range")!;
 const overviewWindowHistoryChartNode = document.querySelector<HTMLElement>("#overview-window-history-chart")!;
+const apiRangeScopeNode = document.querySelector<HTMLElement>("#api-range-scope")!;
 const apiDailySectionNode = document.querySelector<HTMLElement>("#api-daily-section")!;
 const metricsSectionNode = document.querySelector<HTMLElement>("#metrics-section")!;
 const dailySubtitleNode = document.querySelector<HTMLElement>("#daily-subtitle")!;
@@ -1902,7 +1924,6 @@ function renderDashboard(result: DashboardResult): void {
   const quotaWindows = quotaWindowsFromParsed(result.usage.parsedResponse);
   const dailyRows = dailyRowsFromParsed(result.dailyWorkspace.parsedResponse);
   const derived = result.derivedMetrics;
-  const recentRows = dailyRows.slice(-derived.recentWindowDays);
 
   const storageStatus = result.storageError
     ? "存储失败"
@@ -1911,19 +1932,20 @@ function renderDashboard(result: DashboardResult): void {
       : "未缓存";
   refreshStatusNode.textContent = `${formatDateTime(result.queriedAt)} · ${result.success ? "请求成功" : "部分失败"} · ${storageStatus}`;
   overviewGuidanceNode.innerHTML = renderDashboardGuidance(result);
-  mvpSummaryNode.innerHTML = renderMvpSummary(result, quotaWindows, dailyRows);
+  mvpSummaryNode.innerHTML = renderMvpSummary(result, quotaWindows);
   endpointHealthNode.innerHTML = renderEndpointHealth(result);
   quotaSectionNode.innerHTML = quotaWindows.length
     ? quotaWindows.map((window) => renderQuotaCard(window)).join("")
     : renderEmpty("没有解析到额度窗口。");
+  apiRangeScopeNode.innerHTML = renderApiRangeScope(result, dailyRows);
   apiDailySectionNode.innerHTML = renderApiDailyMetrics(dailyRows[dailyRows.length - 1]);
   metricsSectionNode.innerHTML = renderMetrics(derived, dailyRows);
 
   dailySubtitleNode.textContent = dailyRows.length
-    ? `${dailyRows.length} 天数据 · 最近 ${derived.recentWindowDays} 天合计 ${formatCompact(derived.recentTotals.totalTokens)} tokens`
+    ? `${dailyRows.length} 天 API 返回数据 · 区间合计 ${formatCompact(derived.allTotals.totalTokens)} tokens`
     : "没有 daily workspace 数据";
-  dailyRangeNode.textContent = formatDateRange(recentRows);
-  renderDailyChart(dailyChartNode, recentRows, OVERVIEW_DAILY_CHART_ID);
+  dailyRangeNode.textContent = formatDateRange(dailyRows);
+  renderDailyChart(dailyChartNode, dailyRows, API_DAILY_CHART_ID);
   costPanelNode.innerHTML = renderCostPanel(derived.costs);
   clientPanelNode.innerHTML = renderRankList(derived.clients, "totalTokens", (row) => row.clientId, renderClientDetail);
   modelPanelNode.innerHTML = renderRankList(derived.models, "turns", (row) => row.model, renderModelDetail);
@@ -1991,6 +2013,29 @@ function renderUsageTrends(trends: UsageTrends): string {
         `).join("")}
       </div>
     ` : ""}
+  `;
+}
+
+function renderApiRangeScope(result: DashboardResult, dailyRows: DailyRow[]): string {
+  const okCount = [result.usage, result.dailyWorkspace].filter((endpoint) => endpoint.ok).length;
+  const latestDaily = lastItem(dailyRows);
+
+  return `
+    <article>
+      <span>Daily API 范围</span>
+      <strong>${escapeHtml(formatDateRange(dailyRows))}</strong>
+      <em>${escapeHtml(`${formatNumber(dailyRows.length)} daily rows`)}</em>
+    </article>
+    <article>
+      <span>最新日报</span>
+      <strong>${escapeHtml(latestDaily?.date ?? "-")}</strong>
+      <em>${escapeHtml(latestDaily ? `${formatCompact(latestDaily.totalTokens)} tokens` : "waiting daily_workspace_usage")}</em>
+    </article>
+    <article>
+      <span>本次请求</span>
+      <strong>${escapeHtml(formatDateTime(result.queriedAt))}</strong>
+      <em>${escapeHtml(`${okCount}/2 endpoints · ${result.success ? "success" : "partial"}`)}</em>
+    </article>
   `;
 }
 
@@ -2364,11 +2409,12 @@ function renderNotificationStatus(status: NotificationStatus): void {
   `;
 }
 
-function renderMvpSummary(result: DashboardResult, quotaWindows: QuotaWindow[], dailyRows: DailyRow[]): string {
-  const metrics = result.derivedMetrics;
+function renderMvpSummary(result: DashboardResult, quotaWindows: QuotaWindow[]): string {
   const primaryWindow = quotaWindows.find((window) => window.key === "primary") ?? quotaWindows[0];
-  const latestDaily = lastItem(dailyRows);
-  const activeCost = metrics.usageEstimate.activeApiEquivalentCost ?? metrics.costs[0];
+  const secondaryWindow = quotaWindows.find((window) => window.key === "secondary") ?? quotaWindows[1];
+  const nextResetWindow = quotaWindows
+    .filter((window) => window.resetAtMs !== null)
+    .sort((left, right) => (left.resetAtMs ?? 0) - (right.resetAtMs ?? 0))[0];
   const storageValue = result.storageError
     ? "缓存失败"
     : result.snapshot
@@ -2390,33 +2436,30 @@ function renderMvpSummary(result: DashboardResult, quotaWindows: QuotaWindow[], 
     ),
     summaryCard(
       "estimate",
-      "主窗口余量",
-      formatNullablePercent(metrics.remaining.primaryRemainingPercent),
+      primaryWindow?.label ?? "5h 余量",
+      formatNullablePercent(quotaRemainingPercent(primaryWindow)),
       primaryWindow
         ? `${primaryWindow.label} · 已用 ${formatNullablePercent(primaryWindow.usedPercent)}`
         : "等待 wham_usage",
-      metrics.remaining.primaryRemainingPercent === null ? "neutral" : "ok"
-    ),
-    summaryCard(
-      "computed",
-      `${metrics.recentWindowDays} 天 Token`,
-      formatCompact(metrics.recentTotals.totalTokens),
-      `${formatCompact(metrics.recentTotals.turns)} turns · ${formatCompact(metrics.recentTotals.outputTokens)} output`,
-      "ok"
-    ),
-    summaryCard(
-      "api",
-      "最新日报",
-      latestDaily ? formatCompact(latestDaily.totalTokens) : "-",
-      latestDaily ? `${latestDaily.date} · ${formatCompact(latestDaily.turns)} turns` : "等待 daily_workspace_usage",
-      latestDaily ? "ok" : "neutral"
+      quotaRemainingPercent(primaryWindow) === null ? "neutral" : "ok"
     ),
     summaryCard(
       "estimate",
-      "API 等价成本",
-      activeCost ? formatCurrency(activeCost.total) : "-",
-      activeCost ? `${activeCost.label} · 当前价格 profile` : "没有可换算 token 数据",
-      activeCost ? "ok" : "neutral"
+      secondaryWindow?.label ?? "7d 余量",
+      formatNullablePercent(quotaRemainingPercent(secondaryWindow)),
+      secondaryWindow
+        ? `${secondaryWindow.label} · 已用 ${formatNullablePercent(secondaryWindow.usedPercent)}`
+        : "等待 wham_usage",
+      quotaRemainingPercent(secondaryWindow) === null ? "neutral" : "ok"
+    ),
+    summaryCard(
+      "api",
+      "下次重置",
+      nextResetWindow ? formatDurationSeconds(nextResetWindow.resetAfterSeconds) : "-",
+      nextResetWindow
+        ? `${nextResetWindow.label} · ${formatDateTime(nextResetWindow.resetAtMs)}`
+        : "等待 reset_at",
+      nextResetWindow ? "ok" : "neutral"
     ),
     summaryCard(
       "meta",
@@ -2426,6 +2469,11 @@ function renderMvpSummary(result: DashboardResult, quotaWindows: QuotaWindow[], 
       result.storageError ? "error" : result.snapshot ? "ok" : "neutral"
     )
   ].join("");
+}
+
+function quotaRemainingPercent(window: QuotaWindow | undefined): number | null {
+  if (!window || window.usedPercent === null) return null;
+  return Math.max(0, 100 - window.usedPercent);
 }
 
 function summaryCard(
@@ -3921,11 +3969,12 @@ function renderFatalError(error: unknown): void {
   mvpSummaryNode.innerHTML = "";
   endpointHealthNode.innerHTML = "";
   quotaSectionNode.innerHTML = "";
+  apiRangeScopeNode.innerHTML = "";
   apiDailySectionNode.innerHTML = "";
   metricsSectionNode.innerHTML = "";
   overviewWindowSubtitleNode.textContent = "";
   overviewWindowRangeNode.textContent = "";
-  clearChart(OVERVIEW_DAILY_CHART_ID, dailyChartNode);
+  clearChart(API_DAILY_CHART_ID, dailyChartNode);
   clearChart(OVERVIEW_QUOTA_WINDOW_CHART_ID, overviewWindowHistoryChartNode);
   costPanelNode.innerHTML = "";
   clientPanelNode.innerHTML = "";
