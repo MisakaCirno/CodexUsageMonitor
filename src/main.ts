@@ -676,6 +676,11 @@ type TimeDomain = {
   endValue: number;
 };
 
+type UsageWindowChartRows = {
+  domain: TimeDomain;
+  rows: ReportUsageWindow[];
+};
+
 const DEFAULT_VIEW: ViewKey = "overview";
 const DEFAULT_LOCALE: LocaleCode = "zh-CN";
 const MINUTE_MS = 60 * 1000;
@@ -1827,8 +1832,8 @@ function renderUsageWindowHistoryCharts(container: HTMLElement, rows: ReportUsag
 
   container.innerHTML = `
     <div class="history-two-col">
-      ${renderUsageWindowLineChartShell(primaryRows, "5 小时窗口", primaryChartId)}
-      ${renderUsageWindowLineChartShell(secondaryRows, "7 天窗口", secondaryChartId)}
+      ${renderUsageWindowLineChartShell(primaryRows, "5 小时窗口", primaryChartId, "primary")}
+      ${renderUsageWindowLineChartShell(secondaryRows, "7 天窗口", secondaryChartId, "secondary")}
     </div>
   `;
 
@@ -1846,12 +1851,16 @@ function filterUsageWindowHistory(
     .sort((a, b) => a.sourceCollectedAtMs - b.sourceCollectedAtMs || a.sourceSnapshotId.localeCompare(b.sourceSnapshotId));
 }
 
-function renderUsageWindowLineChartShell(rows: ReportUsageWindow[], title: string, chartId: string): string {
-  const chartRows = rows
-    .filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent));
+function renderUsageWindowLineChartShell(
+  rows: ReportUsageWindow[],
+  title: string,
+  chartId: string,
+  tone: UsageWindowChartTone
+): string {
+  const chartRows = usageWindowChartRows(rows, usageWindowTimeConfig(tone)).rows;
 
   if (!chartRows.length) {
-    return historySubsection(title, "0 samples", renderEmpty("这个窗口还没有可绘制的 used_percent 样本。"));
+    return historySubsection(title, "0 samples", renderEmpty("当前窗口内还没有可绘制的 used_percent 样本。"));
   }
 
   const latest = chartRows[chartRows.length - 1];
@@ -2457,9 +2466,8 @@ function mountUsageWindowLineChart(
 ): void {
   disposeChart(chartId);
 
-  const chartRows = rows
-    .filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent));
-  if (!chartRows.length) return;
+  const chartRows = usageWindowChartRows(rows, usageWindowTimeConfig(tone));
+  if (!chartRows.rows.length) return;
 
   const host = chartHostElement(container, chartId);
   if (!host) return;
@@ -2618,13 +2626,13 @@ function usageWindowTimeConfig(tone: UsageWindowChartTone): UsageWindowChartTime
 }
 
 function usageWindowChartOption(
-  rows: ReportUsageWindow[],
+  chartRows: UsageWindowChartRows,
   title: string,
   tone: UsageWindowChartTone,
   timeConfig: UsageWindowChartTimeConfig
 ): EChartsOption {
   const color = tone === "primary" ? CHART_COLORS.primaryWindow : CHART_COLORS.secondaryWindow;
-  const domain = usageWindowTimeDomain(rows, timeConfig);
+  const { domain, rows } = chartRows;
 
   return {
     aria: { enabled: true },
@@ -2728,6 +2736,15 @@ function usageWindowChartOption(
   };
 }
 
+function usageWindowChartRows(rows: ReportUsageWindow[], config: UsageWindowChartTimeConfig): UsageWindowChartRows {
+  const drawableRows = rows.filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent));
+  const domain = usageWindowTimeDomain(drawableRows, config);
+  return {
+    domain,
+    rows: drawableRows.filter((row) => row.sourceCollectedAtMs >= domain.min && row.sourceCollectedAtMs <= domain.max)
+  };
+}
+
 function usageWindowTimeDomain(rows: ReportUsageWindow[], config: UsageWindowChartTimeConfig): TimeDomain {
   const times = rows
     .map((row) => row.sourceCollectedAtMs)
@@ -2745,22 +2762,15 @@ function usageWindowTimeDomain(rows: ReportUsageWindow[], config: UsageWindowCha
   }
 
   const latest = Math.max(...times);
-  const earliest = Math.min(...times);
   const max = ceilTime(latest, config.boundaryMs);
-  const earliestBoundary = floorTime(earliest, config.boundaryMs);
-  const fixedWindowMin = max - config.defaultWindowMs;
-  const min = Math.min(earliestBoundary, fixedWindowMin);
+  const min = max - config.defaultWindowMs;
 
   return {
     min,
     max,
-    startValue: Math.max(min, fixedWindowMin),
+    startValue: min,
     endValue: max
   };
-}
-
-function floorTime(value: number, unitMs: number): number {
-  return Math.floor(value / unitMs) * unitMs;
 }
 
 function ceilTime(value: number, unitMs: number): number {
