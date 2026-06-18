@@ -235,7 +235,7 @@ input[type="checkbox"] {
 .endpoint-health,
 .mvp-summary-grid,
 .quota-grid,
-.api-daily-grid,
+.daily-field-grid,
 .metric-grid,
 .layout-grid {
   display: grid;
@@ -257,7 +257,7 @@ input[type="checkbox"] {
   margin-bottom: 12px;
 }
 
-.api-daily-grid {
+.daily-field-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
@@ -1299,7 +1299,7 @@ input[type="checkbox"] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
-  .api-daily-grid {
+  .daily-field-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -1349,7 +1349,7 @@ input[type="checkbox"] {
   }
 
   .endpoint-health,
-  .api-daily-grid,
+  .daily-field-grid,
   .mvp-summary-grid,
   .metric-grid,
   .range-scope {

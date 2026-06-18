@@ -691,7 +691,7 @@ type StorageMaintenanceStatus = {
   latestCollectionRunStartedAtMs: number | null;
 };
 
-type ViewKey = "overview" | "api" | "report" | "history" | "settings";
+type ViewKey = "overview" | "report" | "history" | "settings";
 
 type ViewDefinition = {
   key: ViewKey;
@@ -703,7 +703,6 @@ type LocaleCode = "zh-CN" | "en-US";
 
 type TranslationKey =
   | "view.overview"
-  | "view.api"
   | "view.report"
   | "view.history"
   | "view.settings";
@@ -739,7 +738,6 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const FIVE_HOUR_WINDOW_MS = 5 * HOUR_MS;
 const SEVEN_DAY_WINDOW_MS = 7 * 24 * HOUR_MS;
-const API_DAILY_CHART_ID = "api-daily-token-chart";
 const REPORT_DAILY_CHART_ID = "report-daily-token-chart";
 const OVERVIEW_QUOTA_WINDOW_CHART_ID = "overview-quota-window-combined-chart";
 const CHART_COLORS = {
@@ -767,7 +765,6 @@ const FIVE_HOUR_POINT_COLORS = [
 ] as const;
 const VIEW_DEFINITIONS: ViewDefinition[] = [
   { key: "overview", labelKey: "view.overview", panelId: "overview-view" },
-  { key: "api", labelKey: "view.api", panelId: "api-view" },
   { key: "report", labelKey: "view.report", panelId: "report-view" },
   { key: "history", labelKey: "view.history", panelId: "history-view" },
   { key: "settings", labelKey: "view.settings", panelId: "settings-view" }
@@ -776,15 +773,13 @@ const VIEW_DEFINITIONS: ViewDefinition[] = [
 const TRANSLATIONS: Record<LocaleCode, Record<TranslationKey, string>> = {
   "zh-CN": {
     "view.overview": "用量概览",
-    "view.api": "API 数据",
-    "view.report": "报表",
+    "view.report": "每日分析",
     "view.history": "采集历史",
     "view.settings": "设置"
   },
   "en-US": {
     "view.overview": "Overview",
-    "view.api": "API Data",
-    "view.report": "Reports",
+    "view.report": "Daily Analytics",
     "view.history": "History",
     "view.settings": "Settings"
   }
@@ -874,104 +869,13 @@ app.innerHTML = `
       </section>
     </section>
 
-    <section id="api-view" class="view-panel">
-      <section class="data-group">
-        <div class="group-title">
-          <div>
-            ${sourceBadge("api", "API 返回范围")}
-            <h2>API 原生数据</h2>
-            <p>接口返回后自带固定时间范围的数据，不受报表日期筛选影响。</p>
-          </div>
-        </div>
-
-        <section id="endpoint-health" class="endpoint-health"></section>
-        <section id="api-range-scope" class="range-scope"></section>
-        <section id="api-daily-section" class="api-daily-grid"></section>
-
-        <section class="layout-grid">
-          <article class="panel panel-wide">
-            <div class="panel-title">
-              <div>
-                <h2>Daily Workspace Usage</h2>
-                <p id="daily-subtitle"></p>
-              </div>
-              <div class="panel-meta">
-                ${sourceBadge("api", "daily_workspace_usage")}
-                <span id="daily-range"></span>
-              </div>
-            </div>
-            <div id="daily-chart" class="chart-wrap"></div>
-          </article>
-        </section>
-      </section>
-
-      <section class="data-group">
-        <div class="group-title">
-          <div>
-            ${sourceBadge("computed", "即时派生")}
-            <h2>基于 API 返回范围的派生指标</h2>
-            <p>这些卡片由当前 API 响应计算得出，跟随 API 原生返回范围，而不是报表筛选条件。</p>
-          </div>
-        </div>
-
-        <section id="metrics-section" class="metric-grid"></section>
-
-        <section class="layout-grid">
-
-          <article class="panel">
-            <div class="panel-title">
-              <div>
-                <h2>API 等价成本</h2>
-                <p>按当前 API 公开价格估算</p>
-              </div>
-              ${sourceBadge("estimate", "估算")}
-            </div>
-            <div id="cost-panel"></div>
-          </article>
-
-          <article class="panel">
-            <div class="panel-title">
-              <div>
-                <h2>使用来源</h2>
-                <p>按 client 聚合最近数据</p>
-              </div>
-              ${sourceBadge("computed", "本地聚合")}
-            </div>
-            <div id="client-panel"></div>
-          </article>
-
-          <article class="panel">
-            <div class="panel-title">
-              <div>
-                <h2>模型活动</h2>
-                <p>按 turns 聚合</p>
-              </div>
-              ${sourceBadge("computed", "本地聚合")}
-            </div>
-            <div id="model-panel"></div>
-          </article>
-
-          <article class="panel">
-            <div class="panel-title">
-              <div>
-                <h2>余量推测</h2>
-                <p>百分比来自额度接口，token 为估算</p>
-              </div>
-              ${sourceBadge("estimate", "估算")}
-            </div>
-            <div id="remaining-panel"></div>
-          </article>
-        </section>
-      </section>
-    </section>
-
     <section id="report-view" class="view-panel">
       <section class="data-group">
         <div class="group-title">
           <div>
             ${sourceBadge("computed", "SQLite 汇总")}
-            <h2>自定义范围报表</h2>
-            <p>这里的数据由用户筛选日期范围决定，从结构化缓存表读取并按日期去重聚合。</p>
+            <h2>每日分析</h2>
+            <p>所有按天统计的图表、卡片和排行共用这一组日期范围。</p>
           </div>
           <div class="report-actions">
             <label>
@@ -994,16 +898,17 @@ app.innerHTML = `
 
         <section id="report-summary" class="metric-grid"></section>
         <section id="report-range-scope" class="range-scope"></section>
+        <section id="daily-field-section" class="daily-field-grid"></section>
 
         <section class="layout-grid">
           <article class="panel panel-wide">
             <div class="panel-title">
               <div>
-                <h2>历史 Token 趋势</h2>
+                <h2>每日 Token 趋势</h2>
                 <p id="report-daily-subtitle"></p>
               </div>
               <div class="panel-meta">
-                ${sourceBadge("computed", "DB-backed")}
+                ${sourceBadge("computed", "daily_workspace_usage")}
                 <span id="report-status">未加载</span>
               </div>
             </div>
@@ -1014,22 +919,11 @@ app.innerHTML = `
             <div class="panel-title">
               <div>
                 <h2>耗尽时间估算</h2>
-                <p>基于去重后的历史 daily rows 与最新额度窗口</p>
+                <p>基于当前日期范围的 daily rows 与最新额度窗口</p>
               </div>
               ${sourceBadge("estimate", "本地推测")}
             </div>
             <div id="report-trend-panel"></div>
-          </article>
-
-          <article class="panel">
-            <div class="panel-title">
-              <div>
-                <h2>额度窗口</h2>
-                <p>最近一次已缓存额度样本</p>
-              </div>
-              ${sourceBadge("api", "wham_usage")}
-            </div>
-            <div id="report-window-panel"></div>
           </article>
 
           <article class="panel">
@@ -1063,7 +957,7 @@ app.innerHTML = `
           <div>
             ${sourceBadge("meta", "本地缓存")}
             <h2>采集历史</h2>
-            <p>每次刷新写入的 snapshot 与 endpoint raw response。</p>
+            <p>每次刷新写入的 snapshot、endpoint 状态与 raw response。</p>
           </div>
           <div class="history-actions">
             <span id="history-status" class="refresh-status">未加载</span>
@@ -1072,6 +966,17 @@ app.innerHTML = `
             <button id="history-reproject-all" type="button" class="secondary-button">重解析最近</button>
           </div>
         </div>
+
+        <article class="panel panel-wide">
+          <div class="panel-title">
+            <div>
+              <h2>接口状态</h2>
+              <p>最近一次刷新两个核心接口的请求结果</p>
+            </div>
+            ${sourceBadge("meta", "Endpoint")}
+          </div>
+          <section id="endpoint-health" class="endpoint-health endpoint-health-panel"></section>
+        </article>
 
         <article class="panel history-sync-panel">
           <div class="panel-title">
@@ -1296,16 +1201,6 @@ const quotaSectionNode = document.querySelector<HTMLElement>("#quota-section")!;
 const overviewWindowSubtitleNode = document.querySelector<HTMLElement>("#overview-window-subtitle")!;
 const overviewWindowRangeNode = document.querySelector<HTMLElement>("#overview-window-range")!;
 const overviewWindowHistoryChartNode = document.querySelector<HTMLElement>("#overview-window-history-chart")!;
-const apiRangeScopeNode = document.querySelector<HTMLElement>("#api-range-scope")!;
-const apiDailySectionNode = document.querySelector<HTMLElement>("#api-daily-section")!;
-const metricsSectionNode = document.querySelector<HTMLElement>("#metrics-section")!;
-const dailySubtitleNode = document.querySelector<HTMLElement>("#daily-subtitle")!;
-const dailyRangeNode = document.querySelector<HTMLElement>("#daily-range")!;
-const dailyChartNode = document.querySelector<HTMLElement>("#daily-chart")!;
-const costPanelNode = document.querySelector<HTMLElement>("#cost-panel")!;
-const clientPanelNode = document.querySelector<HTMLElement>("#client-panel")!;
-const modelPanelNode = document.querySelector<HTMLElement>("#model-panel")!;
-const remainingPanelNode = document.querySelector<HTMLElement>("#remaining-panel")!;
 const historyRefreshButton = document.querySelector<HTMLButtonElement>("#history-refresh")!;
 const historyBackfillButton = document.querySelector<HTMLButtonElement>("#history-backfill")!;
 const historyReprojectAllButton = document.querySelector<HTMLButtonElement>("#history-reproject-all")!;
@@ -1324,10 +1219,10 @@ const reportExportCsvButton = document.querySelector<HTMLButtonElement>("#report
 const reportStatusNode = document.querySelector<HTMLElement>("#report-status")!;
 const reportSummaryNode = document.querySelector<HTMLElement>("#report-summary")!;
 const reportRangeScopeNode = document.querySelector<HTMLElement>("#report-range-scope")!;
+const dailyFieldSectionNode = document.querySelector<HTMLElement>("#daily-field-section")!;
 const reportDailySubtitleNode = document.querySelector<HTMLElement>("#report-daily-subtitle")!;
 const reportDailyChartNode = document.querySelector<HTMLElement>("#report-daily-chart")!;
 const reportTrendPanelNode = document.querySelector<HTMLElement>("#report-trend-panel")!;
-const reportWindowPanelNode = document.querySelector<HTMLElement>("#report-window-panel")!;
 const reportClientPanelNode = document.querySelector<HTMLElement>("#report-client-panel")!;
 const reportModelPanelNode = document.querySelector<HTMLElement>("#report-model-panel")!;
 const settingsFormNode = document.querySelector<HTMLFormElement>("#settings-form")!;
@@ -1502,7 +1397,9 @@ async function refreshDashboard(): Promise<void> {
     } else if (result.snapshot) {
       historyLoaded = false;
     }
-    if (result.snapshot) {
+    if (activeView === "report" && result.snapshot) {
+      await refreshReport();
+    } else if (result.snapshot) {
       reportLoaded = false;
     }
   } catch (error) {
@@ -1758,7 +1655,7 @@ async function refreshReport(): Promise<void> {
       [{ label: "打开历史", view: "history" }]
     ));
     reportTrendPanelNode.innerHTML = "";
-    reportWindowPanelNode.innerHTML = "";
+    dailyFieldSectionNode.innerHTML = "";
     reportClientPanelNode.innerHTML = "";
     reportModelPanelNode.innerHTML = "";
   } finally {
@@ -1922,8 +1819,6 @@ function setReportBusy(busy: boolean, status?: string): void {
 
 function renderDashboard(result: DashboardResult): void {
   const quotaWindows = quotaWindowsFromParsed(result.usage.parsedResponse);
-  const dailyRows = dailyRowsFromParsed(result.dailyWorkspace.parsedResponse);
-  const derived = result.derivedMetrics;
 
   const storageStatus = result.storageError
     ? "存储失败"
@@ -1937,47 +1832,24 @@ function renderDashboard(result: DashboardResult): void {
   quotaSectionNode.innerHTML = quotaWindows.length
     ? quotaWindows.map((window) => renderQuotaCard(window)).join("")
     : renderEmpty("没有解析到额度窗口。");
-  apiRangeScopeNode.innerHTML = renderApiRangeScope(result, dailyRows);
-  apiDailySectionNode.innerHTML = renderApiDailyMetrics(dailyRows[dailyRows.length - 1]);
-  metricsSectionNode.innerHTML = renderMetrics(derived, dailyRows);
-
-  dailySubtitleNode.textContent = dailyRows.length
-    ? `${dailyRows.length} 天 API 返回数据 · 区间合计 ${formatCompact(derived.allTotals.totalTokens)} tokens`
-    : "没有 daily workspace 数据";
-  dailyRangeNode.textContent = formatDateRange(dailyRows);
-  renderDailyChart(dailyChartNode, dailyRows, API_DAILY_CHART_ID);
-  costPanelNode.innerHTML = renderCostPanel(derived.costs);
-  clientPanelNode.innerHTML = renderRankList(derived.clients, "totalTokens", (row) => row.clientId, renderClientDetail);
-  modelPanelNode.innerHTML = renderRankList(derived.models, "turns", (row) => row.model, renderModelDetail);
-  remainingPanelNode.innerHTML = renderRemainingPanel(derived.remaining, derived.usageEstimate);
 }
 
 function renderReport(report: UsageReport, trends: UsageTrends): void {
   const dailyRows = report.dailyTotals.map(reportDailyToChartRow);
   const totals = sumReportDailyRows(report.dailyTotals);
-  const successRate = report.snapshotStats.totalSnapshots > 0
-    ? report.snapshotStats.successSnapshots / report.snapshotStats.totalSnapshots * 100
-    : null;
 
   reportStatusNode.textContent = `${formatReportRange(report.range)} · ${report.dailyTotals.length} days`;
   reportDailySubtitleNode.textContent = report.dailyTotals.length
     ? `${formatCompact(totals.totalTokens)} tokens · ${formatCompact(totals.turns)} turns`
     : "没有可聚合的 daily usage rows";
-  reportSummaryNode.innerHTML = [
-    metricCard("Snapshots", formatNumber(report.snapshotStats.totalSnapshots), `${formatNullablePercent(successRate)} success`),
-    metricCard("Date Range", report.dailyTotals.length ? formatDateRange(dailyRows) : "-", "usage_date"),
-    metricCard("Total Tokens", formatCompact(totals.totalTokens), `${formatCompact(totals.outputTokens)} output`),
-    metricCard("Turns", formatCompact(totals.turns), `${formatCompact(totals.threads)} threads`),
-    metricCard("Credits", formatCompact(totals.credits), `${formatNumber(report.dailyTotals.length)} days`),
-    metricCard("Latest Snapshot", report.latestSnapshot ? formatDateTime(report.latestSnapshot.collectedAtMs) : "-", report.latestSnapshot?.overallStatus ?? "none")
-  ].join("");
+  reportSummaryNode.innerHTML = renderDailyRangeMetrics(totals, dailyRows);
   reportRangeScopeNode.innerHTML = renderReportRangeScope(report, trends);
+  dailyFieldSectionNode.innerHTML = renderDailyFieldMetrics(lastItem(dailyRows));
   renderDailyChart(reportDailyChartNode, dailyRows, REPORT_DAILY_CHART_ID, {
     visibleWindowDays: 30,
     emptyText: "这个报表范围内没有 daily workspace usage。"
   });
   reportTrendPanelNode.innerHTML = renderUsageTrends(trends);
-  reportWindowPanelNode.innerHTML = renderReportWindows(report.latestUsageWindows);
   reportClientPanelNode.innerHTML = renderReportClients(report.clientTotals);
   reportModelPanelNode.innerHTML = renderReportModels(report.modelTotals);
 }
@@ -2016,33 +1888,14 @@ function renderUsageTrends(trends: UsageTrends): string {
   `;
 }
 
-function renderApiRangeScope(result: DashboardResult, dailyRows: DailyRow[]): string {
-  const okCount = [result.usage, result.dailyWorkspace].filter((endpoint) => endpoint.ok).length;
-  const latestDaily = lastItem(dailyRows);
-
-  return `
-    <article>
-      <span>Daily API 范围</span>
-      <strong>${escapeHtml(formatDateRange(dailyRows))}</strong>
-      <em>${escapeHtml(`${formatNumber(dailyRows.length)} daily rows`)}</em>
-    </article>
-    <article>
-      <span>最新日报</span>
-      <strong>${escapeHtml(latestDaily?.date ?? "-")}</strong>
-      <em>${escapeHtml(latestDaily ? `${formatCompact(latestDaily.totalTokens)} tokens` : "waiting daily_workspace_usage")}</em>
-    </article>
-    <article>
-      <span>本次请求</span>
-      <strong>${escapeHtml(formatDateTime(result.queriedAt))}</strong>
-      <em>${escapeHtml(`${okCount}/2 endpoints · ${result.success ? "success" : "partial"}`)}</em>
-    </article>
-  `;
-}
-
 function renderReportRangeScope(report: UsageReport, trends: UsageTrends): string {
+  const successRate = report.snapshotStats.totalSnapshots > 0
+    ? report.snapshotStats.successSnapshots / report.snapshotStats.totalSnapshots * 100
+    : null;
+
   return `
     <article>
-      <span>报表范围</span>
+      <span>日期范围</span>
       <strong>${escapeHtml(formatReportRange(report.range))}</strong>
       <em>${escapeHtml(`${formatNumber(report.dailyTotals.length)} daily rows`)}</em>
     </article>
@@ -2052,11 +1905,30 @@ function renderReportRangeScope(report: UsageReport, trends: UsageTrends): strin
       <em>${escapeHtml(`${formatNumber(trends.sampleDayCount)} sample days`)}</em>
     </article>
     <article>
-      <span>Top N</span>
-      <strong>${escapeHtml(formatNumber(report.range.topN))}</strong>
-      <em>client / model</em>
+      <span>采集样本</span>
+      <strong>${escapeHtml(formatNumber(report.snapshotStats.totalSnapshots))}</strong>
+      <em>${escapeHtml(`${formatNullablePercent(successRate)} success · top ${formatNumber(report.range.topN)}`)}</em>
     </article>
   `;
+}
+
+function renderDailyRangeMetrics(totals: Totals, dailyRows: DailyRow[]): string {
+  const outputShare = percentOf(totals.outputTokens, totals.totalTokens);
+  const cachedShare = percentOf(totals.cachedInputTokens, totals.totalTokens);
+
+  return [
+    metricCard("Daily Rows", formatNumber(dailyRows.length), formatDateRange(dailyRows)),
+    metricCard("Total Tokens", formatCompact(totals.totalTokens), `${formatCompact(totals.uncachedInputTokens)} uncached input`),
+    metricCard("Output Share", formatNullablePercent(outputShare), `${formatCompact(totals.outputTokens)} output tokens`),
+    metricCard("Cached Share", formatNullablePercent(cachedShare), `${formatCompact(totals.cachedInputTokens)} cached input`),
+    metricCard("Turns", formatCompact(totals.turns), `${formatCompact(totals.threads)} threads`),
+    metricCard("Credits", formatCompact(totals.credits), `${formatCompact(totals.users)} users`)
+  ].join("");
+}
+
+function percentOf(value: number, total: number): number | null {
+  if (total <= 0) return null;
+  return value / total * 100;
 }
 
 function renderOverviewWindowHistoryChart(rows: ReportUsageWindow[]): void {
@@ -2133,27 +2005,6 @@ function renderQuotaProjection(projection: QuotaDepletionProjection): string {
       ${warning}
       <em>quota ${escapeHtml(formatNullableCompact(projection.totalQuotaTokens))} · used ${escapeHtml(formatNullableCompact(projection.usedTokens))} · reset ${escapeHtml(formatDateTime(projection.resetAtMs))} · ${escapeHtml(projection.source)}</em>
     </article>
-  `;
-}
-
-function renderReportWindows(windows: ReportUsageWindow[]): string {
-  if (!windows.length) return renderEmpty("还没有缓存额度窗口。");
-
-  return `
-    <div class="remaining-list">
-      ${windows.map((window) => `
-        <article class="remaining-row">
-          <span>${escapeHtml(formatWindowLabel(window.limitWindowSeconds, window.windowKey))}</span>
-          <strong>${formatNullablePercent(window.usedPercent)}</strong>
-          <em>${escapeHtml(`reset ${formatDateTime(window.resetAtMs)} · ${formatWindowSeconds(window.limitWindowSeconds)}`)}</em>
-        </article>
-      `).join("")}
-      <article class="estimate-box">
-        <span>source snapshot</span>
-        <strong>${escapeHtml(formatDateTime(windows[0].sourceCollectedAtMs))}</strong>
-        <em>${escapeHtml(windows[0].sourceSnapshotId)}</em>
-      </article>
-    </div>
   `;
 }
 
@@ -2628,47 +2479,33 @@ function renderQuotaCard(window: QuotaWindow): string {
   `;
 }
 
-function renderApiDailyMetrics(latest: DailyRow | undefined): string {
-  if (!latest) return renderEmpty("没有 latest daily workspace usage 字段。");
+function renderDailyFieldMetrics(latest: DailyRow | undefined): string {
+  if (!latest) return renderEmpty("这个日期范围内没有 daily workspace usage 字段。");
 
   return [
-    apiMetricCard("date", latest.date, "data[].date"),
-    apiMetricCard("users", formatNumber(latest.users), "data[].totals.users"),
-    apiMetricCard("threads", formatNumber(latest.threads), "data[].totals.threads"),
-    apiMetricCard("turns", formatNumber(latest.turns), "data[].totals.turns"),
-    apiMetricCard("credits", formatNumber(latest.credits), "data[].totals.credits"),
-    apiMetricCard("text_total_tokens", formatNumber(latest.totalTokens), "data[].totals.text_total_tokens"),
-    apiMetricCard("uncached_text_input_tokens", formatNumber(latest.uncachedInputTokens), "data[].totals.uncached_text_input_tokens"),
-    apiMetricCard("cached_text_input_tokens", formatNumber(latest.cachedInputTokens), "data[].totals.cached_text_input_tokens"),
-    apiMetricCard("text_output_tokens", formatNumber(latest.outputTokens), "data[].totals.text_output_tokens")
+    dailyFieldCard("date", latest.date, "范围内最新 daily row"),
+    dailyFieldCard("users", formatNumber(latest.users), "data[].totals.users"),
+    dailyFieldCard("threads", formatNumber(latest.threads), "data[].totals.threads"),
+    dailyFieldCard("turns", formatNumber(latest.turns), "data[].totals.turns"),
+    dailyFieldCard("credits", formatNumber(latest.credits), "data[].totals.credits"),
+    dailyFieldCard("text_total_tokens", formatNumber(latest.totalTokens), "data[].totals.text_total_tokens"),
+    dailyFieldCard("uncached_text_input_tokens", formatNumber(latest.uncachedInputTokens), "data[].totals.uncached_text_input_tokens"),
+    dailyFieldCard("cached_text_input_tokens", formatNumber(latest.cachedInputTokens), "data[].totals.cached_text_input_tokens"),
+    dailyFieldCard("text_output_tokens", formatNumber(latest.outputTokens), "data[].totals.text_output_tokens")
   ].join("");
 }
 
-function apiMetricCard(label: string, value: string, detail: string): string {
+function dailyFieldCard(label: string, value: string, detail: string): string {
   return `
     <article class="metric-card api-metric-card">
       <div class="card-title-row">
-        ${sourceBadge("api", "API")}
+        ${sourceBadge("computed", "SQLite")}
         <span>${escapeHtml(label)}</span>
       </div>
       <strong>${escapeHtml(value)}</strong>
       <em>${escapeHtml(detail)}</em>
     </article>
   `;
-}
-
-function renderMetrics(metrics: DerivedDashboardMetrics, dailyRows: DailyRow[]): string {
-  const totals = metrics.recentTotals;
-  const allTotals = metrics.allTotals;
-
-  return [
-    metricCard(`${metrics.recentWindowDays} 天 Token 合计`, formatCompact(totals.totalTokens), `${formatCompact(totals.uncachedInputTokens)} 非缓存输入`),
-    metricCard("输出占比", formatNullablePercent(metrics.outputSharePercent), `${formatCompact(totals.outputTokens)} output tokens`),
-    metricCard("缓存输入占比", formatNullablePercent(metrics.cachedInputSharePercent), `${formatCompact(totals.cachedInputTokens)} cached input`),
-    metricCard(`${metrics.recentWindowDays} 天轮次合计`, formatCompact(totals.turns), `${formatCompact(totals.threads)} threads`),
-    metricCard("返回区间累计", formatCompact(allTotals.totalTokens), `${dailyRows.length} 天样本`),
-    metricCard(`${metrics.recentWindowDays} 天 credits`, formatCompact(totals.credits), `formula set v${metrics.formulaSetVersion}`)
-  ].join("");
 }
 
 function metricCard(label: string, value: string, detail: string): string {
@@ -3200,25 +3037,6 @@ function tooltipNumber(value: unknown): number {
   return Number(value) || 0;
 }
 
-function renderCostPanel(costs: ApiEquivalentCostEstimate[]): string {
-  if (!costs.length) return renderEmpty("没有可换算的 token 数据。");
-
-  return `
-    <div class="cost-list">
-      ${costs.map((cost) => `
-          <article class="cost-row">
-            <div>
-              <strong>${escapeHtml(cost.label)}${cost.active ? " · 当前" : ""}</strong>
-              <span>输入 $${cost.inputPerMillion}/M · 缓存 $${cost.cachedInputPerMillion}/M · 输出 $${cost.outputPerMillion}/M</span>
-            </div>
-            <em>${formatCurrency(cost.total)}</em>
-          </article>
-        `).join("")}
-    </div>
-    <p class="muted">这是把 Codex token 用量按 API 价格表折算的估算，不代表 Codex plan 真实扣费。</p>
-  `;
-}
-
 function renderRankList<T extends Record<string, unknown>>(
   rows: T[],
   valueKey: keyof T,
@@ -3245,58 +3063,6 @@ function renderRankList<T extends Record<string, unknown>>(
       }).join("")}
     </div>
   `;
-}
-
-function renderClientDetail(row: ClientRow): string {
-  return `${formatCompact(row.turns)} turns · ${formatCompact(row.outputTokens)} output`;
-}
-
-function renderModelDetail(row: ModelRow): string {
-  return `${formatCompact(row.credits)} credits · ${formatCompact(row.threads)} threads`;
-}
-
-function renderRemainingPanel(remaining: RemainingMetrics, usageEstimate: UsageEstimate): string {
-  return `
-    <div class="remaining-list">
-      <article class="remaining-row">
-        <span>5 小时窗口</span>
-        <strong>${formatNullablePercent(remaining.primaryRemainingPercent)}</strong>
-        <em>百分比可靠；token 余量需要后续积累 5 小时快照后推测。</em>
-      </article>
-      <article class="remaining-row">
-        <span>每周窗口</span>
-        <strong>${formatNullablePercent(remaining.secondaryRemainingPercent)}</strong>
-        <em>${remaining.weeklyEstimate ? `估算剩余 ${formatCompact(remaining.weeklyEstimate.remainingTokens)} tokens` : "当前样本不足以估算 token 余量。"}</em>
-      </article>
-      ${remaining.weeklyEstimate ? `
-        <article class="estimate-box">
-          <span>周额度推测</span>
-          <strong>${formatCompact(remaining.weeklyEstimate.totalQuotaTokens)} tokens</strong>
-          <em>基于本周已用 ${formatCompact(remaining.weeklyEstimate.usedTokens)} tokens / ${formatNullablePercent(remaining.weeklyEstimate.usedPercent)} · ${escapeHtml(remaining.weeklyEstimate.source)} · ${escapeHtml(remaining.weeklyEstimate.confidence)}</em>
-        </article>
-      ` : ""}
-      <article class="estimate-box">
-        <span>提醒</span>
-        <strong>${usageEstimate.alerts.length ? `${usageEstimate.alerts.length} 条` : "无"}</strong>
-        <em>${usageEstimate.alerts.length ? usageEstimate.alerts.map(renderUsageAlertText).join(" · ") : "当前没有触发提醒阈值。"}</em>
-      </article>
-      <article class="estimate-box">
-        <span>可信度</span>
-        <strong>${escapeHtml(usageEstimate.confidence)}</strong>
-        <em>${usageEstimate.warnings.length ? usageEstimate.warnings.map(renderUsageEstimateWarningText).join(" · ") : "当前没有估算警告。"}</em>
-      </article>
-    </div>
-  `;
-}
-
-function renderUsageAlertText(alert: UsageAlert): string {
-  const value = alert.value === null ? "-" : formatNullablePercent(alert.value);
-  const threshold = alert.threshold === null ? "-" : formatNullablePercent(alert.threshold);
-  return `${escapeHtml(alert.alertKey)} ${escapeHtml(alert.severity)} ${value}/${threshold}`;
-}
-
-function renderUsageEstimateWarningText(warning: UsageEstimateWarning): string {
-  return `${escapeHtml(warning.warningKey)}: ${escapeHtml(warning.message)}`;
 }
 
 function renderHistoryList(snapshots: SnapshotSummary[], activeSnapshotId: string | null): void {
@@ -3969,17 +3735,17 @@ function renderFatalError(error: unknown): void {
   mvpSummaryNode.innerHTML = "";
   endpointHealthNode.innerHTML = "";
   quotaSectionNode.innerHTML = "";
-  apiRangeScopeNode.innerHTML = "";
-  apiDailySectionNode.innerHTML = "";
-  metricsSectionNode.innerHTML = "";
+  reportSummaryNode.innerHTML = "";
+  reportRangeScopeNode.innerHTML = "";
+  dailyFieldSectionNode.innerHTML = "";
+  reportDailySubtitleNode.textContent = "";
   overviewWindowSubtitleNode.textContent = "";
   overviewWindowRangeNode.textContent = "";
-  clearChart(API_DAILY_CHART_ID, dailyChartNode);
+  clearChart(REPORT_DAILY_CHART_ID, reportDailyChartNode);
   clearChart(OVERVIEW_QUOTA_WINDOW_CHART_ID, overviewWindowHistoryChartNode);
-  costPanelNode.innerHTML = "";
-  clientPanelNode.innerHTML = "";
-  modelPanelNode.innerHTML = "";
-  remainingPanelNode.innerHTML = "";
+  reportTrendPanelNode.innerHTML = "";
+  reportClientPanelNode.innerHTML = "";
+  reportModelPanelNode.innerHTML = "";
 }
 
 function reportDailyToChartRow(row: ReportDailyUsageTotal): DailyRow {
@@ -4153,39 +3919,6 @@ function quotaWindowsFromParsed(parsed: ParsedEndpointData | null): QuotaWindow[
       windowSeconds: window.limitWindowSeconds
     };
   });
-}
-
-function dailyRowsFromParsed(parsed: ParsedEndpointData | null): DailyRow[] {
-  if (!parsed || parsed.kind !== "daily_workspace_usage") return [];
-
-  return parsed.rows.map((row) => ({
-    date: row.date,
-    ...dailyTotalsToRowFields(row.totals),
-    clients: row.clients.map((client) => ({
-      clientId: client.clientId,
-      ...dailyTotalsToRowFields(client.totals)
-    })),
-    models: row.models.map((model) => ({
-      model: model.model,
-      credits: model.totals.credits,
-      users: model.totals.users,
-      threads: model.totals.threads,
-      turns: model.totals.turns
-    }))
-  }));
-}
-
-function dailyTotalsToRowFields(totals: ParsedDailyUsageTotals): Omit<DailyRow, "date" | "clients" | "models"> {
-  return {
-    users: totals.users,
-    threads: totals.threads,
-    turns: totals.turns,
-    credits: totals.credits,
-    uncachedInputTokens: totals.uncachedTextInputTokens,
-    cachedInputTokens: totals.cachedTextInputTokens,
-    outputTokens: totals.textOutputTokens,
-    totalTokens: totals.textTotalTokens
-  };
 }
 
 function clampPercent(value: number | null | undefined): number | null {
