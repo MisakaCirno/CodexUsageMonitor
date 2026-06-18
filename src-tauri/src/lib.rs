@@ -94,6 +94,7 @@ pub fn run() {
             get_snapshot_detail,
             get_usage_report,
             get_usage_trends,
+            get_usage_window_history,
             export_usage_report,
             save_usage_report_export
         ])
@@ -251,6 +252,16 @@ fn get_usage_trends(
         &report.latest_usage_windows,
         now_ms(),
     ))
+}
+
+#[tauri::command]
+fn get_usage_window_history(
+    app: tauri::AppHandle,
+    limit: Option<u32>,
+) -> Result<Vec<storage::ReportUsageWindow>, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    storage::list_usage_window_history(&db_path, limit.unwrap_or(500))
 }
 
 #[tauri::command]

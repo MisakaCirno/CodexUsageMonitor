@@ -819,6 +819,17 @@ app.innerHTML = `
           <article class="panel panel-wide">
             <div class="panel-title">
               <div>
+                <h2>5h / 7d 窗口消耗趋势</h2>
+                <p>来自 wham_usage 历史快照的 used_percent</p>
+              </div>
+              ${sourceBadge("api", "wham_usage")}
+            </div>
+            <div id="report-window-history-chart" class="chart-wrap"></div>
+          </article>
+
+          <article class="panel panel-wide">
+            <div class="panel-title">
+              <div>
                 <h2>耗尽时间估算</h2>
                 <p>基于去重后的历史 daily rows 与最新额度窗口</p>
               </div>
@@ -1106,6 +1117,7 @@ const reportStatusNode = document.querySelector<HTMLElement>("#report-status")!;
 const reportSummaryNode = document.querySelector<HTMLElement>("#report-summary")!;
 const reportDailySubtitleNode = document.querySelector<HTMLElement>("#report-daily-subtitle")!;
 const reportDailyChartNode = document.querySelector<HTMLElement>("#report-daily-chart")!;
+const reportWindowHistoryChartNode = document.querySelector<HTMLElement>("#report-window-history-chart")!;
 const reportTrendPanelNode = document.querySelector<HTMLElement>("#report-trend-panel")!;
 const reportWindowPanelNode = document.querySelector<HTMLElement>("#report-window-panel")!;
 const reportClientPanelNode = document.querySelector<HTMLElement>("#report-client-panel")!;
@@ -1424,12 +1436,13 @@ async function refreshReport(): Promise<void> {
     const fromDate = normalizedInputValue(reportFromInput.value);
     const toDate = normalizedInputValue(reportToInput.value);
     const topN = Number(reportTopInput.value) || 10;
-    const [report, trends] = await Promise.all([
+    const [report, trends, windowHistory] = await Promise.all([
       invoke<UsageReport>("get_usage_report", { fromDate, toDate, topN }),
-      invoke<UsageTrends>("get_usage_trends", { fromDate, toDate })
+      invoke<UsageTrends>("get_usage_trends", { fromDate, toDate }),
+      invoke<ReportUsageWindow[]>("get_usage_window_history", { limit: 500 })
     ]);
     reportLoaded = true;
-    renderReport(report, trends);
+    renderReport(report, trends, windowHistory);
   } catch (error) {
     reportLoaded = false;
     reportStatusNode.textContent = "读取失败";
@@ -1442,6 +1455,7 @@ async function refreshReport(): Promise<void> {
       "error",
       [{ label: "打开历史", view: "history" }]
     );
+    reportWindowHistoryChartNode.innerHTML = "";
     reportTrendPanelNode.innerHTML = "";
     reportWindowPanelNode.innerHTML = "";
     reportClientPanelNode.innerHTML = "";
@@ -1637,7 +1651,7 @@ function renderDashboard(result: DashboardResult): void {
   remainingPanelNode.innerHTML = renderRemainingPanel(derived.remaining, derived.usageEstimate);
 }
 
-function renderReport(report: UsageReport, trends: UsageTrends): void {
+function renderReport(report: UsageReport, trends: UsageTrends, windowHistory: ReportUsageWindow[]): void {
   const dailyRows = report.dailyTotals.map(reportDailyToChartRow);
   const totals = sumReportDailyRows(report.dailyTotals);
   const successRate = report.snapshotStats.totalSnapshots > 0
@@ -1657,6 +1671,7 @@ function renderReport(report: UsageReport, trends: UsageTrends): void {
     metricCard("Latest Snapshot", report.latestSnapshot ? formatDateTime(report.latestSnapshot.collectedAtMs) : "-", report.latestSnapshot?.overallStatus ?? "none")
   ].join("");
   reportDailyChartNode.innerHTML = renderDailyChart(dailyRows);
+  reportWindowHistoryChartNode.innerHTML = renderUsageWindowHistoryCharts(windowHistory);
   reportTrendPanelNode.innerHTML = renderUsageTrends(trends);
   reportWindowPanelNode.innerHTML = renderReportWindows(report.latestUsageWindows);
   reportClientPanelNode.innerHTML = renderReportClients(report.clientTotals);
@@ -1695,6 +1710,105 @@ function renderUsageTrends(trends: UsageTrends): string {
       </div>
     ` : ""}
   `;
+}
+
+function renderUsageWindowHistoryCharts(rows: ReportUsageWindow[]): string {
+  const primaryRows = filterUsageWindowHistory(rows, "primary", 18_000);
+  const secondaryRows = filterUsageWindowHistory(rows, "secondary", 604_800);
+
+  if (!primaryRows.length && !secondaryRows.length) {
+    return renderEmpty("还没有缓存 wham_usage 额度窗口历史。开启自动定时采集后，这里会逐步形成 5h / 7d 曲线。");
+  }
+
+  return `
+    <div class="history-two-col">
+      ${renderUsageWindowLineChart(primaryRows, "5 小时窗口", "#28666e")}
+      ${renderUsageWindowLineChart(secondaryRows, "7 天窗口", "#7c6a0a")}
+    </div>
+  `;
+}
+
+function filterUsageWindowHistory(
+  rows: ReportUsageWindow[],
+  windowKey: string,
+  limitWindowSeconds: number
+): ReportUsageWindow[] {
+  return rows
+    .filter((row) => row.windowKey === windowKey || row.limitWindowSeconds === limitWindowSeconds)
+    .sort((a, b) => a.sourceCollectedAtMs - b.sourceCollectedAtMs || a.sourceSnapshotId.localeCompare(b.sourceSnapshotId));
+}
+
+function renderUsageWindowLineChart(rows: ReportUsageWindow[], title: string, color: string): string {
+  const chartRows = rows
+    .filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent))
+    .slice(-120);
+
+  if (!chartRows.length) {
+    return historySubsection(title, "0 samples", renderEmpty("这个窗口还没有可绘制的 used_percent 样本。"));
+  }
+
+  const width = Math.max(520, chartRows.length * 44);
+  const height = 230;
+  const top = 22;
+  const bottom = 42;
+  const left = 46;
+  const right = 18;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const minTime = chartRows[0].sourceCollectedAtMs;
+  const maxTime = chartRows[chartRows.length - 1].sourceCollectedAtMs;
+  const timeSpan = Math.max(1, maxTime - minTime);
+
+  const pointFor = (row: ReportUsageWindow): { x: number; y: number } => {
+    const used = clampPercent(row.usedPercent) ?? 0;
+    return {
+      x: left + ((row.sourceCollectedAtMs - minTime) / timeSpan) * plotWidth,
+      y: top + plotHeight - (used / 100) * plotHeight
+    };
+  };
+
+  const points = chartRows.map((row) => {
+    const point = pointFor(row);
+    return `${point.x},${point.y}`;
+  }).join(" ");
+  const circles = chartRows.map((row) => {
+    const point = pointFor(row);
+    const label = `${formatFullDateTime(row.sourceCollectedAtMs)}\nused_percent ${formatNullablePercent(row.usedPercent)}\nreset ${formatDateTime(row.resetAtMs)}\n${row.sourceSnapshotId}`;
+    return `
+      <circle cx="${point.x}" cy="${point.y}" r="4" fill="${color}">
+        <title>${escapeHtml(label)}</title>
+      </circle>
+    `;
+  }).join("");
+  const labelStep = Math.max(1, Math.ceil(chartRows.length / 6));
+  const xLabels = chartRows.map((row, index) => {
+    if (index % labelStep !== 0 && index !== chartRows.length - 1) return "";
+    const point = pointFor(row);
+    return `<text x="${point.x}" y="${height - 16}" text-anchor="middle">${escapeHtml(formatDateTime(row.sourceCollectedAtMs))}</text>`;
+  }).join("");
+  const grid = [0, 25, 50, 75, 100].map((value) => {
+    const y = top + plotHeight - (value / 100) * plotHeight;
+    return `
+      <line x1="${left}" x2="${width - right}" y1="${y}" y2="${y}" class="grid-line"></line>
+      <text x="${left - 10}" y="${y + 4}" text-anchor="end">${value}%</text>
+    `;
+  }).join("");
+  const latest = chartRows[chartRows.length - 1];
+
+  return historySubsection(
+    title,
+    `${chartRows.length} samples · latest ${formatNullablePercent(latest.usedPercent)}`,
+    `
+      <div class="chart-scroll">
+        <svg class="daily-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(title)} used_percent 趋势图">
+          ${grid}
+          <polyline points="${points}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></polyline>
+          ${circles}
+          ${xLabels}
+        </svg>
+      </div>
+    `
+  );
 }
 
 function renderQuotaProjection(projection: QuotaDepletionProjection): string {

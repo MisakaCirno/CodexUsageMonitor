@@ -1199,6 +1199,55 @@ pub fn get_usage_report(db_path: &Path, query: UsageReportQuery) -> Result<Usage
     })
 }
 
+pub fn list_usage_window_history(
+    db_path: &Path,
+    limit: u32,
+) -> Result<Vec<ReportUsageWindow>, String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+    let limit = i64::from(limit.clamp(1, 2_000));
+    let mut statement = connection
+        .prepare(
+            r#"
+            WITH recent_windows AS (
+              SELECT
+                w.snapshot_id,
+                s.collected_at_ms AS source_collected_at_ms,
+                w.window_key,
+                w.used_percent,
+                w.limit_window_seconds,
+                w.reset_at,
+                w.reset_at_ms,
+                w.reset_after_seconds,
+                w.parser_version
+              FROM usage_windows w
+              JOIN snapshots s ON s.id = w.snapshot_id
+              ORDER BY s.collected_at_ms DESC, w.snapshot_id DESC, w.window_key ASC
+              LIMIT ?1
+            )
+            SELECT
+              snapshot_id,
+              source_collected_at_ms,
+              window_key,
+              used_percent,
+              limit_window_seconds,
+              reset_at,
+              reset_at_ms,
+              reset_after_seconds,
+              parser_version
+            FROM recent_windows
+            ORDER BY source_collected_at_ms ASC, snapshot_id ASC, window_key ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare usage window history query: {error}"))?;
+
+    let rows = statement
+        .query_map(params![limit], report_usage_window_from_row)
+        .map_err(|error| format!("Failed to query usage window history: {error}"))?;
+
+    collect_rows(rows, "usage window history rows")
+}
+
 fn normalize_report_query(query: UsageReportQuery) -> UsageReportRange {
     let mut from_date = normalize_optional_filter(query.from_date);
     let mut to_date = normalize_optional_filter(query.to_date);
@@ -2388,6 +2437,38 @@ mod tests {
             "snapshot-report-2"
         );
         assert_eq!(report.latest_usage_windows[0].used_percent, Some(40.0));
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn usage_window_history_returns_cached_window_samples_in_time_order() {
+        let db_path = temp_database_path("usage-window-history-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+
+        write_report_fixture_snapshot(
+            &db_path,
+            "snapshot-window-1",
+            1_800_000_000_000,
+            vec![("2026-06-16", 100, 1, "codex", "gpt-a")],
+            vec![("primary", 10.0), ("secondary", 20.0)],
+        );
+        write_report_fixture_snapshot(
+            &db_path,
+            "snapshot-window-2",
+            1_800_000_060_000,
+            vec![("2026-06-16", 150, 1, "codex", "gpt-a")],
+            vec![("primary", 15.0), ("secondary", 25.0)],
+        );
+
+        let history = list_usage_window_history(&db_path, 10).expect("usage window history");
+
+        assert_eq!(history.len(), 4);
+        assert_eq!(history[0].source_snapshot_id, "snapshot-window-1");
+        assert_eq!(history[0].window_key, "primary");
+        assert_eq!(history[1].window_key, "secondary");
+        assert_eq!(history[2].source_snapshot_id, "snapshot-window-2");
+        assert_eq!(history[2].used_percent, Some(15.0));
 
         let _ = fs::remove_file(db_path);
     }

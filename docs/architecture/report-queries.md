@@ -11,6 +11,7 @@ reports.
 - Return chart-ready daily totals.
 - Return top client and model aggregates.
 - Return latest quota window values from stored `wham_usage` projections.
+- Return quota window history for 5-hour and 7-day used-percent trend charts.
 - Return collection health stats from stored snapshots.
 - Export report results as Markdown or CSV.
 
@@ -52,6 +53,7 @@ tie-breaker.
 
 ```text
 get_usage_report(fromDate?: string, toDate?: string, topN?: number)
+get_usage_window_history(limit?: number)
 export_usage_report(format: "markdown" | "csv", fromDate?: string, toDate?: string, topN?: number)
 save_usage_report_export(format: "markdown" | "csv", fromDate?: string, toDate?: string, topN?: number)
 ```
@@ -71,6 +73,11 @@ model_totals
 Date filters apply to usage dates, not snapshot collection timestamps.
 
 `topN` applies to client and model aggregate lists and is clamped to 1-100.
+
+`get_usage_window_history` reads cached `usage_windows` rows ordered by snapshot
+collection time. The report UI uses this to render 5-hour and 7-day
+`used_percent` curves. These charts show quota window percentage movement from
+`wham_usage`; they do not infer 5-hour token amounts from daily rows.
 
 `export_usage_report` uses the same query parameters and returns:
 
