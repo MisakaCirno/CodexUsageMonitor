@@ -3,6 +3,9 @@
 The parser layer converts endpoint raw JSON into stable domain data. It does not
 own UI labels, chart geometry, price conversion, or quota estimates.
 
+For annotated raw response examples and field meanings, see
+[`wham-response-bodies.md`](wham-response-bodies.md).
+
 ## Responsibilities
 
 - Read known endpoint response shapes.
