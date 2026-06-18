@@ -5,6 +5,7 @@ use std::{
     fs,
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
 pub const STORAGE_SCHEMA_VERSION: u16 = migrations::LATEST_SCHEMA_VERSION;
@@ -12,6 +13,7 @@ pub const RAW_RESPONSE_FORMAT_VERSION: u16 = 1;
 pub const DEFAULT_DATABASE_FILE_NAME: &str = "codex-usage-monitor.sqlite3";
 
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 
 const PLANNED_TABLES: [&str; 9] = [
     "snapshots",
@@ -1822,8 +1824,17 @@ fn open_database(db_path: &Path) -> Result<Connection, String> {
         })?;
     }
 
-    Connection::open(db_path)
-        .map_err(|error| format!("Failed to open database '{}': {error}", db_path.display()))
+    let connection = Connection::open(db_path)
+        .map_err(|error| format!("Failed to open database '{}': {error}", db_path.display()))?;
+    connection
+        .busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))
+        .map_err(|error| {
+            format!(
+                "Failed to configure SQLite busy timeout for '{}': {error}",
+                db_path.display()
+            )
+        })?;
+    Ok(connection)
 }
 
 fn initialize_schema(connection: &Connection) -> Result<(), String> {
@@ -2069,6 +2080,21 @@ mod tests {
         assert!(status.planned_tables.contains(&"endpoint_samples"));
         assert!(status.planned_tables.contains(&"collection_runs"));
         assert!(status.planned_tables.contains(&"parser_warnings"));
+    }
+
+    #[test]
+    fn opens_database_with_busy_timeout() {
+        let db_path = temp_database_path("busy-timeout-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+
+        let connection = open_database(&db_path).expect("open database");
+        let timeout_ms = connection
+            .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))
+            .expect("busy timeout");
+
+        assert_eq!(timeout_ms, SQLITE_BUSY_TIMEOUT_MS as i64);
+
+        let _ = fs::remove_file(db_path);
     }
 
     #[test]
