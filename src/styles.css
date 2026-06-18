@@ -575,6 +575,11 @@ input[type="checkbox"] {
   min-height: 220px;
 }
 
+.echart-host.quota-window-combined-chart {
+  height: 328px;
+  min-height: 300px;
+}
+
 .tooltip-muted {
   color: #d0d5dd;
   display: inline-block;

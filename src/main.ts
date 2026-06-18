@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { BarChart, LineChart } from "echarts/charts";
+import { BarChart, LineChart, ScatterChart } from "echarts/charts";
 import {
   AriaComponent,
   DataZoomComponent,
@@ -21,6 +21,7 @@ echarts.use([
   GridComponent,
   LegendComponent,
   LineChart,
+  ScatterChart,
   TooltipComponent
 ]);
 
@@ -661,14 +662,6 @@ type GuidanceAction = {
   view: ViewKey;
 };
 
-type UsageWindowChartTone = "primary" | "secondary";
-type UsageWindowChartTimeConfig = {
-  defaultWindowMs: number;
-  boundaryMs: number;
-  minZoomSpanMs: number;
-  tickGranularity: "minute" | "hour";
-};
-
 type TimeDomain = {
   min: number;
   max: number;
@@ -676,15 +669,20 @@ type TimeDomain = {
   endValue: number;
 };
 
-type UsageWindowChartRows = {
+type QuotaWindowCombinedChartRows = {
   domain: TimeDomain;
-  rows: ReportUsageWindow[];
+  primaryRows: ReportUsageWindow[];
+  secondaryRows: ReportUsageWindow[];
 };
+
+type QuotaWindowPointValue = [number, number, string, number | null, number | null];
 
 const DEFAULT_VIEW: ViewKey = "overview";
 const DEFAULT_LOCALE: LocaleCode = "zh-CN";
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
+const FIVE_HOUR_WINDOW_MS = 5 * HOUR_MS;
+const SEVEN_DAY_WINDOW_MS = 7 * 24 * HOUR_MS;
 const CHART_COLORS = {
   uncached: "#0f62fe",
   cached: "#007d79",
@@ -698,6 +696,16 @@ const CHART_COLORS = {
   grid: "#d9e2ec",
   tooltipBg: "#111827"
 } as const;
+const FIVE_HOUR_POINT_COLORS = [
+  "#0f62fe",
+  "#007d79",
+  "#6929c4",
+  "#fa4d56",
+  "#ff832b",
+  "#8a3ffc",
+  "#1192e8",
+  "#198038"
+] as const;
 const VIEW_DEFINITIONS: ViewDefinition[] = [
   { key: "overview", labelKey: "view.overview", panelId: "overview-view" },
   { key: "report", labelKey: "view.report", panelId: "report-view" },
@@ -905,8 +913,8 @@ app.innerHTML = `
           <article class="panel panel-wide">
             <div class="panel-title">
               <div>
-                <h2>5h / 7d 窗口消耗趋势</h2>
-                <p>来自 wham_usage 历史快照的 used_percent</p>
+                <h2>当前 7d 窗口额度趋势</h2>
+                <p>7d 线与 5h 彩色刷新点共享同一服务端窗口时间轴</p>
               </div>
               ${sourceBadge("api", "wham_usage")}
             </div>
@@ -1818,27 +1826,30 @@ function renderUsageTrends(trends: UsageTrends): string {
 }
 
 function renderUsageWindowHistoryCharts(container: HTMLElement, rows: ReportUsageWindow[]): void {
-  const primaryChartId = "report-primary-window-chart";
-  const secondaryChartId = "report-secondary-window-chart";
+  const chartId = "report-quota-window-combined-chart";
   const primaryRows = filterUsageWindowHistory(rows, "primary", 18_000);
   const secondaryRows = filterUsageWindowHistory(rows, "secondary", 604_800);
 
   if (!primaryRows.length && !secondaryRows.length) {
-    disposeChart(primaryChartId);
-    disposeChart(secondaryChartId);
+    disposeChart(chartId);
     container.innerHTML = renderEmpty("还没有缓存 wham_usage 额度窗口历史。开启自动定时采集后，这里会逐步形成 5h / 7d 曲线。");
     return;
   }
 
-  container.innerHTML = `
-    <div class="history-two-col">
-      ${renderUsageWindowLineChartShell(primaryRows, "5 小时窗口", primaryChartId, "primary")}
-      ${renderUsageWindowLineChartShell(secondaryRows, "7 天窗口", secondaryChartId, "secondary")}
-    </div>
-  `;
+  const chartRows = quotaWindowCombinedChartRows(primaryRows, secondaryRows);
+  if (!chartRows.primaryRows.length && !chartRows.secondaryRows.length) {
+    disposeChart(chartId);
+    container.innerHTML = renderEmpty("当前 7d 额度窗口内还没有可绘制的 wham_usage 样本。");
+    return;
+  }
 
-  mountUsageWindowLineChart(container, primaryChartId, primaryRows, "5 小时窗口", "primary");
-  mountUsageWindowLineChart(container, secondaryChartId, secondaryRows, "7 天窗口", "secondary");
+  container.innerHTML = historySubsection(
+    "当前 7d 额度窗口",
+    `${chartRows.primaryRows.length} 5h samples · ${chartRows.secondaryRows.length} 7d samples · reset ${formatDateTime(chartRows.domain.max)}`,
+    chartHost(chartId, "当前 7d 额度窗口内的 5h 与 7d used_percent 共享时间轴图", "quota-window-combined-chart")
+  );
+
+  mountQuotaWindowCombinedChart(container, chartId, chartRows);
 }
 
 function filterUsageWindowHistory(
@@ -1849,27 +1860,6 @@ function filterUsageWindowHistory(
   return rows
     .filter((row) => row.windowKey === windowKey || row.limitWindowSeconds === limitWindowSeconds)
     .sort((a, b) => a.sourceCollectedAtMs - b.sourceCollectedAtMs || a.sourceSnapshotId.localeCompare(b.sourceSnapshotId));
-}
-
-function renderUsageWindowLineChartShell(
-  rows: ReportUsageWindow[],
-  title: string,
-  chartId: string,
-  tone: UsageWindowChartTone
-): string {
-  const chartRows = usageWindowChartRows(rows, usageWindowTimeConfig(tone)).rows;
-
-  if (!chartRows.length) {
-    return historySubsection(title, "0 samples", renderEmpty("当前窗口内还没有可绘制的 used_percent 样本。"));
-  }
-
-  const latest = chartRows[chartRows.length - 1];
-
-  return historySubsection(
-    title,
-    `${chartRows.length} samples · latest ${formatNullablePercent(latest.usedPercent)}`,
-    chartHost(chartId, `${title} used_percent 趋势图`, "window-chart")
-  );
 }
 
 function renderQuotaProjection(projection: QuotaDepletionProjection): string {
@@ -2457,22 +2447,17 @@ function renderDailyChart(container: HTMLElement, rows: DailyRow[], chartId: str
   mountChart(chartId, host, dailyTokenChartOption(chartRows));
 }
 
-function mountUsageWindowLineChart(
+function mountQuotaWindowCombinedChart(
   container: HTMLElement,
   chartId: string,
-  rows: ReportUsageWindow[],
-  title: string,
-  tone: UsageWindowChartTone
+  rows: QuotaWindowCombinedChartRows
 ): void {
   disposeChart(chartId);
-
-  const chartRows = usageWindowChartRows(rows, usageWindowTimeConfig(tone));
-  if (!chartRows.rows.length) return;
 
   const host = chartHostElement(container, chartId);
   if (!host) return;
 
-  mountChart(chartId, host, usageWindowChartOption(chartRows, title, tone, usageWindowTimeConfig(tone)));
+  mountChart(chartId, host, quotaWindowCombinedChartOption(rows));
 }
 
 function chartHost(chartId: string, ariaLabel: string, className = ""): string {
@@ -2607,43 +2592,24 @@ function dailyBarSeries(name: string, data: number[]): Record<string, unknown> {
   };
 }
 
-function usageWindowTimeConfig(tone: UsageWindowChartTone): UsageWindowChartTimeConfig {
-  if (tone === "primary") {
-    return {
-      defaultWindowMs: 5 * HOUR_MS,
-      boundaryMs: MINUTE_MS,
-      minZoomSpanMs: MINUTE_MS,
-      tickGranularity: "minute"
-    };
-  }
-
-  return {
-    defaultWindowMs: 7 * 24 * HOUR_MS,
-    boundaryMs: HOUR_MS,
-    minZoomSpanMs: HOUR_MS,
-    tickGranularity: "hour"
-  };
-}
-
-function usageWindowChartOption(
-  chartRows: UsageWindowChartRows,
-  title: string,
-  tone: UsageWindowChartTone,
-  timeConfig: UsageWindowChartTimeConfig
-): EChartsOption {
-  const color = tone === "primary" ? CHART_COLORS.primaryWindow : CHART_COLORS.secondaryWindow;
-  const { domain, rows } = chartRows;
-
+function quotaWindowCombinedChartOption(rows: QuotaWindowCombinedChartRows): EChartsOption {
   return {
     aria: { enabled: true },
-    color: [color],
+    color: [CHART_COLORS.secondaryWindow, CHART_COLORS.primaryWindow],
     animationDuration: 220,
     grid: {
-      top: 18,
+      top: 42,
       right: 18,
-      bottom: 54,
-      left: 46,
+      bottom: 58,
+      left: 52,
       containLabel: true
+    },
+    legend: {
+      top: 0,
+      left: 0,
+      itemWidth: 10,
+      itemHeight: 10,
+      textStyle: chartTextStyle()
     },
     tooltip: {
       trigger: "axis",
@@ -2655,17 +2621,17 @@ function usageWindowChartOption(
         type: "line",
         lineStyle: { color: CHART_COLORS.accent, width: 1.5 }
       },
-      formatter: (params: unknown) => usageWindowTooltip(params, title)
+      formatter: (params: unknown) => quotaWindowTooltip(params)
     },
     xAxis: {
       type: "time",
-      min: domain.min,
-      max: domain.max,
-      minInterval: timeConfig.minZoomSpanMs,
+      min: rows.domain.min,
+      max: rows.domain.max,
+      minInterval: MINUTE_MS,
       boundaryGap: [0, 0],
       axisLabel: {
         color: CHART_COLORS.muted,
-        formatter: (value: number) => formatChartAxisTick(value, timeConfig.tickGranularity)
+        formatter: (value: number) => formatChartAxisTick(value, "hour")
       },
       axisLine: { lineStyle: { color: CHART_COLORS.axis } },
       axisTick: { show: false }
@@ -2685,9 +2651,9 @@ function usageWindowChartOption(
         type: "inside",
         xAxisIndex: 0,
         filterMode: "none",
-        minValueSpan: timeConfig.minZoomSpanMs,
-        startValue: domain.startValue,
-        endValue: domain.endValue
+        minValueSpan: MINUTE_MS,
+        startValue: rows.domain.startValue,
+        endValue: rows.domain.endValue
       },
       {
         type: "slider",
@@ -2695,25 +2661,25 @@ function usageWindowChartOption(
         height: 16,
         bottom: 8,
         borderColor: "transparent",
-        fillerColor: `${color}22`,
-        handleStyle: { color },
-        minValueSpan: timeConfig.minZoomSpanMs,
-        startValue: domain.startValue,
-        endValue: domain.endValue,
+        fillerColor: `${CHART_COLORS.secondaryWindow}22`,
+        handleStyle: { color: CHART_COLORS.secondaryWindow },
+        minValueSpan: MINUTE_MS,
+        startValue: rows.domain.startValue,
+        endValue: rows.domain.endValue,
         textStyle: chartTextStyle(11)
       }
     ],
     series: [
       {
-        name: title,
+        name: "7d used_percent",
         type: "line",
         smooth: true,
         showSymbol: true,
         symbol: "circle",
         symbolSize: 7,
         lineStyle: { width: 3 },
-        itemStyle: { color },
-        areaStyle: { color: `${color}18` },
+        itemStyle: { color: CHART_COLORS.secondaryWindow },
+        areaStyle: { color: `${CHART_COLORS.secondaryWindow}18` },
         emphasis: {
           focus: "series",
           scale: 1.35,
@@ -2721,38 +2687,73 @@ function usageWindowChartOption(
             borderColor: "#ffffff",
             borderWidth: 2,
             shadowBlur: 10,
-            shadowColor: `${color}55`
+            shadowColor: `${CHART_COLORS.secondaryWindow}55`
           }
         },
-        data: rows.map((row) => [
-          row.sourceCollectedAtMs,
-          clampPercent(row.usedPercent) ?? 0,
-          row.sourceSnapshotId,
-          row.resetAtMs,
-          row.limitWindowSeconds
-        ])
+        data: rows.secondaryRows.map((row) => quotaWindowPointValue(row))
+      },
+      {
+        name: "5h samples",
+        type: "scatter",
+        symbol: "circle",
+        symbolSize: 9,
+        itemStyle: {
+          borderColor: "#ffffff",
+          borderWidth: 1
+        },
+        emphasis: {
+          focus: "series",
+          scale: 1.45,
+          itemStyle: {
+            borderColor: "#ffffff",
+            borderWidth: 2,
+            shadowBlur: 10,
+            shadowColor: "rgba(15, 23, 42, 0.18)"
+          }
+        },
+        data: rows.primaryRows.map((row) => ({
+          value: quotaWindowPointValue(row),
+          itemStyle: { color: fiveHourPointColor(row, rows.domain) }
+        }))
       }
     ]
   };
 }
 
-function usageWindowChartRows(rows: ReportUsageWindow[], config: UsageWindowChartTimeConfig): UsageWindowChartRows {
-  const drawableRows = rows.filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent));
-  const domain = usageWindowTimeDomain(drawableRows, config);
+function quotaWindowCombinedChartRows(
+  primaryRows: ReportUsageWindow[],
+  secondaryRows: ReportUsageWindow[]
+): QuotaWindowCombinedChartRows {
+  const secondaryDrawable = drawableUsageWindowRows(secondaryRows);
+  const primaryDrawable = drawableUsageWindowRows(primaryRows);
+  const domain = currentSevenDayWindowDomain(secondaryDrawable, primaryDrawable);
+
   return {
     domain,
-    rows: drawableRows.filter((row) => row.sourceCollectedAtMs >= domain.min && row.sourceCollectedAtMs <= domain.max)
+    primaryRows: rowsInsideDomain(primaryDrawable, domain),
+    secondaryRows: rowsInsideDomain(secondaryDrawable, domain)
   };
 }
 
-function usageWindowTimeDomain(rows: ReportUsageWindow[], config: UsageWindowChartTimeConfig): TimeDomain {
-  const times = rows
-    .map((row) => row.sourceCollectedAtMs)
-    .filter((value) => Number.isFinite(value));
+function drawableUsageWindowRows(rows: ReportUsageWindow[]): ReportUsageWindow[] {
+  return rows.filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent));
+}
 
-  if (!times.length) {
-    const max = ceilTime(Date.now(), config.boundaryMs);
-    const min = max - config.defaultWindowMs;
+function rowsInsideDomain(rows: ReportUsageWindow[], domain: TimeDomain): ReportUsageWindow[] {
+  return rows.filter((row) => row.sourceCollectedAtMs >= domain.min && row.sourceCollectedAtMs <= domain.max);
+}
+
+function currentSevenDayWindowDomain(
+  secondaryRows: ReportUsageWindow[],
+  fallbackRows: ReportUsageWindow[]
+): TimeDomain {
+  const latestSecondary = latestUsageWindowRow(secondaryRows);
+  const fallbackLatest = latestUsageWindowRow(fallbackRows);
+  const latest = latestSecondary ?? fallbackLatest;
+
+  if (!latest) {
+    const max = ceilTime(Date.now(), HOUR_MS);
+    const min = max - SEVEN_DAY_WINDOW_MS;
     return {
       min,
       max,
@@ -2761,9 +2762,14 @@ function usageWindowTimeDomain(rows: ReportUsageWindow[], config: UsageWindowCha
     };
   }
 
-  const latest = Math.max(...times);
-  const max = ceilTime(latest, config.boundaryMs);
-  const min = max - config.defaultWindowMs;
+  const windowMs = latestSecondary
+    ? windowDurationMs(latestSecondary, SEVEN_DAY_WINDOW_MS)
+    : SEVEN_DAY_WINDOW_MS;
+  const resetAtMs = latest.resetAtMs && latest.resetAtMs > latest.sourceCollectedAtMs
+    ? latest.resetAtMs
+    : latest.sourceCollectedAtMs + windowMs;
+  const max = ceilTime(resetAtMs, HOUR_MS);
+  const min = max - windowMs;
 
   return {
     min,
@@ -2775,6 +2781,39 @@ function usageWindowTimeDomain(rows: ReportUsageWindow[], config: UsageWindowCha
 
 function ceilTime(value: number, unitMs: number): number {
   return Math.ceil(value / unitMs) * unitMs;
+}
+
+function latestUsageWindowRow(rows: ReportUsageWindow[]): ReportUsageWindow | undefined {
+  return rows.reduce<ReportUsageWindow | undefined>((latest, row) => {
+    if (!latest || row.sourceCollectedAtMs > latest.sourceCollectedAtMs) return row;
+    return latest;
+  }, undefined);
+}
+
+function windowDurationMs(row: ReportUsageWindow, fallbackMs: number): number {
+  if (row.limitWindowSeconds && row.limitWindowSeconds > 0) {
+    return row.limitWindowSeconds * 1000;
+  }
+
+  return fallbackMs;
+}
+
+function quotaWindowPointValue(row: ReportUsageWindow): QuotaWindowPointValue {
+  return [
+    row.sourceCollectedAtMs,
+    clampPercent(row.usedPercent) ?? 0,
+    row.sourceSnapshotId,
+    row.resetAtMs,
+    row.limitWindowSeconds
+  ];
+}
+
+function fiveHourPointColor(row: ReportUsageWindow, domain: TimeDomain): string {
+  const windowEnd = row.resetAtMs && Number.isFinite(row.resetAtMs)
+    ? row.resetAtMs
+    : row.sourceCollectedAtMs;
+  const bucket = Math.max(0, Math.floor((windowEnd - domain.min) / FIVE_HOUR_WINDOW_MS));
+  return FIVE_HOUR_POINT_COLORS[bucket % FIVE_HOUR_POINT_COLORS.length];
 }
 
 function chartTextStyle(fontSize = 12): { color: string; fontSize: number; fontFamily: string } {
@@ -2808,23 +2847,40 @@ function dailyTokenTooltip(params: unknown, rows: DailyRow[]): string {
   return `<strong>${escapeHtml(date || "-")}</strong><br/>${lines}${total}`;
 }
 
-function usageWindowTooltip(params: unknown, title: string): string {
-  const item = tooltipItems(params)[0];
-  const data = Array.isArray(item?.data) ? item.data : [];
-  const collectedAt = Number(data[0] ?? item?.axisValue ?? 0);
-  const used = Number(data[1] ?? 0);
-  const snapshotId = String(data[2] ?? "-");
-  const resetAtMs = data[3] === null || data[3] === undefined ? null : Number(data[3]);
-  const limitSeconds = data[4] === null || data[4] === undefined ? null : Number(data[4]);
+function quotaWindowTooltip(params: unknown): string {
+  const items = tooltipItems(params);
+  const lines = items.map((item) => {
+    const data = tooltipDataValue(item.data);
+    const collectedAt = Number(data[0] ?? item.axisValue ?? 0);
+    const used = Number(data[1] ?? 0);
+    const resetAtMs = data[3] === null || data[3] === undefined ? null : Number(data[3]);
+    const limitSeconds = data[4] === null || data[4] === undefined ? null : Number(data[4]);
+
+    return [
+      `${item.marker ?? ""}<strong>${escapeHtml(item.seriesName ?? "-")}</strong>`,
+      `used_percent: <strong>${escapeHtml(formatNullablePercent(used))}</strong>`,
+      `采集: <strong>${escapeHtml(formatFullDateTime(collectedAt))}</strong>`,
+      `reset: <strong>${escapeHtml(formatDateTime(resetAtMs))}</strong>`,
+      `窗口: <strong>${escapeHtml(formatWindowSeconds(limitSeconds))}</strong>`
+    ].join("<br/>");
+  });
+  const first = items[0];
+  const axisValue = Number(first?.axisValue ?? 0);
 
   return [
-    `<strong>${escapeHtml(title)}</strong>`,
-    `采集: <strong>${escapeHtml(formatFullDateTime(collectedAt))}</strong>`,
-    `used_percent: <strong>${escapeHtml(formatNullablePercent(used))}</strong>`,
-    `reset: <strong>${escapeHtml(formatDateTime(resetAtMs))}</strong>`,
-    `窗口: <strong>${escapeHtml(formatWindowSeconds(limitSeconds))}</strong>`,
-    `<span class="tooltip-muted">${escapeHtml(snapshotId)}</span>`
-  ].join("<br/>");
+    `<strong>${escapeHtml(formatFullDateTime(axisValue))}</strong>`,
+    ...lines
+  ].join("<br/><br/>");
+}
+
+function tooltipDataValue(data: unknown): unknown[] {
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === "object" && "value" in data) {
+    const value = (data as { value?: unknown }).value;
+    if (Array.isArray(value)) return value;
+  }
+
+  return [];
 }
 
 function tooltipItems(params: unknown): EChartTooltipParam[] {
