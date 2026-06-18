@@ -75,6 +75,9 @@ Frontend code should keep business calculations outside chart options:
 - Chart adapter functions convert rows into ECharts options.
 - ECharts owns geometry, hover emphasis, tooltip behavior, legends, time axes,
   and data zoom.
+- Quota window charts should use fixed time domains and zoom granularity:
+  5-hour windows default to a 5-hour visible range with minute-level zoom, and
+  7-day windows default to a 7-day visible range with hour-level zoom.
 
 Prefer adding a new adapter function over hand-writing SVG geometry for new
 charts. Hand-written SVG is still acceptable for small icons or non-data

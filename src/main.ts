@@ -662,9 +662,24 @@ type GuidanceAction = {
 };
 
 type UsageWindowChartTone = "primary" | "secondary";
+type UsageWindowChartTimeConfig = {
+  defaultWindowMs: number;
+  boundaryMs: number;
+  minZoomSpanMs: number;
+  tickGranularity: "minute" | "hour";
+};
+
+type TimeDomain = {
+  min: number;
+  max: number;
+  startValue: number;
+  endValue: number;
+};
 
 const DEFAULT_VIEW: ViewKey = "overview";
 const DEFAULT_LOCALE: LocaleCode = "zh-CN";
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
 const CHART_COLORS = {
   uncached: "#0f62fe",
   cached: "#007d79",
@@ -1833,8 +1848,7 @@ function filterUsageWindowHistory(
 
 function renderUsageWindowLineChartShell(rows: ReportUsageWindow[], title: string, chartId: string): string {
   const chartRows = rows
-    .filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent))
-    .slice(-120);
+    .filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent));
 
   if (!chartRows.length) {
     return historySubsection(title, "0 samples", renderEmpty("这个窗口还没有可绘制的 used_percent 样本。"));
@@ -2444,14 +2458,13 @@ function mountUsageWindowLineChart(
   disposeChart(chartId);
 
   const chartRows = rows
-    .filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent))
-    .slice(-120);
+    .filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent));
   if (!chartRows.length) return;
 
   const host = chartHostElement(container, chartId);
   if (!host) return;
 
-  mountChart(chartId, host, usageWindowChartOption(chartRows, title, tone));
+  mountChart(chartId, host, usageWindowChartOption(chartRows, title, tone, usageWindowTimeConfig(tone)));
 }
 
 function chartHost(chartId: string, ariaLabel: string, className = ""): string {
@@ -2586,13 +2599,32 @@ function dailyBarSeries(name: string, data: number[]): Record<string, unknown> {
   };
 }
 
+function usageWindowTimeConfig(tone: UsageWindowChartTone): UsageWindowChartTimeConfig {
+  if (tone === "primary") {
+    return {
+      defaultWindowMs: 5 * HOUR_MS,
+      boundaryMs: MINUTE_MS,
+      minZoomSpanMs: MINUTE_MS,
+      tickGranularity: "minute"
+    };
+  }
+
+  return {
+    defaultWindowMs: 7 * 24 * HOUR_MS,
+    boundaryMs: HOUR_MS,
+    minZoomSpanMs: HOUR_MS,
+    tickGranularity: "hour"
+  };
+}
+
 function usageWindowChartOption(
   rows: ReportUsageWindow[],
   title: string,
-  tone: UsageWindowChartTone
+  tone: UsageWindowChartTone,
+  timeConfig: UsageWindowChartTimeConfig
 ): EChartsOption {
   const color = tone === "primary" ? CHART_COLORS.primaryWindow : CHART_COLORS.secondaryWindow;
-  const needsZoom = rows.length > 10;
+  const domain = usageWindowTimeDomain(rows, timeConfig);
 
   return {
     aria: { enabled: true },
@@ -2601,7 +2633,7 @@ function usageWindowChartOption(
     grid: {
       top: 18,
       right: 18,
-      bottom: needsZoom ? 54 : 30,
+      bottom: 54,
       left: 46,
       containLabel: true
     },
@@ -2619,9 +2651,13 @@ function usageWindowChartOption(
     },
     xAxis: {
       type: "time",
+      min: domain.min,
+      max: domain.max,
+      minInterval: timeConfig.minZoomSpanMs,
+      boundaryGap: [0, 0],
       axisLabel: {
         color: CHART_COLORS.muted,
-        formatter: (value: number) => formatDateTime(value)
+        formatter: (value: number) => formatChartAxisTick(value, timeConfig.tickGranularity)
       },
       axisLine: { lineStyle: { color: CHART_COLORS.axis } },
       axisTick: { show: false }
@@ -2636,21 +2672,29 @@ function usageWindowChartOption(
       },
       splitLine: { lineStyle: { color: CHART_COLORS.grid, type: "dashed" } }
     },
-    dataZoom: needsZoom
-      ? [
-          { type: "inside", xAxisIndex: 0, filterMode: "none" },
-          {
-            type: "slider",
-            xAxisIndex: 0,
-            height: 16,
-            bottom: 8,
-            borderColor: "transparent",
-            fillerColor: `${color}22`,
-            handleStyle: { color },
-            textStyle: chartTextStyle(11)
-          }
-        ]
-      : undefined,
+    dataZoom: [
+      {
+        type: "inside",
+        xAxisIndex: 0,
+        filterMode: "none",
+        minValueSpan: timeConfig.minZoomSpanMs,
+        startValue: domain.startValue,
+        endValue: domain.endValue
+      },
+      {
+        type: "slider",
+        xAxisIndex: 0,
+        height: 16,
+        bottom: 8,
+        borderColor: "transparent",
+        fillerColor: `${color}22`,
+        handleStyle: { color },
+        minValueSpan: timeConfig.minZoomSpanMs,
+        startValue: domain.startValue,
+        endValue: domain.endValue,
+        textStyle: chartTextStyle(11)
+      }
+    ],
     series: [
       {
         name: title,
@@ -2682,6 +2726,45 @@ function usageWindowChartOption(
       }
     ]
   };
+}
+
+function usageWindowTimeDomain(rows: ReportUsageWindow[], config: UsageWindowChartTimeConfig): TimeDomain {
+  const times = rows
+    .map((row) => row.sourceCollectedAtMs)
+    .filter((value) => Number.isFinite(value));
+
+  if (!times.length) {
+    const max = ceilTime(Date.now(), config.boundaryMs);
+    const min = max - config.defaultWindowMs;
+    return {
+      min,
+      max,
+      startValue: min,
+      endValue: max
+    };
+  }
+
+  const latest = Math.max(...times);
+  const earliest = Math.min(...times);
+  const max = ceilTime(latest, config.boundaryMs);
+  const earliestBoundary = floorTime(earliest, config.boundaryMs);
+  const fixedWindowMin = max - config.defaultWindowMs;
+  const min = Math.min(earliestBoundary, fixedWindowMin);
+
+  return {
+    min,
+    max,
+    startValue: Math.max(min, fixedWindowMin),
+    endValue: max
+  };
+}
+
+function floorTime(value: number, unitMs: number): number {
+  return Math.floor(value / unitMs) * unitMs;
+}
+
+function ceilTime(value: number, unitMs: number): number {
+  return Math.ceil(value / unitMs) * unitMs;
 }
 
 function chartTextStyle(fontSize = 12): { color: string; fontSize: number; fontFamily: string } {
@@ -3673,6 +3756,24 @@ function formatDateTime(value: number | null): string {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit"
+  }).format(new Date(value));
+}
+
+function formatChartAxisTick(value: number, granularity: "minute" | "hour"): string {
+  if (granularity === "minute") {
+    return new Intl.DateTimeFormat("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false
+    }).format(new Date(value));
+  }
+
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
   }).format(new Date(value));
 }
 
