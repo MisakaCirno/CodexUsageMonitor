@@ -101,6 +101,7 @@ pub async fn run_backfill(
     let max_windows = max_windows
         .unwrap_or(DEFAULT_BACKFILL_WINDOWS)
         .clamp(1, MAX_BACKFILL_WINDOWS);
+    let mut end_date = initial_backfill_end_date(&db_path)?;
     let started_at_ms = crate::now_ms();
     let run_id = storage::next_id("run-history-backfill", started_at_ms);
     storage::start_collection_run(
@@ -120,7 +121,6 @@ pub async fn run_backfill(
     let mut success = true;
     let mut error = None;
 
-    let mut end_date = initial_backfill_end_date(&db_path)?;
     let client = reqwest::Client::new();
     let metric_config = crate::metric_config(&app_settings);
 
@@ -205,6 +205,14 @@ pub async fn run_backfill(
         end_date = next_end_date;
     }
 
+    apply_retention_prune(
+        &db_path,
+        app_settings.history_retention_days,
+        crate::now_ms(),
+        &mut success,
+        &mut error,
+    );
+
     let finished_at_ms = crate::now_ms();
     let finish = storage::CollectionRunFinish {
         finished_at_ms,
@@ -213,15 +221,6 @@ pub async fn run_backfill(
         error: error.clone(),
     };
     storage::finish_collection_run(&db_path, &run_id, &finish)?;
-
-    if let Some(retention_days) = app_settings.history_retention_days {
-        if let Err(prune_error) =
-            storage::prune_old_snapshots(&db_path, retention_days, crate::now_ms())
-        {
-            success = false;
-            error = Some(prune_error);
-        }
-    }
 
     let status = sync_status_for_db(&db_path)?;
     Ok(HistoryBackfillResult {
@@ -333,6 +332,23 @@ fn persist_backfill_snapshot(
     storage::write_snapshot(db_path, &snapshot, &[sample], &projection)
 }
 
+fn apply_retention_prune(
+    db_path: &std::path::Path,
+    retention_days: Option<u32>,
+    now_ms: i64,
+    success: &mut bool,
+    error: &mut Option<String>,
+) {
+    let Some(retention_days) = retention_days else {
+        return;
+    };
+
+    if let Err(prune_error) = storage::prune_old_snapshots(db_path, retention_days, now_ms) {
+        *success = false;
+        *error = Some(prune_error);
+    }
+}
+
 fn daily_response_bounds(
     endpoint_result: &api_client::EndpointResult,
 ) -> (usize, Option<String>, Option<String>) {
@@ -391,6 +407,7 @@ fn format_date(value: NaiveDate) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{env, fs};
 
     fn date(value: &str) -> NaiveDate {
         NaiveDate::parse_from_str(value, "%Y-%m-%d").expect("valid date")
@@ -434,5 +451,29 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn retention_prune_error_marks_backfill_failed() {
+        let db_path = env::temp_dir().join("history-retention-prune-dir");
+        let _ = fs::remove_dir_all(&db_path);
+        fs::create_dir_all(&db_path).expect("create directory at database path");
+        let mut success = true;
+        let mut error = None;
+
+        apply_retention_prune(
+            &db_path,
+            Some(180),
+            1_800_000_000_000,
+            &mut success,
+            &mut error,
+        );
+
+        assert!(!success);
+        assert!(error
+            .as_deref()
+            .is_some_and(|message| message.contains("Failed to open database")));
+
+        let _ = fs::remove_dir_all(db_path);
     }
 }
