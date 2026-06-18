@@ -637,6 +637,30 @@ const VIEW_DEFINITIONS: ViewDefinition[] = [
   { key: "settings", label: "设置", panelId: "settings-view" }
 ];
 
+const SETTING_TOOLTIPS = {
+  codexAuthPathOverride: "Codex OAuth auth.json 的自定义路径。留空时按 CODEX_AUTH_PATH、CODEX_HOME/auth.json、~/.codex/auth.json 的顺序自动解析。",
+  databasePathOverride: "SQLite 历史数据库的自定义路径。留空时使用 Tauri app data 目录；长期监测建议放在稳定且可写的位置。",
+  launchOnStartup: "登录 Windows 后自动启动本工具。保存设置时会同步系统自启动项。",
+  startMinimizedToTray: "应用启动后不显示主窗口，直接常驻托盘，适合长期后台监测。",
+  autoRefreshEnabled: "启用自动定时采集。开启后调度器会按刷新间隔请求 Codex usage 接口并写入本地历史数据库。",
+  collectOnStartup: "调度器启动时立即采集一次。适合开机后马上刷新额度状态；关闭后会等到下一个定时间隔。",
+  saveRawResponses: "是否保存完整 raw response。开启便于以后重新解析和排查接口变化；关闭会减少数据库体积但丢失原始响应。",
+  weeklyQuotaEnabled: "启用本地周额度 token 推测。它会用每周窗口 used_percent 与 daily workspace rows 估算总额度和剩余额度。",
+  usageAlertsEnabled: "启用本地阈值提醒。提醒来自本工具计算，不代表 Codex 服务端发送了通知。",
+  estimateUnavailableAlert: "当周额度估算因样本不足或字段缺失而不可用时，生成一条本地提醒。",
+  refreshIntervalMinutes: "自动定时采集的间隔，单位分钟。调度器会在后台按这个间隔刷新两个核心接口。",
+  historyRetentionDays: "历史 snapshot 保留天数。超过该天数的快照、raw response 和关联采集日志会在采集成功后被清理。",
+  activePriceProfile: "当前用于 API 等价费用换算的价格 profile。它只是本地报表假设，不代表 Codex plan 真实扣费。",
+  priceProfileLabel: "当前价格 profile 的显示名称，用于成本面板和报表展示。",
+  priceInputPerMillion: "每百万非缓存输入 token 的 API 等价价格，用于本地成本估算。",
+  priceCachedInputPerMillion: "每百万缓存输入 token 的 API 等价价格，用于本地成本估算。",
+  priceOutputPerMillion: "每百万输出 token 的 API 等价价格，用于本地成本估算。",
+  weeklyMinObservedTokens: "周额度估算所需的最小观测 token 数。样本太小时估算容易跳动，因此低于该值会优先使用 fallback。",
+  weeklyFallbackTotalTokens: "当接口百分比或观测样本不足时使用的周总额度假设。留空表示不使用 fallback。",
+  primaryAlertThreshold: "5 小时窗口剩余百分比低于或等于此阈值时生成本地提醒。",
+  secondaryAlertThreshold: "每周窗口剩余百分比低于或等于此阈值时生成本地提醒。"
+} as const;
+
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) throw new Error("App mount node not found.");
 
@@ -905,90 +929,90 @@ app.innerHTML = `
             ${sourceBadge("meta", "SettingsStore")}
           </div>
           <form id="settings-form" class="settings-form">
-            <label class="field-row">
+            <label class="field-row" ${settingTooltipAttr("codexAuthPathOverride")}>
               <span>Codex auth path override</span>
               <input id="setting-auth-path" type="text" placeholder="留空使用默认 auth.json" />
             </label>
-            <label class="field-row">
+            <label class="field-row" ${settingTooltipAttr("databasePathOverride")}>
               <span>Database path override</span>
               <input id="setting-db-path" type="text" placeholder="留空使用默认 SQLite 路径" />
             </label>
             <section class="toggle-grid">
-              <label class="toggle-row">
+              <label class="toggle-row" ${settingTooltipAttr("launchOnStartup")}>
                 <input id="setting-launch-startup" type="checkbox" />
                 <span>开机自启</span>
               </label>
-              <label class="toggle-row">
+              <label class="toggle-row" ${settingTooltipAttr("startMinimizedToTray")}>
                 <input id="setting-start-minimized" type="checkbox" />
                 <span>启动时隐藏到托盘</span>
               </label>
-              <label class="toggle-row">
+              <label class="toggle-row" ${settingTooltipAttr("autoRefreshEnabled")}>
                 <input id="setting-auto-refresh" type="checkbox" />
-                <span>自动后台刷新</span>
+                <span>自动定时采集</span>
               </label>
-              <label class="toggle-row">
+              <label class="toggle-row" ${settingTooltipAttr("collectOnStartup")}>
                 <input id="setting-collect-startup" type="checkbox" />
                 <span>启动时采集一次</span>
               </label>
-              <label class="toggle-row">
+              <label class="toggle-row" ${settingTooltipAttr("saveRawResponses")}>
                 <input id="setting-save-raw" type="checkbox" />
                 <span>保存 raw response</span>
               </label>
-              <label class="toggle-row">
+              <label class="toggle-row" ${settingTooltipAttr("weeklyQuotaEnabled")}>
                 <input id="setting-weekly-quota-enabled" type="checkbox" />
                 <span>周额度估算</span>
               </label>
-              <label class="toggle-row">
+              <label class="toggle-row" ${settingTooltipAttr("usageAlertsEnabled")}>
                 <input id="setting-alerts-enabled" type="checkbox" />
                 <span>阈值提醒</span>
               </label>
-              <label class="toggle-row">
+              <label class="toggle-row" ${settingTooltipAttr("estimateUnavailableAlert")}>
                 <input id="setting-estimate-alert" type="checkbox" />
                 <span>估算不可用提醒</span>
               </label>
             </section>
             <section class="settings-number-grid">
-              <label class="field-row">
+              <label class="field-row" ${settingTooltipAttr("refreshIntervalMinutes")}>
                 <span>刷新间隔（分钟）</span>
                 <input id="setting-refresh-interval" type="number" min="1" max="1440" />
               </label>
-              <label class="field-row">
+              <label class="field-row" ${settingTooltipAttr("historyRetentionDays")}>
                 <span>历史保留天数</span>
                 <input id="setting-retention-days" type="number" min="1" max="3650" />
               </label>
-              <label class="field-row">
+              <label class="field-row" ${settingTooltipAttr("activePriceProfile")}>
                 <span>价格 profile</span>
                 <select id="setting-active-price"></select>
               </label>
-              <label class="field-row">
+              <label class="field-row" ${settingTooltipAttr("priceProfileLabel")}>
                 <span>profile 名称</span>
                 <input id="setting-price-label" type="text" />
               </label>
-              <label class="field-row">
+              <label class="field-row" ${settingTooltipAttr("priceInputPerMillion")}>
                 <span>input $/M</span>
                 <input id="setting-price-input" type="number" min="0" step="0.0001" />
               </label>
-              <label class="field-row">
+              <label class="field-row" ${settingTooltipAttr("priceCachedInputPerMillion")}>
                 <span>cached input $/M</span>
                 <input id="setting-price-cached" type="number" min="0" step="0.0001" />
               </label>
-              <label class="field-row">
+              <label class="field-row" ${settingTooltipAttr("priceOutputPerMillion")}>
                 <span>output $/M</span>
                 <input id="setting-price-output" type="number" min="0" step="0.0001" />
               </label>
-              <label class="field-row">
+              <label class="field-row" ${settingTooltipAttr("weeklyMinObservedTokens")}>
                 <span>周额度最小观测 tokens</span>
                 <input id="setting-weekly-min-tokens" type="number" min="1" />
               </label>
-              <label class="field-row">
+              <label class="field-row" ${settingTooltipAttr("weeklyFallbackTotalTokens")}>
                 <span>周额度 fallback tokens</span>
                 <input id="setting-weekly-fallback-total" type="number" min="1" placeholder="留空不使用 fallback" />
               </label>
-              <label class="field-row">
+              <label class="field-row" ${settingTooltipAttr("primaryAlertThreshold")}>
                 <span>5 小时低余量阈值 %</span>
                 <input id="setting-primary-alert-threshold" type="number" min="0" max="100" step="0.1" />
               </label>
-              <label class="field-row">
+              <label class="field-row" ${settingTooltipAttr("secondaryAlertThreshold")}>
                 <span>每周低余量阈值 %</span>
                 <input id="setting-secondary-alert-threshold" type="number" min="0" max="100" step="0.1" />
               </label>
@@ -1005,7 +1029,7 @@ app.innerHTML = `
           <div class="panel-title">
             <div>
               <h2>调度器</h2>
-              <p>当前进程内后台采集状态</p>
+              <p>当前进程内后台定时采集状态</p>
             </div>
             ${sourceBadge("meta", "Runtime")}
           </div>
@@ -2942,6 +2966,11 @@ function renderGuidancePanel(
 
 function sourceBadge(kind: "api" | "computed" | "estimate" | "meta", label: string): string {
   return `<span class="source-badge ${kind}">${escapeHtml(label)}</span>`;
+}
+
+function settingTooltipAttr(key: keyof typeof SETTING_TOOLTIPS): string {
+  const tip = SETTING_TOOLTIPS[key];
+  return `title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}"`;
 }
 
 function renderViewTabs(active: ViewKey): string {
