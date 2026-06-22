@@ -1,768 +1,107 @@
-import { invoke } from "@tauri-apps/api/core";
-import { BarChart, LineChart, ScatterChart } from "echarts/charts";
+import * as backend from "./backend";
 import {
-  AriaComponent,
-  DataZoomComponent,
-  GridComponent,
-  LegendComponent,
-  MarkLineComponent,
-  TooltipComponent
-} from "echarts/components";
-import * as echarts from "echarts/core";
-import type { EChartsType } from "echarts/core";
-import { CanvasRenderer } from "echarts/renderers";
-import type { EChartsOption } from "echarts/types/dist/shared";
+  dailyTokenChartOption,
+  quotaWindowCombinedChartOption,
+  quotaWindowCombinedChartRows,
+  type DailyChartOptions,
+  type QuotaWindowCombinedChartRows
+} from "./charts";
+import {
+  chartHost,
+  chartHostElement,
+  clearChart,
+  disposeChart,
+  mountChart,
+  resizeCharts
+} from "./charting";
+import {
+  historySubsection,
+  metricCard,
+  projectionMetric,
+  renderEmpty,
+  renderGuidancePanel,
+  renderRankList,
+  renderStatusPill,
+  sourceBadge,
+  summaryCard
+} from "./components";
+import {
+  clampPercent,
+  dateDiffDays,
+  escapeHtml,
+  formatBytes,
+  formatCompact,
+  formatCurrency,
+  formatDateRange,
+  formatDateTime,
+  formatDays,
+  formatDecimal,
+  formatDurationMs,
+  formatDurationSeconds,
+  formatError,
+  formatFullDateTime,
+  formatNullableCompact,
+  formatNullableDateRange,
+  formatNullablePercent,
+  formatNumber,
+  formatRawJson,
+  formatRawSize,
+  formatReportRange,
+  formatTrendStatus,
+  formatWindowLabel,
+  formatWindowSeconds,
+  lastItem
+} from "./formatters";
+import type {
+  AppSettings,
+  ClientRow,
+  CollectionRunRecord,
+  DailyClientRowRecord,
+  DailyModelRowRecord,
+  DailyRow,
+  DailyUsageRowRecord,
+  DashboardResult,
+  DerivedMetricSnapshotRecord,
+  EndpointResult,
+  EndpointSampleRecord,
+  HistoryBackfillResult,
+  HistorySyncStatus,
+  LocaleCode,
+  ModelRow,
+  NotificationStatus,
+  ParsedEndpointData,
+  ParserWarningRecord,
+  PriceProfileSetting,
+  QuotaDepletionProjection,
+  QuotaWindow,
+  ReprojectBatchResult,
+  ReprojectSnapshotResult,
+  ReportClientUsageTotal,
+  ReportDailyUsageTotal,
+  ReportModelUsageTotal,
+  ReportUsageWindow,
+  SchedulerRunResult,
+  SchedulerStatus,
+  SettingsState,
+  SkippedSample,
+  SnapshotDetail,
+  SnapshotSummary,
+  StorageMaintenanceStatus,
+  Totals,
+  TranslationKey,
+  UsageReport,
+  UsageReportExportFormat,
+  UsageWindowRecord,
+  UsageTrends,
+  ViewDefinition,
+  ViewKey
+} from "./types";
 import "./styles.css";
-
-echarts.use([
-  AriaComponent,
-  BarChart,
-  CanvasRenderer,
-  DataZoomComponent,
-  GridComponent,
-  LegendComponent,
-  LineChart,
-  MarkLineComponent,
-  ScatterChart,
-  TooltipComponent
-]);
-
-type CredentialStatus = "valid" | "expired" | "not_found" | "parse_error" | "unsupported";
-
-type EndpointResult = {
-  key: string;
-  endpoint: string;
-  method: string;
-  parserName: string;
-  parserVersion: number;
-  purpose: string;
-  ok: boolean;
-  status: number | null;
-  durationMs: number;
-  rawResponse: unknown | null;
-  parsedResponse: ParsedEndpointData | null;
-  parserWarnings: ParserWarning[];
-  error: string | null;
-};
-
-type ParserWarning = {
-  parserName: string;
-  parserVersion: number;
-  warningKey: string;
-  message: string;
-  jsonPath: string | null;
-};
-
-type ParsedEndpointData =
-  | { kind: "wham_usage"; windows: ParsedUsageWindow[] }
-  | { kind: "daily_workspace_usage"; rows: ParsedDailyUsageRow[] };
-
-type ParsedUsageWindow = {
-  windowKey: string;
-  usedPercent: number | null;
-  limitWindowSeconds: number | null;
-  resetAt: number | null;
-  resetAtMs: number | null;
-  resetAfterSeconds: number | null;
-};
-
-type ParsedDailyUsageRow = {
-  date: string;
-  totals: ParsedDailyUsageTotals;
-  clients: ParsedDailyClientUsage[];
-  models: ParsedDailyModelUsage[];
-};
-
-type ParsedDailyUsageTotals = {
-  users: number;
-  threads: number;
-  turns: number;
-  credits: number;
-  uncachedTextInputTokens: number;
-  cachedTextInputTokens: number;
-  textOutputTokens: number;
-  textTotalTokens: number;
-};
-
-type ParsedDailyClientUsage = {
-  clientId: string;
-  totals: ParsedDailyUsageTotals;
-};
-
-type ParsedDailyModelUsage = {
-  model: string;
-  totals: ParsedDailyModelTotals;
-};
-
-type ParsedDailyModelTotals = {
-  users: number;
-  threads: number;
-  turns: number;
-  credits: number;
-};
-
-type DashboardResult = {
-  success: boolean;
-  queriedAt: number;
-  credentialStatus: CredentialStatus;
-  credentialMessage: string | null;
-  authPath: string;
-  authMode: string | null;
-  accountId: string | null;
-  lastRefresh: string | null;
-  usage: EndpointResult;
-  dailyWorkspace: EndpointResult;
-  derivedMetrics: DerivedDashboardMetrics;
-  snapshot: StoredSnapshotInfo | null;
-  storageError: string | null;
-  error: string | null;
-};
-
-type StoredSnapshotInfo = {
-  id: string;
-  databasePath: string;
-  endpointSampleCount: number;
-};
-
-type SnapshotSummary = {
-  id: string;
-  collectedAtMs: number;
-  accountId: string | null;
-  credentialStatus: string;
-  overallStatus: string;
-  createdAtMs: number;
-  endpointSampleCount: number;
-};
-
-type CollectionRunRecord = {
-  id: string;
-  trigger: string;
-  startedAtMs: number;
-  finishedAtMs: number | null;
-  success: boolean | null;
-  snapshotId: string | null;
-  error: string | null;
-  createdAtMs: number;
-};
-
-type HistoryDateRange = {
-  startDate: string;
-  endDate: string;
-  dayCount: number;
-};
-
-type HistorySyncStatus = {
-  databasePath: string;
-  rowCount: number;
-  observedDayCount: number;
-  firstUsageDate: string | null;
-  latestUsageDate: string | null;
-  latestCompletedUsageDate: string;
-  calendarSpanDays: number | null;
-  calendarGapCount: number;
-  calendarGapRanges: HistoryDateRange[];
-  nextBackfillRange: HistoryDateRange | null;
-  incrementalRefreshDays: number;
-  maxRequestRangeDays: number;
-};
-
-type HistoryBackfillWindowResult = {
-  startDate: string;
-  endDate: string;
-  ok: boolean;
-  status: number | null;
-  durationMs: number;
-  rowCount: number;
-  firstUsageDate: string | null;
-  latestUsageDate: string | null;
-  snapshotId: string | null;
-  error: string | null;
-};
-
-type HistoryBackfillResult = {
-  startedAtMs: number;
-  finishedAtMs: number;
-  success: boolean;
-  requestedWindowCount: number;
-  storedSnapshotCount: number;
-  emptyWindowCount: number;
-  runId: string | null;
-  latestSnapshotId: string | null;
-  error: string | null;
-  windows: HistoryBackfillWindowResult[];
-  status: HistorySyncStatus;
-};
-
-type EndpointSampleRecord = {
-  id: string;
-  snapshotId: string;
-  endpointKey: string;
-  method: string;
-  url: string;
-  statusCode: number | null;
-  durationMs: number;
-  ok: boolean;
-  rawJson: string | null;
-  error: string | null;
-  parserName: string;
-  parserVersion: number;
-  schemaHash: string | null;
-  collectedAtMs: number;
-};
-
-type UsageWindowRecord = {
-  snapshotId: string;
-  endpointSampleId: string;
-  endpointKey: string;
-  windowKey: string;
-  usedPercent: number | null;
-  limitWindowSeconds: number | null;
-  resetAt: number | null;
-  resetAtMs: number | null;
-  resetAfterSeconds: number | null;
-  parserVersion: number;
-};
-
-type DailyUsageRowRecord = {
-  snapshotId: string;
-  endpointSampleId: string;
-  endpointKey: string;
-  usageDate: string;
-  users: number;
-  threads: number;
-  turns: number;
-  credits: number;
-  uncachedTextInputTokens: number;
-  cachedTextInputTokens: number;
-  textOutputTokens: number;
-  textTotalTokens: number;
-  parserVersion: number;
-};
-
-type DailyClientRowRecord = DailyUsageRowRecord & {
-  clientId: string;
-};
-
-type DailyModelRowRecord = {
-  snapshotId: string;
-  endpointSampleId: string;
-  endpointKey: string;
-  usageDate: string;
-  model: string;
-  users: number;
-  threads: number;
-  turns: number;
-  credits: number;
-  parserVersion: number;
-};
-
-type ParserWarningRecord = {
-  id: string;
-  endpointSampleId: string;
-  endpointKey: string;
-  parserName: string;
-  parserVersion: number;
-  warningKey: string;
-  message: string;
-  jsonPath: string | null;
-  createdAtMs: number;
-};
-
-type DerivedMetricSnapshotRecord = {
-  snapshotId: string;
-  metricKey: string;
-  metricValueJson: string;
-  formulaName: string;
-  formulaVersion: number;
-  createdAtMs: number;
-};
-
-type SkippedSample = {
-  endpointSampleId: string;
-  endpointKey: string;
-  reason: string;
-};
-
-type ReprojectSnapshotResult = {
-  snapshotId: string;
-  endpointSampleCount: number;
-  parsedEndpointCount: number;
-  skippedSamples: SkippedSample[];
-  parserWarningCount: number;
-  usageWindowCount: number;
-  dailyUsageRowCount: number;
-  dailyClientRowCount: number;
-  dailyModelRowCount: number;
-  derivedMetricSnapshotCount: number;
-};
-
-type ReprojectBatchResult = {
-  requestedLimit: number;
-  foundSnapshotCount: number;
-  reprojectedSnapshotCount: number;
-  missingSnapshotCount: number;
-  skippedSampleCount: number;
-  results: ReprojectSnapshotResult[];
-};
-
-type SnapshotDetail = {
-  snapshot: SnapshotSummary;
-  endpointSamples: EndpointSampleRecord[];
-  usageWindows: UsageWindowRecord[];
-  dailyUsageRows: DailyUsageRowRecord[];
-  dailyClientRows: DailyClientRowRecord[];
-  dailyModelRows: DailyModelRowRecord[];
-  parserWarnings: ParserWarningRecord[];
-  derivedMetricSnapshots: DerivedMetricSnapshotRecord[];
-};
-
-type DerivedDashboardMetrics = {
-  formulaSetVersion: number;
-  recentWindowDays: number;
-  formulaVersions: FormulaVersion[];
-  recentTotals: Totals;
-  allTotals: Totals;
-  outputSharePercent: number | null;
-  cachedInputSharePercent: number | null;
-  clients: ClientRow[];
-  models: ModelRow[];
-  remaining: RemainingMetrics;
-  costs: ApiEquivalentCostEstimate[];
-  usageEstimate: UsageEstimate;
-};
-
-type FormulaVersion = {
-  name: string;
-  version: number;
-};
-
-type RemainingMetrics = {
-  primaryRemainingPercent: number | null;
-  secondaryRemainingPercent: number | null;
-  weeklyEstimate: WeeklyEstimate | null;
-};
-
-type WeeklyEstimate = {
-  usedTokens: number;
-  usedPercent: number;
-  totalQuotaTokens: number;
-  remainingTokens: number;
-  source: string;
-  confidence: string;
-};
-
-type ApiEquivalentCostEstimate = {
-  profileId: string;
-  label: string;
-  inputPerMillion: number;
-  cachedInputPerMillion: number;
-  outputPerMillion: number;
-  total: number;
-  active: boolean;
-};
-
-type UsageEstimate = {
-  confidence: string;
-  activePriceProfileId: string | null;
-  windowEstimates: QuotaWindowEstimate[];
-  weeklyTokenQuota: WeeklyEstimate | null;
-  activeApiEquivalentCost: ApiEquivalentCostEstimate | null;
-  alerts: UsageAlert[];
-  warnings: UsageEstimateWarning[];
-};
-
-type QuotaWindowEstimate = {
-  windowKey: string;
-  usedPercent: number | null;
-  remainingPercent: number | null;
-  resetAtMs: number | null;
-  resetAfterSeconds: number | null;
-  limitWindowSeconds: number | null;
-  confidence: string;
-};
-
-type UsageEstimateWarning = {
-  warningKey: string;
-  message: string;
-};
-
-type UsageAlert = {
-  alertKey: string;
-  severity: string;
-  message: string;
-  source: string;
-  value: number | null;
-  threshold: number | null;
-};
-
-type QuotaWindow = {
-  key: string;
-  label: string;
-  usedPercent: number | null;
-  resetAtMs: number | null;
-  resetAfterSeconds: number | null;
-  windowSeconds: number | null;
-};
-
-type DailyRow = {
-  date: string;
-  users: number;
-  threads: number;
-  turns: number;
-  credits: number;
-  uncachedInputTokens: number;
-  cachedInputTokens: number;
-  outputTokens: number;
-  totalTokens: number;
-  clients: ClientRow[];
-  models: ModelRow[];
-};
-
-type ClientRow = {
-  clientId: string;
-  users: number;
-  threads: number;
-  turns: number;
-  credits: number;
-  uncachedInputTokens: number;
-  cachedInputTokens: number;
-  outputTokens: number;
-  totalTokens: number;
-};
-
-type ModelRow = {
-  model: string;
-  credits: number;
-  users: number;
-  threads: number;
-  turns: number;
-};
-
-type Totals = {
-  users: number;
-  threads: number;
-  turns: number;
-  credits: number;
-  uncachedInputTokens: number;
-  cachedInputTokens: number;
-  outputTokens: number;
-  totalTokens: number;
-};
-
-type UsageReport = {
-  range: UsageReportRange;
-  snapshotStats: ReportSnapshotStats;
-  latestSnapshot: SnapshotSummary | null;
-  latestUsageWindows: ReportUsageWindow[];
-  dailyTotals: ReportDailyUsageTotal[];
-  clientTotals: ReportClientUsageTotal[];
-  modelTotals: ReportModelUsageTotal[];
-};
-
-type UsageTrends = {
-  generatedAtMs: number;
-  sampleDayCount: number;
-  firstDate: string | null;
-  lastDate: string | null;
-  totalTokens: number;
-  totalTurns: number;
-  activeDailyBurnTokens: number | null;
-  activeDailyBurnSampleDays: number;
-  recentWindows: TrendWindowSummary[];
-  quotaProjections: QuotaDepletionProjection[];
-  warnings: UsageTrendWarning[];
-};
-
-type TrendWindowSummary = {
-  windowKey: string;
-  label: string;
-  days: number;
-  firstDate: string | null;
-  lastDate: string | null;
-  totalTokens: number;
-  totalTurns: number;
-  avgTokensPerDay: number | null;
-  avgTurnsPerDay: number | null;
-};
-
-type QuotaDepletionProjection = {
-  windowKey: string;
-  usedPercent: number | null;
-  remainingPercent: number | null;
-  resetAtMs: number | null;
-  limitWindowSeconds: number | null;
-  usedTokens: number | null;
-  totalQuotaTokens: number | null;
-  remainingTokens: number | null;
-  dailyBurnTokens: number | null;
-  daysUntilEmpty: number | null;
-  projectedEmptyAtMs: number | null;
-  daysUntilReset: number | null;
-  projectedTokensUntilReset: number | null;
-  status: string;
-  confidence: string;
-  source: string;
-  warning: string | null;
-};
-
-type UsageTrendWarning = {
-  warningKey: string;
-  message: string;
-};
-
-type SavedUsageReportExport = {
-  fileName: string;
-  filePath: string;
-  mimeType: string;
-  byteCount: number;
-};
-
-type UsageReportExportFormat = "markdown" | "csv";
-
-type UsageReportRange = {
-  fromDate: string | null;
-  toDate: string | null;
-  topN: number;
-};
-
-type ReportSnapshotStats = {
-  totalSnapshots: number;
-  successSnapshots: number;
-  partialFailureSnapshots: number;
-  failedSnapshots: number;
-  firstCollectedAtMs: number | null;
-  lastCollectedAtMs: number | null;
-};
-
-type ReportUsageWindow = {
-  sourceSnapshotId: string;
-  sourceCollectedAtMs: number;
-  windowKey: string;
-  usedPercent: number | null;
-  limitWindowSeconds: number | null;
-  resetAt: number | null;
-  resetAtMs: number | null;
-  resetAfterSeconds: number | null;
-  parserVersion: number;
-};
-
-type ReportDailyUsageTotal = {
-  usageDate: string;
-  sourceSnapshotId: string;
-  sourceCollectedAtMs: number;
-  users: number;
-  threads: number;
-  turns: number;
-  credits: number;
-  uncachedTextInputTokens: number;
-  cachedTextInputTokens: number;
-  textOutputTokens: number;
-  textTotalTokens: number;
-};
-
-type ReportClientUsageTotal = {
-  clientId: string;
-  days: number;
-  firstDate: string;
-  lastDate: string;
-  users: number;
-  threads: number;
-  turns: number;
-  credits: number;
-  uncachedTextInputTokens: number;
-  cachedTextInputTokens: number;
-  textOutputTokens: number;
-  textTotalTokens: number;
-};
-
-type ReportModelUsageTotal = {
-  model: string;
-  days: number;
-  firstDate: string;
-  lastDate: string;
-  users: number;
-  threads: number;
-  turns: number;
-  credits: number;
-};
-
-type SettingsState = {
-  settings: AppSettings;
-  settingsPath: string;
-  effectiveCodexAuthPath: string;
-  effectiveDatabasePath: string;
-};
-
-type AppSettings = {
-  schemaVersion: number;
-  locale: string;
-  codexAuthPathOverride: string | null;
-  databasePathOverride: string | null;
-  launchOnStartup: boolean;
-  startMinimizedToTray: boolean;
-  autoRefreshEnabled: boolean;
-  collectOnStartup: boolean;
-  autoRefreshIntervalMinutes: number;
-  historyRetentionDays: number | null;
-  saveRawResponses: boolean;
-  activePriceProfileId: string;
-  priceProfiles: PriceProfileSetting[];
-  weeklyQuota: WeeklyQuotaSettings;
-  usageAlerts: UsageAlertSettings;
-};
-
-type PriceProfileSetting = {
-  id: string;
-  label: string;
-  inputPerMillion: number;
-  cachedInputPerMillion: number;
-  outputPerMillion: number;
-};
-
-type WeeklyQuotaSettings = {
-  enabled: boolean;
-  minObservedTokens: number;
-  fallbackTotalTokens: number | null;
-};
-
-type UsageAlertSettings = {
-  enabled: boolean;
-  primaryRemainingPercentWarning: number;
-  secondaryRemainingPercentWarning: number;
-  estimateUnavailableWarning: boolean;
-};
-
-type SchedulerStatus = {
-  enabled: boolean;
-  running: boolean;
-  generation: number;
-  intervalMinutes: number;
-  runCount: number;
-  lastStartedAtMs: number | null;
-  lastFinishedAtMs: number | null;
-  nextRunAtMs: number | null;
-  lastSuccess: boolean | null;
-  lastSnapshotId: string | null;
-  lastError: string | null;
-  consecutiveFailureCount: number;
-  recoveredUnfinishedRunCount: number;
-  lastRecoveryError: string | null;
-};
-
-type SchedulerRunResult = {
-  startedAtMs: number;
-  finishedAtMs: number;
-  success: boolean;
-  snapshotId: string | null;
-  error: string | null;
-};
-
-type NotificationStatus = {
-  cooldownMs: number;
-  recentNotifications: NotificationRecord[];
-  suppressedByCooldownCount: number;
-};
-
-type NotificationRecord = {
-  id: string;
-  key: string;
-  severity: string;
-  title: string;
-  body: string;
-  source: string;
-  createdAtMs: number;
-};
-
-type StorageTableCount = {
-  tableName: string;
-  rowCount: number;
-};
-
-type StorageMaintenanceStatus = {
-  databasePath: string;
-  existedBeforeOpen: boolean;
-  fileSizeBytes: number;
-  schemaVersion: number;
-  latestSchemaVersion: number;
-  tableCounts: StorageTableCount[];
-  rawResponseCount: number;
-  rawResponseChars: number;
-  latestSnapshotCollectedAtMs: number | null;
-  latestCollectionRunStartedAtMs: number | null;
-};
-
-type ViewKey = "overview" | "report" | "history" | "settings";
-
-type ViewDefinition = {
-  key: ViewKey;
-  labelKey: TranslationKey;
-  panelId: string;
-};
-
-type LocaleCode = "zh-CN" | "en-US";
-
-type TranslationKey =
-  | "view.overview"
-  | "view.report"
-  | "view.history"
-  | "view.settings";
-
-type GuidanceAction = {
-  label: string;
-  view: ViewKey;
-};
-
-type TimeDomain = {
-  min: number;
-  max: number;
-  startValue: number;
-  endValue: number;
-};
-
-type QuotaWindowCombinedChartRows = {
-  domain: TimeDomain;
-  primaryRows: ReportUsageWindow[];
-  secondaryRows: ReportUsageWindow[];
-};
-
-type QuotaWindowPointValue = [number, number, string, number | null, number | null];
-
-type DailyChartOptions = {
-  visibleWindowDays?: number;
-  emptyText?: string;
-};
 
 const DEFAULT_VIEW: ViewKey = "overview";
 const DEFAULT_LOCALE: LocaleCode = "zh-CN";
-const MINUTE_MS = 60 * 1000;
-const HOUR_MS = 60 * MINUTE_MS;
-const FIVE_HOUR_WINDOW_MS = 5 * HOUR_MS;
-const SEVEN_DAY_WINDOW_MS = 7 * 24 * HOUR_MS;
 const REPORT_DAILY_CHART_ID = "report-daily-token-chart";
 const OVERVIEW_QUOTA_WINDOW_CHART_ID = "overview-quota-window-combined-chart";
-const CHART_COLORS = {
-  uncached: "#0f62fe",
-  cached: "#007d79",
-  output: "#6929c4",
-  primaryWindow: "#0f62fe",
-  secondaryWindow: "#007d79",
-  accent: "#ff832b",
-  text: "#1f2937",
-  muted: "#667085",
-  axis: "#98a2b3",
-  grid: "#d9e2ec",
-  tooltipBg: "#111827"
-} as const;
-const FIVE_HOUR_POINT_COLORS = [
-  "#0f62fe",
-  "#007d79",
-  "#6929c4",
-  "#fa4d56",
-  "#ff832b",
-  "#8a3ffc",
-  "#1192e8",
-  "#198038"
-] as const;
 const VIEW_DEFINITIONS: ViewDefinition[] = [
   { key: "overview", labelKey: "view.overview", panelId: "overview-view" },
   { key: "report", labelKey: "view.report", panelId: "report-view" },
@@ -1266,7 +605,6 @@ let latestSnapshots: SnapshotSummary[] = [];
 let selectedSnapshotId: string | null = null;
 let currentSettingsState: SettingsState | null = null;
 let editingPriceProfileId: string | null = null;
-const chartInstances = new Map<string, EChartsType>();
 
 window.addEventListener("resize", () => {
   resizeCharts();
@@ -1389,7 +727,7 @@ async function refreshDashboard(): Promise<void> {
   setLoading(true);
 
   try {
-    const result = await invoke<DashboardResult>("refresh_dashboard");
+    const result = await backend.refreshDashboard();
     renderDashboard(result);
     await refreshOverviewWindowHistory();
     if (activeView === "history") {
@@ -1422,7 +760,7 @@ async function refreshOverviewWindowHistory(): Promise<void> {
   );
 
   try {
-    const recentRows = await invoke<ReportUsageWindow[]>("get_usage_window_history", {
+    const recentRows = await backend.getUsageWindowHistory({
       limit: 200
     });
     const recentChartRows = usageWindowChartRows(recentRows);
@@ -1437,7 +775,7 @@ async function refreshOverviewWindowHistory(): Promise<void> {
       return;
     }
 
-    const scopedRows = await invoke<ReportUsageWindow[]>("get_usage_window_history", {
+    const scopedRows = await backend.getUsageWindowHistory({
       limit: 50_000,
       fromMs: recentChartRows.domain.min,
       toMs: recentChartRows.domain.max
@@ -1466,9 +804,9 @@ async function refreshHistory(preferredSnapshotId?: string): Promise<void> {
 
   try {
     const [snapshots, collectionRuns, syncStatus] = await Promise.all([
-      invoke<SnapshotSummary[]>("list_snapshots", { limit: 50 }),
-      invoke<CollectionRunRecord[]>("list_collection_runs", { limit: 50 }),
-      invoke<HistorySyncStatus>("get_history_sync_status")
+      backend.listSnapshots(50),
+      backend.listCollectionRuns(50),
+      backend.getHistorySyncStatus()
     ]);
     latestSnapshots = snapshots;
     historyLoaded = true;
@@ -1522,7 +860,7 @@ async function runHistoryBackfill(): Promise<void> {
   setHistoryMaintenanceBusy(true, "正在向前回填历史");
 
   try {
-    const result = await invoke<HistoryBackfillResult>("run_history_backfill", { maxWindows: 4 });
+    const result = await backend.runHistoryBackfill(4);
     historyLoaded = false;
     reportLoaded = false;
     await refreshHistory(result.latestSnapshotId ?? selectedSnapshotId ?? undefined);
@@ -1552,7 +890,7 @@ async function loadSnapshotDetail(snapshotId: string): Promise<void> {
   historyDetailNode.innerHTML = renderEmpty("正在读取快照详情。");
 
   try {
-    const detail = await invoke<SnapshotDetail | null>("get_snapshot_detail", { snapshotId });
+    const detail = await backend.getSnapshotDetail(snapshotId);
 
     if (!detail) {
       historyStatusNode.textContent = "快照不存在";
@@ -1574,7 +912,7 @@ async function reprojectCurrentSnapshot(snapshotId: string): Promise<void> {
   setHistoryMaintenanceBusy(true, "正在重解析当前 snapshot");
 
   try {
-    const result = await invoke<ReprojectSnapshotResult | null>("reproject_snapshot", { snapshotId });
+    const result = await backend.reprojectSnapshot(snapshotId);
     reportLoaded = false;
 
     if (!result) {
@@ -1608,7 +946,7 @@ async function reprojectRecentSnapshots(): Promise<void> {
   setHistoryMaintenanceBusy(true, "正在批量重解析");
 
   try {
-    const result = await invoke<ReprojectBatchResult>("reproject_all_snapshots", { limit: 500 });
+    const result = await backend.reprojectAllSnapshots(500);
     reportLoaded = false;
     historyLoaded = false;
     await refreshHistory(selectedSnapshotId ?? undefined);
@@ -1636,8 +974,8 @@ async function refreshReport(): Promise<void> {
     const toDate = normalizedInputValue(reportToInput.value);
     const topN = Number(reportTopInput.value) || 10;
     const [report, trends] = await Promise.all([
-      invoke<UsageReport>("get_usage_report", { fromDate, toDate, topN }),
-      invoke<UsageTrends>("get_usage_trends", { fromDate, toDate })
+      backend.getUsageReport({ fromDate, toDate, topN }),
+      backend.getUsageTrends({ fromDate, toDate })
     ]);
     reportLoaded = true;
     renderReport(report, trends);
@@ -1668,7 +1006,7 @@ async function exportReport(format: UsageReportExportFormat): Promise<void> {
   setReportBusy(true, `正在导出 ${label}`);
 
   try {
-    const exported = await invoke<SavedUsageReportExport>("save_usage_report_export", {
+    const exported = await backend.saveUsageReportExport({
       format,
       fromDate: normalizedInputValue(reportFromInput.value),
       toDate: normalizedInputValue(reportToInput.value),
@@ -1687,10 +1025,10 @@ async function refreshSettings(): Promise<void> {
 
   try {
     const [settingsState, schedulerStatus, storageStatus, notificationStatus] = await Promise.all([
-      invoke<SettingsState>("get_settings"),
-      invoke<SchedulerStatus>("scheduler_status"),
-      invoke<StorageMaintenanceStatus>("storage_maintenance_status"),
-      invoke<NotificationStatus>("notification_status")
+      backend.getSettings(),
+      backend.getSchedulerStatus(),
+      backend.getStorageMaintenanceStatus(),
+      backend.getNotificationStatus()
     ]);
     settingsLoaded = true;
     currentSettingsState = settingsState;
@@ -1722,14 +1060,12 @@ async function saveSettings(): Promise<void> {
 
   setSettingsBusy(true, "正在保存");
   try {
-    const state = await invoke<SettingsState>("save_settings", {
-      appSettings: settingsFromForm(currentSettingsState.settings)
-    });
+    const state = await backend.saveSettings(settingsFromForm(currentSettingsState.settings));
     currentSettingsState = state;
     const [schedulerStatus, storageStatus, notificationStatus] = await Promise.all([
-      invoke<SchedulerStatus>("scheduler_status"),
-      invoke<StorageMaintenanceStatus>("storage_maintenance_status"),
-      invoke<NotificationStatus>("notification_status")
+      backend.getSchedulerStatus(),
+      backend.getStorageMaintenanceStatus(),
+      backend.getNotificationStatus()
     ]);
     renderSettings(state, storageStatus);
     renderSchedulerStatus(schedulerStatus);
@@ -1745,12 +1081,12 @@ async function saveSettings(): Promise<void> {
 async function resetSettings(): Promise<void> {
   setSettingsBusy(true, "正在重置");
   try {
-    const state = await invoke<SettingsState>("reset_settings");
+    const state = await backend.resetSettings();
     currentSettingsState = state;
     const [schedulerStatus, storageStatus, notificationStatus] = await Promise.all([
-      invoke<SchedulerStatus>("scheduler_status"),
-      invoke<StorageMaintenanceStatus>("storage_maintenance_status"),
-      invoke<NotificationStatus>("notification_status")
+      backend.getSchedulerStatus(),
+      backend.getStorageMaintenanceStatus(),
+      backend.getNotificationStatus()
     ]);
     renderSettings(state, storageStatus);
     renderSchedulerStatus(schedulerStatus);
@@ -1766,7 +1102,7 @@ async function resetSettings(): Promise<void> {
 async function startScheduler(): Promise<void> {
   setSchedulerBusy(true);
   try {
-    const status = await invoke<SchedulerStatus>("start_scheduler");
+    const status = await backend.startScheduler();
     renderSchedulerStatus(status);
   } catch (error) {
     schedulerPanelNode.innerHTML = renderEmpty(formatError(error));
@@ -1778,7 +1114,7 @@ async function startScheduler(): Promise<void> {
 async function stopScheduler(): Promise<void> {
   setSchedulerBusy(true);
   try {
-    const status = await invoke<SchedulerStatus>("stop_scheduler");
+    const status = await backend.stopScheduler();
     renderSchedulerStatus(status);
   } catch (error) {
     schedulerPanelNode.innerHTML = renderEmpty(formatError(error));
@@ -1790,8 +1126,8 @@ async function stopScheduler(): Promise<void> {
 async function runSchedulerNow(): Promise<void> {
   setSchedulerBusy(true);
   try {
-    const result = await invoke<SchedulerRunResult>("run_scheduler_now");
-    const status = await invoke<SchedulerStatus>("scheduler_status");
+    const result = await backend.runSchedulerNow();
+    const status = await backend.getSchedulerStatus();
     renderSchedulerStatus(status, result);
     if (result.snapshotId) {
       historyLoaded = false;
@@ -2327,25 +1663,6 @@ function quotaRemainingPercent(window: QuotaWindow | undefined): number | null {
   return Math.max(0, 100 - window.usedPercent);
 }
 
-function summaryCard(
-  kind: "api" | "computed" | "estimate" | "meta",
-  label: string,
-  value: string,
-  detail: string,
-  tone: "ok" | "warning" | "error" | "neutral"
-): string {
-  return `
-    <article class="summary-card ${tone}">
-      <div class="card-title-row">
-        ${sourceBadge(kind, kind === "api" ? "API" : kind === "computed" ? "本地计算" : kind === "estimate" ? "估算" : "状态")}
-        <span>${escapeHtml(label)}</span>
-      </div>
-      <strong>${escapeHtml(value)}</strong>
-      <em>${escapeHtml(detail)}</em>
-    </article>
-  `;
-}
-
 function renderDashboardGuidance(result: DashboardResult): string {
   const panels: string[] = [];
 
@@ -2508,19 +1825,6 @@ function dailyFieldCard(label: string, value: string, detail: string): string {
   `;
 }
 
-function metricCard(label: string, value: string, detail: string): string {
-  return `
-    <article class="metric-card">
-      <div class="card-title-row">
-        ${sourceBadge("computed", "本地计算")}
-        <span>${escapeHtml(label)}</span>
-      </div>
-      <strong>${escapeHtml(value)}</strong>
-      <em>${escapeHtml(detail)}</em>
-    </article>
-  `;
-}
-
 function renderDailyChart(
   container: HTMLElement,
   rows: DailyRow[],
@@ -2553,516 +1857,6 @@ function mountQuotaWindowCombinedChart(
   if (!host) return;
 
   mountChart(chartId, host, quotaWindowCombinedChartOption(rows));
-}
-
-function chartHost(chartId: string, ariaLabel: string, className = ""): string {
-  return `
-    <div class="echart-shell">
-      <div
-        id="${escapeHtml(chartId)}"
-        class="echart-host ${escapeHtml(className)}"
-        role="img"
-        aria-label="${escapeHtml(ariaLabel)}"
-      ></div>
-    </div>
-  `;
-}
-
-function chartHostElement(container: HTMLElement, chartId: string): HTMLElement | null {
-  return container.querySelector<HTMLElement>(`#${cssEscape(chartId)}`);
-}
-
-function clearChart(chartId: string, container: HTMLElement, content = ""): void {
-  disposeChart(chartId);
-  container.innerHTML = content;
-}
-
-function mountChart(chartId: string, host: HTMLElement, option: EChartsOption): void {
-  disposeChart(chartId);
-  const chart = echarts.init(host, undefined, { renderer: "canvas" });
-  chart.setOption(option, true);
-  chartInstances.set(chartId, chart);
-
-  requestAnimationFrame(() => {
-    chart.resize();
-  });
-}
-
-function disposeChart(chartId: string): void {
-  const chart = chartInstances.get(chartId);
-  if (!chart) return;
-
-  chart.dispose();
-  chartInstances.delete(chartId);
-}
-
-function resizeCharts(): void {
-  chartInstances.forEach((chart) => {
-    chart.resize();
-  });
-}
-
-function dailyTokenChartOption(rows: DailyRow[], visibleWindowDays?: number): EChartsOption {
-  const visibleDays = Math.max(1, visibleWindowDays ?? rows.length);
-  const needsZoom = rows.length > visibleDays;
-  const visibleStart = rows[Math.max(0, rows.length - visibleDays)]?.date;
-  const visibleEnd = lastItem(rows)?.date;
-
-  return {
-    aria: { enabled: true },
-    color: [CHART_COLORS.uncached, CHART_COLORS.cached, CHART_COLORS.output],
-    animationDuration: 220,
-    grid: {
-      top: 42,
-      right: 18,
-      bottom: needsZoom ? 58 : 30,
-      left: 58,
-      containLabel: true
-    },
-    legend: {
-      top: 0,
-      left: 0,
-      itemWidth: 10,
-      itemHeight: 10,
-      textStyle: chartTextStyle()
-    },
-    tooltip: {
-      trigger: "axis",
-      confine: true,
-      backgroundColor: CHART_COLORS.tooltipBg,
-      borderWidth: 0,
-      textStyle: { color: "#f9fafb" },
-      axisPointer: {
-        type: "shadow",
-        shadowStyle: { color: "rgba(15, 98, 254, 0.08)" }
-      },
-      formatter: (params: unknown) => dailyTokenTooltip(params, rows)
-    },
-    xAxis: {
-      type: "category",
-      data: rows.map((row) => row.date),
-      axisLabel: {
-        color: CHART_COLORS.muted,
-        formatter: (value: string) => value.slice(5)
-      },
-      axisLine: { lineStyle: { color: CHART_COLORS.axis } },
-      axisTick: { show: false }
-    },
-    yAxis: {
-      type: "value",
-      axisLabel: {
-        color: CHART_COLORS.muted,
-        formatter: (value: number) => formatCompact(value)
-      },
-      splitLine: { lineStyle: { color: CHART_COLORS.grid, type: "dashed" } }
-    },
-    dataZoom: needsZoom
-      ? [
-          {
-            type: "inside",
-            xAxisIndex: 0,
-            filterMode: "none",
-            startValue: visibleStart,
-            endValue: visibleEnd
-          },
-          {
-            type: "slider",
-            xAxisIndex: 0,
-            height: 18,
-            bottom: 10,
-            borderColor: "transparent",
-            fillerColor: "rgba(15, 98, 254, 0.12)",
-            handleStyle: { color: CHART_COLORS.uncached },
-            startValue: visibleStart,
-            endValue: visibleEnd,
-            textStyle: chartTextStyle(11)
-          }
-        ]
-      : undefined,
-    series: [
-      dailyBarSeries("非缓存输入", rows.map((row) => row.uncachedInputTokens)),
-      dailyBarSeries("缓存输入", rows.map((row) => row.cachedInputTokens)),
-      dailyBarSeries("输出", rows.map((row) => row.outputTokens))
-    ]
-  };
-}
-
-function dailyBarSeries(name: string, data: number[]): Record<string, unknown> {
-  return {
-    name,
-    type: "bar",
-    stack: "tokens",
-    data,
-    barMaxWidth: 28,
-    emphasis: {
-      focus: "series",
-      itemStyle: {
-        shadowBlur: 10,
-        shadowColor: "rgba(15, 23, 42, 0.18)"
-      }
-    }
-  };
-}
-
-function quotaWindowCombinedChartOption(rows: QuotaWindowCombinedChartRows): EChartsOption {
-  const denseSecondary = rows.secondaryRows.length > 240;
-  const densePrimary = rows.primaryRows.length > 720;
-  const resetBoundaries = fiveHourResetBoundaries(rows.primaryRows, rows.domain);
-
-  return {
-    aria: { enabled: true },
-    color: [CHART_COLORS.secondaryWindow, CHART_COLORS.primaryWindow],
-    animationDuration: 220,
-    grid: {
-      top: 42,
-      right: 18,
-      bottom: 58,
-      left: 52,
-      containLabel: true
-    },
-    legend: {
-      top: 0,
-      left: 0,
-      itemWidth: 10,
-      itemHeight: 10,
-      textStyle: chartTextStyle()
-    },
-    tooltip: {
-      trigger: "axis",
-      confine: true,
-      backgroundColor: CHART_COLORS.tooltipBg,
-      borderWidth: 0,
-      textStyle: { color: "#f9fafb" },
-      axisPointer: {
-        type: "line",
-        lineStyle: { color: CHART_COLORS.accent, width: 1.5 }
-      },
-      formatter: (params: unknown) => quotaWindowTooltip(params)
-    },
-    xAxis: {
-      type: "time",
-      min: rows.domain.min,
-      max: rows.domain.max,
-      minInterval: MINUTE_MS,
-      boundaryGap: [0, 0],
-      axisLabel: {
-        color: CHART_COLORS.muted,
-        formatter: (value: number) => formatChartAxisTick(value, "hour")
-      },
-      axisLine: { lineStyle: { color: CHART_COLORS.axis } },
-      axisTick: { show: false }
-    },
-    yAxis: {
-      type: "value",
-      min: 0,
-      max: 100,
-      axisLabel: {
-        color: CHART_COLORS.muted,
-        formatter: "{value}%"
-      },
-      splitLine: { lineStyle: { color: CHART_COLORS.grid, type: "dashed" } }
-    },
-    dataZoom: [
-      {
-        type: "inside",
-        xAxisIndex: 0,
-        filterMode: "none",
-        minValueSpan: MINUTE_MS,
-        startValue: rows.domain.startValue,
-        endValue: rows.domain.endValue
-      },
-      {
-        type: "slider",
-        xAxisIndex: 0,
-        height: 16,
-        bottom: 8,
-        borderColor: "transparent",
-        fillerColor: `${CHART_COLORS.secondaryWindow}22`,
-        handleStyle: { color: CHART_COLORS.secondaryWindow },
-        minValueSpan: MINUTE_MS,
-        startValue: rows.domain.startValue,
-        endValue: rows.domain.endValue,
-        textStyle: chartTextStyle(11)
-      }
-    ],
-    series: [
-      {
-        name: "7d used_percent",
-        type: "line",
-        smooth: false,
-        showSymbol: !denseSecondary,
-        symbol: "circle",
-        symbolSize: denseSecondary ? 3 : 7,
-        lineStyle: { width: 3 },
-        itemStyle: { color: CHART_COLORS.secondaryWindow },
-        areaStyle: { color: `${CHART_COLORS.secondaryWindow}18` },
-        emphasis: {
-          focus: "series",
-          scale: 1.35,
-          itemStyle: {
-            borderColor: "#ffffff",
-            borderWidth: 2,
-            shadowBlur: 10,
-            shadowColor: `${CHART_COLORS.secondaryWindow}55`
-          }
-        },
-        markLine: resetBoundaries.length > 0
-          ? {
-              silent: true,
-              symbol: "none",
-              label: { show: false },
-              lineStyle: {
-                color: "rgba(102, 112, 133, 0.24)",
-                type: "dashed",
-                width: 1
-              },
-              data: resetBoundaries.map((value) => ({ xAxis: value }))
-            }
-          : undefined,
-        data: rows.secondaryRows.map((row) => quotaWindowPointValue(row))
-      },
-      {
-        name: "5h samples",
-        type: "scatter",
-        symbol: "circle",
-        symbolSize: densePrimary ? 6 : 9,
-        large: densePrimary,
-        itemStyle: {
-          borderColor: "#ffffff",
-          borderWidth: 1
-        },
-        emphasis: {
-          focus: "series",
-          scale: 1.45,
-          itemStyle: {
-            borderColor: "#ffffff",
-            borderWidth: 2,
-            shadowBlur: 10,
-            shadowColor: "rgba(15, 23, 42, 0.18)"
-          }
-        },
-        data: rows.primaryRows.map((row) => ({
-          value: quotaWindowPointValue(row),
-          itemStyle: { color: fiveHourPointColor(row, rows.domain) }
-        }))
-      }
-    ]
-  };
-}
-
-function quotaWindowCombinedChartRows(
-  primaryRows: ReportUsageWindow[],
-  secondaryRows: ReportUsageWindow[]
-): QuotaWindowCombinedChartRows {
-  const secondaryDrawable = drawableUsageWindowRows(secondaryRows);
-  const primaryDrawable = drawableUsageWindowRows(primaryRows);
-  const domain = currentSevenDayWindowDomain(secondaryDrawable, primaryDrawable);
-
-  return {
-    domain,
-    primaryRows: rowsInsideDomain(primaryDrawable, domain),
-    secondaryRows: rowsInsideDomain(secondaryDrawable, domain)
-  };
-}
-
-function drawableUsageWindowRows(rows: ReportUsageWindow[]): ReportUsageWindow[] {
-  return rows.filter((row) => row.usedPercent !== null && Number.isFinite(row.usedPercent));
-}
-
-function rowsInsideDomain(rows: ReportUsageWindow[], domain: TimeDomain): ReportUsageWindow[] {
-  return rows.filter((row) => row.sourceCollectedAtMs >= domain.min && row.sourceCollectedAtMs <= domain.max);
-}
-
-function fiveHourResetBoundaries(rows: ReportUsageWindow[], domain: TimeDomain): number[] {
-  const boundaries = new Set<number>();
-
-  rows.forEach((row) => {
-    if (row.resetAtMs === null || !Number.isFinite(row.resetAtMs)) return;
-    if (row.resetAtMs <= domain.min || row.resetAtMs >= domain.max) return;
-    boundaries.add(row.resetAtMs);
-  });
-
-  return [...boundaries].sort((left, right) => left - right);
-}
-
-function currentSevenDayWindowDomain(
-  secondaryRows: ReportUsageWindow[],
-  fallbackRows: ReportUsageWindow[]
-): TimeDomain {
-  const latestSecondary = latestUsageWindowRow(secondaryRows);
-  const fallbackLatest = latestUsageWindowRow(fallbackRows);
-  const latest = latestSecondary ?? fallbackLatest;
-
-  if (!latest) {
-    const max = ceilTime(Date.now(), HOUR_MS);
-    const min = max - SEVEN_DAY_WINDOW_MS;
-    return {
-      min,
-      max,
-      startValue: min,
-      endValue: max
-    };
-  }
-
-  const windowMs = latestSecondary
-    ? windowDurationMs(latestSecondary, SEVEN_DAY_WINDOW_MS)
-    : SEVEN_DAY_WINDOW_MS;
-  const resetAtMs = latest.resetAtMs && latest.resetAtMs > latest.sourceCollectedAtMs
-    ? latest.resetAtMs
-    : latest.sourceCollectedAtMs + windowMs;
-  const max = ceilTime(resetAtMs, HOUR_MS);
-  const min = max - windowMs;
-
-  return {
-    min,
-    max,
-    startValue: min,
-    endValue: max
-  };
-}
-
-function ceilTime(value: number, unitMs: number): number {
-  return Math.ceil(value / unitMs) * unitMs;
-}
-
-function latestUsageWindowRow(rows: ReportUsageWindow[]): ReportUsageWindow | undefined {
-  return rows.reduce<ReportUsageWindow | undefined>((latest, row) => {
-    if (!latest || row.sourceCollectedAtMs > latest.sourceCollectedAtMs) return row;
-    return latest;
-  }, undefined);
-}
-
-function windowDurationMs(row: ReportUsageWindow, fallbackMs: number): number {
-  if (row.limitWindowSeconds && row.limitWindowSeconds > 0) {
-    return row.limitWindowSeconds * 1000;
-  }
-
-  return fallbackMs;
-}
-
-function quotaWindowPointValue(row: ReportUsageWindow): QuotaWindowPointValue {
-  return [
-    row.sourceCollectedAtMs,
-    clampPercent(row.usedPercent) ?? 0,
-    row.sourceSnapshotId,
-    row.resetAtMs,
-    row.limitWindowSeconds
-  ];
-}
-
-function fiveHourPointColor(row: ReportUsageWindow, domain: TimeDomain): string {
-  const windowEnd = row.resetAtMs && Number.isFinite(row.resetAtMs)
-    ? row.resetAtMs
-    : row.sourceCollectedAtMs;
-  const bucket = Math.max(0, Math.floor((windowEnd - domain.min) / FIVE_HOUR_WINDOW_MS));
-  return FIVE_HOUR_POINT_COLORS[bucket % FIVE_HOUR_POINT_COLORS.length];
-}
-
-function chartTextStyle(fontSize = 12): { color: string; fontSize: number; fontFamily: string } {
-  return {
-    color: CHART_COLORS.muted,
-    fontSize,
-    fontFamily: "Inter, Segoe UI, Microsoft YaHei, sans-serif"
-  };
-}
-
-type EChartTooltipParam = {
-  axisValue?: string | number;
-  axisValueLabel?: string;
-  marker?: string;
-  name?: string;
-  seriesName?: string;
-  value?: unknown;
-  data?: unknown;
-};
-
-function dailyTokenTooltip(params: unknown, rows: DailyRow[]): string {
-  const items = tooltipItems(params);
-  const first = items[0];
-  const date = String(first?.axisValue ?? first?.name ?? "");
-  const row = rows.find((candidate) => candidate.date === date);
-  const lines = items
-    .map((item) => `${item.marker ?? ""}${escapeHtml(item.seriesName ?? "-")}: <strong>${escapeHtml(formatNumber(tooltipNumber(item.value)))}</strong>`)
-    .join("<br/>");
-  const total = row ? `<br/><span>总量: <strong>${escapeHtml(formatNumber(row.totalTokens))}</strong></span>` : "";
-
-  return `<strong>${escapeHtml(date || "-")}</strong><br/>${lines}${total}`;
-}
-
-function quotaWindowTooltip(params: unknown): string {
-  const items = tooltipItems(params);
-  const lines = items.map((item) => {
-    const data = tooltipDataValue(item.data);
-    const collectedAt = Number(data[0] ?? item.axisValue ?? 0);
-    const used = Number(data[1] ?? 0);
-    const resetAtMs = data[3] === null || data[3] === undefined ? null : Number(data[3]);
-    const limitSeconds = data[4] === null || data[4] === undefined ? null : Number(data[4]);
-
-    return [
-      `${item.marker ?? ""}<strong>${escapeHtml(item.seriesName ?? "-")}</strong>`,
-      `used_percent: <strong>${escapeHtml(formatNullablePercent(used))}</strong>`,
-      `采集: <strong>${escapeHtml(formatFullDateTime(collectedAt))}</strong>`,
-      `reset: <strong>${escapeHtml(formatDateTime(resetAtMs))}</strong>`,
-      `窗口: <strong>${escapeHtml(formatWindowSeconds(limitSeconds))}</strong>`
-    ].join("<br/>");
-  });
-  const first = items[0];
-  const axisValue = Number(first?.axisValue ?? 0);
-
-  return [
-    `<strong>${escapeHtml(formatFullDateTime(axisValue))}</strong>`,
-    ...lines
-  ].join("<br/><br/>");
-}
-
-function tooltipDataValue(data: unknown): unknown[] {
-  if (Array.isArray(data)) return data;
-  if (data && typeof data === "object" && "value" in data) {
-    const value = (data as { value?: unknown }).value;
-    if (Array.isArray(value)) return value;
-  }
-
-  return [];
-}
-
-function tooltipItems(params: unknown): EChartTooltipParam[] {
-  return (Array.isArray(params) ? params : [params]).filter(Boolean) as EChartTooltipParam[];
-}
-
-function tooltipNumber(value: unknown): number {
-  if (Array.isArray(value)) {
-    return Number(value[1]) || 0;
-  }
-
-  return Number(value) || 0;
-}
-
-function renderRankList<T extends Record<string, unknown>>(
-  rows: T[],
-  valueKey: keyof T,
-  labelOf: (row: T) => string,
-  detailOf: (row: T) => string
-): string {
-  if (!rows.length) return renderEmpty("没有可展示的数据。");
-
-  const max = Math.max(...rows.map((row) => Number(row[valueKey]) || 0), 1);
-  return `
-    <div class="rank-list">
-      ${rows.slice(0, 7).map((row) => {
-        const value = Number(row[valueKey]) || 0;
-        return `
-          <article class="rank-row">
-            <div class="rank-head">
-              <strong>${escapeHtml(labelOf(row))}</strong>
-              <span>${escapeHtml(formatCompact(value))}</span>
-            </div>
-            <div class="rank-bar"><span style="width:${(value / max) * 100}%"></span></div>
-            <em>${escapeHtml(detailOf(row))}</em>
-          </article>
-        `;
-      }).join("")}
-    </div>
-  `;
 }
 
 function renderHistoryList(snapshots: SnapshotSummary[], activeSnapshotId: string | null): void {
@@ -3417,16 +2211,6 @@ function renderStructuredProjection(detail: SnapshotDetail): string {
   `;
 }
 
-function projectionMetric(label: string, value: number | string, detail: string): string {
-  return `
-    <article class="projection-card">
-      <span>${escapeHtml(label)}</span>
-      <strong>${escapeHtml(typeof value === "number" ? formatNumber(value) : value)}</strong>
-      <em>${escapeHtml(detail)}</em>
-    </article>
-  `;
-}
-
 function renderUsageWindowRecords(rows: UsageWindowRecord[]): string {
   return historySubsection("usage_windows", `${rows.length} rows`, rows.length ? `
     <div class="history-table-wrap">
@@ -3590,18 +2374,6 @@ function renderDerivedMetricRecords(rows: DerivedMetricSnapshotRecord[]): string
   ` : renderEmpty("没有 derived metric snapshot。"));
 }
 
-function historySubsection(title: string, meta: string, content: string): string {
-  return `
-    <details class="history-subsection" open>
-      <summary>
-        <strong>${escapeHtml(title)}</strong>
-        <span>${escapeHtml(meta)}</span>
-      </summary>
-      ${content}
-    </details>
-  `;
-}
-
 function renderEndpointSample(sample: EndpointSampleRecord): string {
   return `
     <article class="sample-card ${sample.ok ? "ok" : "error"}">
@@ -3643,49 +2415,6 @@ function renderEndpointSample(sample: EndpointSampleRecord): string {
       </details>
     </article>
   `;
-}
-
-function renderStatusPill(label: string, ok: boolean): string {
-  return `<span class="status-pill ${ok ? "ok" : "error"}">${escapeHtml(label)}</span>`;
-}
-
-function renderEmpty(text: string): string {
-  return `<div class="empty">${escapeHtml(text)}</div>`;
-}
-
-function renderGuidancePanel(
-  title: string,
-  message: string,
-  items: string[],
-  variant: "info" | "warning" | "error" = "info",
-  actions: GuidanceAction[] = []
-): string {
-  return `
-    <article class="guidance-panel ${variant}">
-      <div>
-        <strong>${escapeHtml(title)}</strong>
-        <p>${escapeHtml(message)}</p>
-        ${items.length ? `
-          <ul>
-            ${items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}
-          </ul>
-        ` : ""}
-      </div>
-      ${actions.length ? `
-        <div class="guidance-actions">
-          ${actions.map((action) => `
-            <button type="button" class="secondary-button" data-switch-view="${escapeHtml(action.view)}">
-              ${escapeHtml(action.label)}
-            </button>
-          `).join("")}
-        </div>
-      ` : ""}
-    </article>
-  `;
-}
-
-function sourceBadge(kind: "api" | "computed" | "estimate" | "meta", label: string): string {
-  return `<span class="source-badge ${kind}">${escapeHtml(label)}</span>`;
 }
 
 function normalizeLocale(value: string | null | undefined): LocaleCode {
@@ -3919,219 +2648,4 @@ function quotaWindowsFromParsed(parsed: ParsedEndpointData | null): QuotaWindow[
       windowSeconds: window.limitWindowSeconds
     };
   });
-}
-
-function clampPercent(value: number | null | undefined): number | null {
-  if (value === null || value === undefined || !Number.isFinite(value)) return null;
-  return Math.max(0, Math.min(100, value));
-}
-
-function formatWindowLabel(seconds: number | null, fallback: string): string {
-  if (seconds === 18_000) return "5 小时窗口";
-  if (seconds === 604_800) return "每周窗口";
-  return fallback;
-}
-
-function formatWindowSeconds(seconds: number | null): string {
-  if (!seconds) return "-";
-  if (seconds % 86400 === 0) return `${seconds / 86400} 天`;
-  if (seconds % 3600 === 0) return `${seconds / 3600} 小时`;
-  return `${seconds} 秒`;
-}
-
-function formatDurationSeconds(seconds: number | null): string {
-  if (!seconds) return "-";
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  if (days > 0) return `${days} 天 ${hours} 小时`;
-  if (hours > 0) return `${hours} 小时 ${minutes} 分钟`;
-  return `${minutes} 分钟`;
-}
-
-function formatDurationMs(startedAtMs: number, finishedAtMs: number | null): string {
-  if (!finishedAtMs) return "running";
-  const durationMs = Math.max(0, finishedAtMs - startedAtMs);
-  if (durationMs < 1000) return `${durationMs} ms`;
-  const seconds = Math.floor(durationMs / 1000);
-  if (seconds < 60) return `${seconds} 秒`;
-  return formatDurationSeconds(seconds);
-}
-
-function formatDateTime(value: number | null): string {
-  if (!value) return "-";
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(new Date(value));
-}
-
-function formatChartAxisTick(value: number, granularity: "minute" | "hour"): string {
-  if (granularity === "minute") {
-    return new Intl.DateTimeFormat("zh-CN", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false
-    }).format(new Date(value));
-  }
-
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false
-  }).format(new Date(value));
-}
-
-function formatFullDateTime(value: number | null): string {
-  if (!value) return "-";
-  return new Intl.DateTimeFormat("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false
-  }).format(new Date(value));
-}
-
-function formatDateRange(rows: DailyRow[]): string {
-  if (!rows.length) return "-";
-  return `${rows[0].date} - ${rows[rows.length - 1].date}`;
-}
-
-function formatNullableDateRange(firstDate: string | null, lastDate: string | null): string {
-  if (!firstDate || !lastDate) return "-";
-  return `${firstDate} - ${lastDate}`;
-}
-
-function formatReportRange(range: UsageReportRange): string {
-  const from = range.fromDate ?? "begin";
-  const to = range.toDate ?? "latest";
-  return `${from} - ${to} · top ${range.topN}`;
-}
-
-function formatNullablePercent(value: number | null): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "-";
-  return `${value.toLocaleString("zh-CN", { maximumFractionDigits: 1 })}%`;
-}
-
-function formatCompact(value: number): string {
-  return Intl.NumberFormat("zh-CN", {
-    notation: "compact",
-    maximumFractionDigits: 1
-  }).format(value);
-}
-
-function formatNullableCompact(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "-";
-  return formatCompact(value);
-}
-
-function formatDays(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "-";
-  if (value < 1) {
-    return `${Math.max(0, value * 24).toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 小时`;
-  }
-  return `${value.toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 天`;
-}
-
-function dateDiffDays(fromDate: string | null, toDate: string | null): number | null {
-  if (!fromDate || !toDate) return null;
-  const from = new Date(`${fromDate}T00:00:00`);
-  const to = new Date(`${toDate}T00:00:00`);
-  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null;
-  return Math.max(0, Math.round((to.getTime() - from.getTime()) / (24 * HOUR_MS)));
-}
-
-function lastItem<T>(items: T[]): T | undefined {
-  return items.length ? items[items.length - 1] : undefined;
-}
-
-function cssEscape(value: string): string {
-  const css = globalThis.CSS as { escape?: (value: string) => string } | undefined;
-  if (typeof css?.escape === "function") return css.escape(value);
-  return value.replace(/[^a-zA-Z0-9_-]/g, (char) => `\\${char}`);
-}
-
-function formatTrendStatus(status: string): string {
-  switch (status) {
-    case "depleted":
-      return "可能已耗尽";
-    case "may_deplete_before_reset":
-      return "可能早于 reset 耗尽";
-    case "likely_safe_until_reset":
-      return "预计可撑到 reset";
-    case "projected":
-      return "已估算";
-    default:
-      return status;
-  }
-}
-
-function formatNumber(value: number): string {
-  return Intl.NumberFormat("zh-CN").format(Math.round(value));
-}
-
-function formatDecimal(value: number): string {
-  return Intl.NumberFormat("zh-CN", {
-    maximumFractionDigits: 2
-  }).format(value);
-}
-
-function formatCurrency(value: number): string {
-  return Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: value < 1 ? 4 : 2,
-    maximumFractionDigits: value < 1 ? 4 : 2
-  }).format(value);
-}
-
-function formatRawJson(rawJson: string | null): string {
-  if (!rawJson) return "(empty)";
-
-  try {
-    return JSON.stringify(JSON.parse(rawJson), null, 2);
-  } catch {
-    return rawJson;
-  }
-}
-
-function formatRawSize(rawJson: string | null): string {
-  if (!rawJson) return "0 chars";
-  return `${formatNumber(rawJson.length)} chars`;
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let value = bytes;
-  let unitIndex = 0;
-
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-
-  return `${value.toLocaleString("zh-CN", {
-    maximumFractionDigits: unitIndex === 0 ? 0 : 1
-  })} ${units[unitIndex]}`;
-}
-
-function formatError(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
