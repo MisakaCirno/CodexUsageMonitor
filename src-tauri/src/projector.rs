@@ -106,6 +106,7 @@ fn project_endpoint(
                 }
             }
         }
+        Some(ParsedEndpointData::RateLimitResetCredits { .. }) => {}
         None => {}
     }
 }

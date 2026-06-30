@@ -33,10 +33,10 @@ care about.
 | Scheduler and tray runtime | Ready | Manual run, periodic run, startup run, close-to-tray, single instance, and tray status are implemented. |
 | Settings | Ready | Paths, scheduler options, retention, raw response storage, startup behavior, and price profiles are persisted. |
 | Storage maintenance visibility | Ready | Settings page exposes DB path, file size, schema version, table counts, raw response volume, and latest times. |
-| Release build | Ready for local packaging | `smoke:release` builds release exe plus MSI and NSIS installer artifacts. |
+| Release build | Ready for local packaging | `portable:package` builds the release exe and stages the portable zip. |
 | Dashboard UX | Mostly ready | The first screen now has MVP summary cards for status, quota, recent token usage, remaining estimate, cost, and cache state. |
 | First-run UX | Mostly ready | Overview, history, report, and settings surfaces show actionable guidance for common empty/error states. |
-| Installed app QA | Not yet done | Release artifacts build and a QA checklist exists, but the installed app lifecycle still needs manual verification. |
+| Portable app QA | Automated smoke ready | `smoke:portable` verifies portable settings, startup hiding, close-to-tray, and single instance behavior. |
 | Documentation entry point | Ready | README now describes the current MVP state and links architecture and review docs. |
 
 ## Release Blockers
@@ -54,11 +54,13 @@ care about.
    obvious while prioritizing current quota, recent token totals, remaining
    estimate, and API-equivalent cost.
 
-3. Installed-package behavior has not been validated.
+3. Portable package behavior needs one manual extraction pass.
 
-   The build produces MSI and NSIS installers, but MVP readiness needs a real
-   install/uninstall pass: launch, tray behavior, autostart, settings path,
-   database path, and uninstall leftovers.
+   Automated smoke covers the copied release executable, portable settings,
+   hidden startup, close-to-tray, and single instance behavior. MVP readiness
+   still benefits from a manual zip extraction pass in a normal user folder:
+   launch, tray behavior, settings path, database path, report export path, and
+   moving the folder.
 
 4. README is stale.
 
@@ -106,10 +108,10 @@ care about.
    - API-equivalent cost
    - client/model summaries
 
-4. Installed app QA
+4. Portable app QA
 
-   Follow [Installed App QA](./installed-app-qa.md) to verify startup, tray,
-   scheduler, settings, autostart, data paths, and uninstall behavior.
+   Follow [Portable Release QA](./portable-release-qa.md) to verify startup,
+   tray, scheduler, settings, data paths, and folder movement behavior.
 
 5. Report and history refinements
 
@@ -120,11 +122,11 @@ care about.
 
 The MVP is ready when:
 
-- A user with valid Codex ChatGPT OAuth can install the app, launch it, collect
-  usage, close it to tray, and keep periodic collection running.
+- A user with valid Codex ChatGPT OAuth can extract the portable zip, launch the
+  app, collect usage, close it to tray, and keep periodic collection running.
 - The overview answers usage, remaining quota, and API-equivalent cost without
   opening raw JSON.
 - History can explain where the numbers came from.
 - Settings can recover from path and scheduler mistakes.
-- Release smoke and installed-app QA both pass.
+- Portable smoke and portable release QA both pass.
 - README and architecture docs describe the current product accurately.

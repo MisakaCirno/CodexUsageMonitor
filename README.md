@@ -25,7 +25,7 @@ inside the Rust backend and are never returned to the frontend.
   start-minimized behavior.
 - Exposes storage diagnostics for database path, schema version, file size,
   table counts, and raw response volume.
-- Builds Windows release artifacts as MSI and NSIS installers.
+- Builds Windows release artifacts only as a no-installer portable package.
 
 ## Commands
 
@@ -51,16 +51,18 @@ npm run smoke:single-instance
 npm run smoke:start-minimized
 ```
 
-Run the production build smoke test:
-
-```powershell
-npm run smoke:release
-```
-
-Build release artifacts directly:
+Build the release executable directly:
 
 ```powershell
 npm run tauri:build
+```
+
+Build and stage the portable package:
+
+```powershell
+npm run portable:build
+npm run portable:package
+npm run smoke:portable
 ```
 
 Run the desktop app:
@@ -68,6 +70,26 @@ Run the desktop app:
 ```bash
 npm run tauri:dev
 ```
+
+## Portable Release
+
+Portable zip is the only supported release format.
+
+`npm run portable:package` creates a no-installer package under
+`src-tauri/target/portable`:
+
+- `src-tauri/target/portable/CodexUsageMonitor-portable/codex-usage-monitor.exe`
+- `src-tauri/target/portable/CodexUsageMonitor-portable/portable.json`
+- `src-tauri/target/portable/CodexUsageMonitor-portable-<version>-win-x64.zip`
+
+`portable.json` is the marker that enables portable data mode. The packaged zip
+always includes it next to the executable, so settings, the SQLite database, and
+report exports default to the sibling `data` directory.
+
+Codex OAuth credentials still default to the normal Codex auth location
+(`CODEX_AUTH_PATH`, `CODEX_HOME/auth.json`, then `~/.codex/auth.json`). Use the
+settings override if the auth file should also live beside the portable package.
+Windows WebView2 Runtime is still required.
 
 ## Architecture
 
@@ -77,10 +99,10 @@ project mind map and module documents.
 ## Reviews
 
 - [MVP Readiness Review](docs/reviews/mvp-readiness.md)
-- [Installed App QA](docs/reviews/installed-app-qa.md)
+- [Portable Release QA](docs/reviews/portable-release-qa.md)
 
 ## Next
 
-The current priority is MVP readiness: improve first-run/error UX, reshape the
-overview dashboard around quota/token/cost answers, and validate the installed
-Windows app lifecycle.
+The current priority is portable MVP readiness: keep first-run/error UX clear,
+validate the no-installer lifecycle, and keep the usage dashboard focused around
+quota, token, and cost answers.

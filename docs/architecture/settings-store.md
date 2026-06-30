@@ -6,7 +6,8 @@ paths for collection and storage.
 
 ## Responsibilities
 
-- Store app settings as JSON in the Tauri app config directory.
+- Store app settings as JSON in the Tauri app config directory, or in the
+  portable data directory when portable mode is enabled.
 - Provide defaults when no settings file exists.
 - Normalize and validate user-provided settings before saving.
 - Expose Tauri commands for reading, saving, and resetting settings.
@@ -60,11 +61,31 @@ SQLite database path:
 ```text
 CODEX_USAGE_MONITOR_DB_PATH env
   -> settings.database_path_override
+  -> portable data dir/codex-usage-monitor.sqlite3 when executable sibling portable.json exists
   -> Tauri app data dir/codex-usage-monitor.sqlite3
 ```
 
 Environment variables stay highest priority so local development and tests can
 override paths without rewriting user settings.
+
+Settings path:
+
+```text
+executable sibling portable.json exists
+  -> executable sibling data/settings.json
+  -> otherwise Tauri app config dir/settings.json
+```
+
+Report exports use the same default data root as SQLite:
+
+```text
+portable data dir/exports
+  -> otherwise Tauri app data dir/exports
+```
+
+The portable marker is intentionally a file next to the executable, not a saved
+setting. That lets a packaged folder opt into portable behavior before any
+settings file exists.
 
 ## Tauri Commands
 
@@ -82,6 +103,8 @@ settings
 settings_path
 effective_codex_auth_path
 effective_database_path
+portable_mode
+portable_data_dir
 ```
 
 ## Current Runtime Integration

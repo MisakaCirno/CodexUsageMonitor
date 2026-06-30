@@ -1,4 +1,6 @@
-use crate::endpoints::{EndpointDefinition, DAILY_WORKSPACE_USAGE, WHAM_USAGE};
+use crate::endpoints::{
+    EndpointDefinition, DAILY_WORKSPACE_USAGE, RATE_LIMIT_RESET_CREDITS, WHAM_USAGE,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -13,10 +15,23 @@ pub struct ParserWarning {
 }
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum ParsedEndpointData {
-    WhamUsage { windows: Vec<ParsedUsageWindow> },
-    DailyWorkspaceUsage { rows: Vec<DailyUsageRow> },
+    WhamUsage {
+        windows: Vec<ParsedUsageWindow>,
+    },
+    DailyWorkspaceUsage {
+        rows: Vec<DailyUsageRow>,
+    },
+    RateLimitResetCredits {
+        available_count: i64,
+        total_earned_count: i64,
+        credits: Vec<ParsedResetCredit>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -75,6 +90,17 @@ pub struct DailyModelTotals {
     pub credits: f64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedResetCredit {
+    pub status: String,
+    pub title: String,
+    pub granted_at: Option<String>,
+    pub granted_at_ms: Option<i64>,
+    pub expires_at: Option<String>,
+    pub expires_at_ms: Option<i64>,
+}
+
 pub fn parse_endpoint(
     endpoint: &EndpointDefinition,
     raw_response: &Value,
@@ -83,6 +109,9 @@ pub fn parse_endpoint(
         key if key == WHAM_USAGE.key => parse_wham_usage(endpoint, raw_response),
         key if key == DAILY_WORKSPACE_USAGE.key => {
             parse_daily_workspace_usage(endpoint, raw_response)
+        }
+        key if key == RATE_LIMIT_RESET_CREDITS.key => {
+            parse_rate_limit_reset_credits(endpoint, raw_response)
         }
         _ => {
             let warning = warning(
@@ -267,6 +296,75 @@ fn parse_daily_workspace_usage(
     )
 }
 
+fn parse_rate_limit_reset_credits(
+    endpoint: &EndpointDefinition,
+    raw_response: &Value,
+) -> (Option<ParsedEndpointData>, Vec<ParserWarning>) {
+    let mut warnings = Vec::new();
+    let Some(root) = raw_response.as_object() else {
+        warnings.push(warning(
+            endpoint,
+            "root_not_object",
+            "Expected reset credits response root to be an object.",
+            Some("$"),
+        ));
+        return (None, warnings);
+    };
+
+    warn_if_missing(endpoint, root, "available_count", "$", &mut warnings);
+    warn_if_missing(endpoint, root, "total_earned_count", "$", &mut warnings);
+    warn_if_missing(endpoint, root, "credits", "$", &mut warnings);
+
+    let mut credits = Vec::new();
+    match root.get("credits").and_then(Value::as_array) {
+        Some(items) => {
+            for (index, value) in items.iter().enumerate() {
+                let path = format!("$.credits[{index}]");
+                let Some(credit) = value.as_object() else {
+                    warnings.push(warning(
+                        endpoint,
+                        "reset_credit_not_object",
+                        "Expected reset credit item to be an object.",
+                        Some(path),
+                    ));
+                    continue;
+                };
+
+                for key in ["status", "title", "granted_at", "expires_at"] {
+                    warn_if_missing(endpoint, credit, key, &path, &mut warnings);
+                }
+
+                let granted_at = optional_string_field(credit, "granted_at");
+                let expires_at = optional_string_field(credit, "expires_at");
+                credits.push(ParsedResetCredit {
+                    status: string_field(credit, "status"),
+                    title: string_field(credit, "title"),
+                    granted_at_ms: parse_rfc3339_ms(granted_at.as_deref()),
+                    granted_at,
+                    expires_at_ms: parse_rfc3339_ms(expires_at.as_deref()),
+                    expires_at,
+                });
+            }
+        }
+        None if root.contains_key("credits") => warnings.push(warning(
+            endpoint,
+            "credits_not_array",
+            "Expected credits to be an array.",
+            Some("$.credits"),
+        )),
+        None => {}
+    }
+
+    (
+        Some(ParsedEndpointData::RateLimitResetCredits {
+            available_count: number_i64(root.get("available_count")).unwrap_or_default(),
+            total_earned_count: number_i64(root.get("total_earned_count")).unwrap_or_default(),
+            credits,
+        }),
+        warnings,
+    )
+}
+
 fn parse_client_rows(
     endpoint: &EndpointDefinition,
     value: Option<&Value>,
@@ -415,6 +513,13 @@ fn string_field(record: &Map<String, Value>, key: &str) -> String {
         .to_string()
 }
 
+fn optional_string_field(record: &Map<String, Value>, key: &str) -> Option<String> {
+    record
+        .get(key)
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+}
+
 fn number_i64(value: Option<&Value>) -> Option<i64> {
     match value {
         Some(Value::Number(number)) => number
@@ -440,6 +545,14 @@ fn epoch_to_ms(value: Option<i64>) -> Option<i64> {
         } else {
             epoch
         }
+    })
+}
+
+fn parse_rfc3339_ms(value: Option<&str>) -> Option<i64> {
+    value.and_then(|text| {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|datetime| datetime.timestamp_millis())
     })
 }
 
@@ -559,6 +672,60 @@ mod tests {
         assert_eq!(rows[0].totals.text_total_tokens, 175);
         assert_eq!(rows[0].clients[0].client_id, "codex");
         assert_eq!(rows[0].models[0].model, "gpt-5.5");
+    }
+
+    #[test]
+    fn parses_rate_limit_reset_credits_without_private_identifiers() {
+        let raw = json!({
+            "credits": [{
+                "id": "hidden-id",
+                "reset_type": "full",
+                "status": "available",
+                "granted_at": "2026-06-26T15:54:54Z",
+                "expires_at": "2026-07-26T15:54:54Z",
+                "profile_image_url": "https://example.invalid/avatar.png",
+                "profile_user_id": "hidden-user",
+                "title": "Full reset (Weekly + 5 hr)",
+                "description": "Hidden in parsed data"
+            }],
+            "available_count": 1,
+            "total_earned_count": 0
+        });
+
+        let (parsed, warnings) = parse_endpoint(&RATE_LIMIT_RESET_CREDITS, &raw);
+        assert!(warnings.is_empty());
+        let Some(ParsedEndpointData::RateLimitResetCredits {
+            available_count,
+            total_earned_count,
+            credits,
+        }) = parsed
+        else {
+            panic!("expected reset credits parsed data");
+        };
+
+        assert_eq!(available_count, 1);
+        assert_eq!(total_earned_count, 0);
+        assert_eq!(credits.len(), 1);
+        assert_eq!(credits[0].status, "available");
+        assert_eq!(credits[0].title, "Full reset (Weekly + 5 hr)");
+        assert!(credits[0].granted_at_ms.is_some());
+        assert!(credits[0].expires_at_ms > credits[0].granted_at_ms);
+    }
+
+    #[test]
+    fn serializes_reset_credit_counts_as_camel_case() {
+        let parsed = ParsedEndpointData::RateLimitResetCredits {
+            available_count: 1,
+            total_earned_count: 0,
+            credits: Vec::new(),
+        };
+
+        let value = serde_json::to_value(parsed).expect("parsed data serializes");
+        assert_eq!(value["kind"], "rate_limit_reset_credits");
+        assert_eq!(value["availableCount"], 1);
+        assert_eq!(value["totalEarnedCount"], 0);
+        assert!(value.get("available_count").is_none());
+        assert!(value.get("total_earned_count").is_none());
     }
 
     #[test]

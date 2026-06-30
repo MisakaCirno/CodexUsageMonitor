@@ -1,7 +1,7 @@
 # Storage Diagnostics
 
 Storage Diagnostics exposes read-only maintenance facts about the local SQLite
-history database. It is meant for long-running desktop installs where file
+history database. It is meant for long-running portable desktop runs where file
 growth, raw response storage, and schema health need to be visible without
 opening the database manually.
 
@@ -53,4 +53,3 @@ latest_collection_run_started_at_ms
 The Settings view renders diagnostics under the resolved path and price profile
 section. This keeps operational details near the database path override and
 history retention setting.
-

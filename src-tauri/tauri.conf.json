@@ -17,7 +17,8 @@
         "width": 1040,
         "height": 720,
         "minWidth": 820,
-        "minHeight": 560
+        "minHeight": 560,
+        "visible": false
       }
     ],
     "security": {
@@ -26,8 +27,7 @@
     }
   },
   "bundle": {
-    "active": true,
-    "targets": "all",
+    "active": false,
     "icon": [
       "icons/icon.ico"
     ]

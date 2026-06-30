@@ -54,14 +54,29 @@ pub const DAILY_WORKSPACE_USAGE: EndpointDefinition = EndpointDefinition {
     purpose: "Daily workspace totals, client breakdown, and model activity.",
 };
 
+pub const RATE_LIMIT_RESET_CREDITS: EndpointDefinition = EndpointDefinition {
+    key: "rate_limit_reset_credits",
+    method: HttpMethod::Get,
+    url: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
+    auth_required: true,
+    timeout_seconds: 20,
+    parser: ParserDefinition {
+        name: "rate_limit_reset_credits",
+        version: 1,
+    },
+    purpose: "Reset-card count, status, grant time, and expiry time.",
+};
+
 pub const CORE_ENDPOINTS: [EndpointDefinition; 2] = [WHAM_USAGE, DAILY_WORKSPACE_USAGE];
+const ALL_ENDPOINTS: [EndpointDefinition; 3] =
+    [WHAM_USAGE, DAILY_WORKSPACE_USAGE, RATE_LIMIT_RESET_CREDITS];
 
 pub fn core_endpoints() -> &'static [EndpointDefinition] {
     &CORE_ENDPOINTS
 }
 
 pub fn endpoint_by_key(key: &str) -> Option<&'static EndpointDefinition> {
-    CORE_ENDPOINTS.iter().find(|endpoint| endpoint.key == key)
+    ALL_ENDPOINTS.iter().find(|endpoint| endpoint.key == key)
 }
 
 #[cfg(test)]
@@ -79,6 +94,12 @@ mod tests {
         assert_eq!(endpoints[1].key, "daily_workspace_usage");
         assert_eq!(endpoints[1].parser.name, "daily_workspace_usage");
         assert_eq!(endpoints[1].parser.version, 1);
+        assert_eq!(RATE_LIMIT_RESET_CREDITS.key, "rate_limit_reset_credits");
+        assert_eq!(
+            RATE_LIMIT_RESET_CREDITS.parser.name,
+            "rate_limit_reset_credits"
+        );
+        assert_eq!(RATE_LIMIT_RESET_CREDITS.parser.version, 1);
     }
 
     #[test]
@@ -86,6 +107,10 @@ mod tests {
         assert_eq!(
             endpoint_by_key("wham_usage").map(|endpoint| endpoint.url),
             Some(WHAM_USAGE.url)
+        );
+        assert_eq!(
+            endpoint_by_key("rate_limit_reset_credits").map(|endpoint| endpoint.url),
+            Some(RATE_LIMIT_RESET_CREDITS.url)
         );
         assert!(endpoint_by_key("unknown").is_none());
     }

@@ -9,6 +9,8 @@ use crate::storage;
 
 pub const SETTINGS_SCHEMA_VERSION: u16 = 3;
 pub const DEFAULT_SETTINGS_FILE_NAME: &str = "settings.json";
+pub const PORTABLE_MARKER_FILE_NAME: &str = "portable.json";
+pub const PORTABLE_DATA_DIR_NAME: &str = "data";
 const CODEX_AUTH_PATH_ENV: &str = "CODEX_AUTH_PATH";
 const CODEX_HOME_ENV: &str = "CODEX_HOME";
 const DATABASE_PATH_ENV: &str = "CODEX_USAGE_MONITOR_DB_PATH";
@@ -68,6 +70,8 @@ pub struct SettingsState {
     pub settings_path: String,
     pub effective_codex_auth_path: String,
     pub effective_database_path: String,
+    pub portable_mode: bool,
+    pub portable_data_dir: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -149,6 +153,10 @@ pub fn settings_state(app: &tauri::AppHandle) -> Result<SettingsState, String> {
 }
 
 pub fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if let Some(path) = portable_data_dir() {
+        return Ok(path.join(DEFAULT_SETTINGS_FILE_NAME));
+    }
+
     app.path()
         .app_config_dir()
         .map(|path| path.join(DEFAULT_SETTINGS_FILE_NAME))
@@ -162,7 +170,8 @@ pub fn load_settings_file(path: &Path) -> Result<AppSettings, String> {
 
     let content = fs::read_to_string(path)
         .map_err(|error| format!("Failed to read settings '{}': {error}", path.display()))?;
-    let settings = serde_json::from_str::<AppSettings>(&content)
+    let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
+    let settings = serde_json::from_str::<AppSettings>(content)
         .map_err(|error| format!("Failed to parse settings '{}': {error}", path.display()))?;
 
     Ok(normalize_settings(settings))
@@ -209,10 +218,21 @@ pub fn resolve_database_path(
         return Ok(path);
     }
 
+    default_data_dir(app).map(|path| path.join(storage::DEFAULT_DATABASE_FILE_NAME))
+}
+
+pub fn default_data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    if let Some(path) = portable_data_dir() {
+        return Ok(path);
+    }
+
     app.path()
         .app_data_dir()
-        .map(|path| path.join(storage::DEFAULT_DATABASE_FILE_NAME))
         .map_err(|error| format!("Failed to resolve app data directory: {error}"))
+}
+
+pub fn default_export_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    default_data_dir(app).map(|path| path.join("exports"))
 }
 
 pub fn default_codex_auth_path() -> PathBuf {
@@ -230,6 +250,7 @@ fn settings_state_from_settings(
     app: &tauri::AppHandle,
     settings: AppSettings,
 ) -> Result<SettingsState, String> {
+    let portable_data_dir = portable_data_dir();
     let settings_path = settings_path(app)?;
     let effective_codex_auth_path = resolve_codex_auth_path(&settings);
     let effective_database_path = resolve_database_path(app, &settings)?;
@@ -239,6 +260,8 @@ fn settings_state_from_settings(
         settings_path: settings_path.display().to_string(),
         effective_codex_auth_path: effective_codex_auth_path.display().to_string(),
         effective_database_path: effective_database_path.display().to_string(),
+        portable_mode: portable_data_dir.is_some(),
+        portable_data_dir: portable_data_dir.map(|path| path.display().to_string()),
     })
 }
 
@@ -337,6 +360,45 @@ fn non_empty_path(path: &Option<String>) -> Option<PathBuf> {
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
+}
+
+fn portable_data_dir() -> Option<PathBuf> {
+    candidate_executable_paths()
+        .into_iter()
+        .find_map(|path| portable_data_dir_from_exe(&path))
+}
+
+fn portable_data_dir_from_exe(exe_path: &Path) -> Option<PathBuf> {
+    let exe_dir = exe_path.parent()?;
+    if exe_dir.join(PORTABLE_MARKER_FILE_NAME).is_file() {
+        Some(exe_dir.join(PORTABLE_DATA_DIR_NAME))
+    } else {
+        None
+    }
+}
+
+fn candidate_executable_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(path) = env::current_exe() {
+        paths.push(path);
+    }
+    if let Some(path) = env::args_os().next().map(PathBuf::from) {
+        let path = absolute_arg_path(path);
+        if !paths.iter().any(|existing| existing == &path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+fn absolute_arg_path(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else {
+        env::current_dir()
+            .map(|current_dir| current_dir.join(&path))
+            .unwrap_or(path)
+    }
 }
 
 fn default_price_profiles() -> Vec<PriceProfileSetting> {
@@ -448,7 +510,58 @@ mod tests {
         let _ = fs::remove_file(path);
     }
 
+    #[test]
+    fn loads_settings_with_utf8_bom() {
+        let path = temp_settings_path("settings-with-bom.json");
+        fs::write(&path, "\u{feff}{\"startMinimizedToTray\":true}").expect("write settings");
+
+        let settings = load_settings_file(&path).expect("load settings");
+
+        assert!(settings.start_minimized_to_tray);
+
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn portable_data_dir_requires_marker_file() {
+        let dir = temp_test_dir("portable-no-marker");
+        let exe_path = dir.join("codex-usage-monitor.exe");
+
+        let portable_dir = portable_data_dir_from_exe(&exe_path);
+
+        assert!(portable_dir.is_none());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn portable_data_dir_uses_data_sibling_when_marker_exists() {
+        let dir = temp_test_dir("portable-marker");
+        let exe_path = dir.join("codex-usage-monitor.exe");
+        fs::write(
+            dir.join(PORTABLE_MARKER_FILE_NAME),
+            "{ \"portable\": true }",
+        )
+        .expect("write marker");
+
+        let portable_dir = portable_data_dir_from_exe(&exe_path).expect("portable data dir");
+
+        assert_eq!(portable_dir, dir.join(PORTABLE_DATA_DIR_NAME));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
     fn temp_settings_path(file_name: &str) -> PathBuf {
         env::temp_dir().join(file_name)
+    }
+
+    fn temp_test_dir(name: &str) -> PathBuf {
+        let path = env::temp_dir().join(format!(
+            "codex-usage-monitor-settings-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp test dir");
+        path
     }
 }

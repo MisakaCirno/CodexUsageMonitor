@@ -23,7 +23,6 @@ import {
   renderRankList,
   renderStatusPill,
   sourceBadge,
-  summaryCard
 } from "./components";
 import {
   clampPercent,
@@ -70,6 +69,7 @@ import type {
   ModelRow,
   NotificationStatus,
   ParsedEndpointData,
+  ParsedResetCredit,
   ParserWarningRecord,
   PriceProfileSetting,
   QuotaDepletionProjection,
@@ -100,6 +100,7 @@ import "./styles.css";
 
 const DEFAULT_VIEW: ViewKey = "overview";
 const DEFAULT_LOCALE: LocaleCode = "zh-CN";
+const DAY_MS = 24 * 60 * 60 * 1000;
 const REPORT_DAILY_CHART_ID = "report-daily-token-chart";
 const OVERVIEW_QUOTA_WINDOW_CHART_ID = "overview-quota-window-combined-chart";
 const VIEW_DEFINITIONS: ViewDefinition[] = [
@@ -127,7 +128,7 @@ const TRANSLATIONS: Record<LocaleCode, Record<TranslationKey, string>> = {
 const SETTING_TOOLTIPS = {
   locale: "界面语言。当前先用于顶层导航和后续多语言迁移的基础配置；未迁移的文案会继续显示中文。",
   codexAuthPathOverride: "Codex OAuth auth.json 的自定义路径。留空时按 CODEX_AUTH_PATH、CODEX_HOME/auth.json、~/.codex/auth.json 的顺序自动解析。",
-  databasePathOverride: "SQLite 历史数据库的自定义路径。留空时使用 Tauri app data 目录；长期监测建议放在稳定且可写的位置。",
+  databasePathOverride: "SQLite 历史数据库的自定义路径。留空时优先使用便携 data 目录；非便携运行时使用 Tauri app data 目录。",
   launchOnStartup: "登录 Windows 后自动启动本工具。保存设置时会同步系统自启动项。",
   startMinimizedToTray: "应用启动后不显示主窗口，直接常驻托盘，适合长期后台监测。",
   autoRefreshEnabled: "启用自动定时采集。开启后调度器会按刷新间隔请求 Codex usage 接口并写入本地历史数据库。",
@@ -180,14 +181,25 @@ app.innerHTML = `
 
     <section id="overview-view" class="view-panel active">
       <section id="overview-guidance" class="guidance-stack"></section>
-      <section id="mvp-summary" class="mvp-summary-grid"></section>
+
+      <section class="overview-summary-section">
+        <div class="overview-section-title">
+          <div>
+            ${sourceBadge("meta", "Dashboard")}
+            <h2>当前状态</h2>
+            <p>状态、近期消耗、周额度和成本估算</p>
+          </div>
+        </div>
+        <section id="mvp-summary" class="mvp-summary-grid"></section>
+        <section id="reset-credits-list" class="reset-credit-list"></section>
+      </section>
 
       <section class="data-group">
         <div class="group-title">
           <div>
             ${sourceBadge("api", "wham_usage")}
             <h2>当前额度</h2>
-            <p>5h 与 7d 是最需要随时看的额度窗口，首页只保留这组当前状态与趋势。</p>
+            <p>5h 与 7d 窗口的剩余比例、已用比例和重置时间</p>
           </div>
         </div>
 
@@ -195,7 +207,7 @@ app.innerHTML = `
         <article class="panel panel-wide">
           <div class="panel-title">
             <div>
-              <h2>5h / 7d 额度窗口趋势</h2>
+              <h2>额度变化</h2>
               <p id="overview-window-subtitle">等待 wham_usage 历史</p>
             </div>
             <div class="panel-meta">
@@ -374,7 +386,7 @@ app.innerHTML = `
           <div class="panel-title">
             <div>
               <h2>设置</h2>
-              <p>保存到 Tauri app config 目录</p>
+              <p>保存到当前配置路径</p>
             </div>
             ${sourceBadge("meta", "SettingsStore")}
           </div>
@@ -535,6 +547,7 @@ const refreshButton = document.querySelector<HTMLButtonElement>("#refresh")!;
 const refreshStatusNode = document.querySelector<HTMLElement>("#refresh-status")!;
 const overviewGuidanceNode = document.querySelector<HTMLElement>("#overview-guidance")!;
 const mvpSummaryNode = document.querySelector<HTMLElement>("#mvp-summary")!;
+const resetCreditsListNode = document.querySelector<HTMLElement>("#reset-credits-list")!;
 const endpointHealthNode = document.querySelector<HTMLElement>("#endpoint-health")!;
 const quotaSectionNode = document.querySelector<HTMLElement>("#quota-section")!;
 const overviewWindowSubtitleNode = document.querySelector<HTMLElement>("#overview-window-subtitle")!;
@@ -1143,7 +1156,7 @@ async function runSchedulerNow(): Promise<void> {
 function setLoading(loading: boolean): void {
   refreshButton.disabled = loading;
   refreshButton.textContent = loading ? "刷新中..." : "刷新";
-  refreshStatusNode.textContent = loading ? "正在请求两个接口" : "就绪";
+  refreshStatusNode.textContent = loading ? "正在刷新看板" : "就绪";
 }
 
 function setReportBusy(busy: boolean, status?: string): void {
@@ -1163,7 +1176,8 @@ function renderDashboard(result: DashboardResult): void {
       : "未缓存";
   refreshStatusNode.textContent = `${formatDateTime(result.queriedAt)} · ${result.success ? "请求成功" : "部分失败"} · ${storageStatus}`;
   overviewGuidanceNode.innerHTML = renderDashboardGuidance(result);
-  mvpSummaryNode.innerHTML = renderMvpSummary(result, quotaWindows);
+  mvpSummaryNode.innerHTML = renderMvpSummary(result);
+  resetCreditsListNode.innerHTML = renderResetCreditsList(result.resetCredits);
   endpointHealthNode.innerHTML = renderEndpointHealth(result);
   quotaSectionNode.innerHTML = quotaWindows.length
     ? quotaWindows.map((window) => renderQuotaCard(window)).join("")
@@ -1434,6 +1448,14 @@ function renderSettingsDetail(state: SettingsState, storageStatus: StorageMainte
   return `
     <dl class="settings-detail-list">
       <div>
+        <dt>portable_mode</dt>
+        <dd>${state.portableMode ? "enabled" : "disabled"}</dd>
+      </div>
+      <div>
+        <dt>portable_data_dir</dt>
+        <dd>${escapeHtml(state.portableDataDir ?? "-")}</dd>
+      </div>
+      <div>
         <dt>settings_path</dt>
         <dd>${escapeHtml(state.settingsPath)}</dd>
       </div>
@@ -1596,66 +1618,248 @@ function renderNotificationStatus(status: NotificationStatus): void {
   `;
 }
 
-function renderMvpSummary(result: DashboardResult, quotaWindows: QuotaWindow[]): string {
-  const primaryWindow = quotaWindows.find((window) => window.key === "primary") ?? quotaWindows[0];
-  const secondaryWindow = quotaWindows.find((window) => window.key === "secondary") ?? quotaWindows[1];
-  const nextResetWindow = quotaWindows
-    .filter((window) => window.resetAtMs !== null)
-    .sort((left, right) => (left.resetAtMs ?? 0) - (right.resetAtMs ?? 0))[0];
+function renderMvpSummary(result: DashboardResult): string {
+  const recentTotals = result.derivedMetrics.recentTotals;
+  const weeklyEstimate = result.derivedMetrics.usageEstimate.weeklyTokenQuota
+    ?? result.derivedMetrics.remaining.weeklyEstimate;
+  const activeCost = result.derivedMetrics.usageEstimate.activeApiEquivalentCost;
+  const resetCreditsOverview = resetCreditsMetric(result.resetCredits);
+  const alertCount = result.derivedMetrics.usageEstimate.alerts.length;
+  const warningCount = result.derivedMetrics.usageEstimate.warnings.length;
   const storageValue = result.storageError
     ? "缓存失败"
     : result.snapshot
       ? "已缓存"
       : "未缓存";
-  const storageDetail = result.storageError
-    ? result.storageError
-    : result.snapshot
-      ? `${result.snapshot.endpointSampleCount} samples · ${result.snapshot.id}`
-      : "本次没有写入 snapshot";
+  const endpointText = `${endpointOkCount(result)}/2 core endpoints`;
+  const statusTone = overviewStatusTone(result, alertCount);
+  const statusValue = result.credentialStatus !== "valid"
+    ? "凭据异常"
+    : alertCount > 0
+      ? `${formatNumber(alertCount)} 条提醒`
+      : result.success && !result.storageError
+        ? "正常"
+        : "需处理";
+  const weeklyRemaining = weeklyEstimate ? Math.max(0, 100 - weeklyEstimate.usedPercent) : null;
 
-  return [
-    summaryCard(
-      "meta",
-      "采集状态",
-      result.success ? "正常" : "需处理",
-      `${result.credentialStatus} · ${result.usage.ok && result.dailyWorkspace.ok ? "2/2 endpoints" : "接口异常"}`,
-      result.success ? "ok" : "warning"
+  const cards = [
+    overviewMetricCard(
+      "状态",
+      statusValue,
+      `${endpointText} · ${storageValue}${warningCount ? ` · ${formatNumber(warningCount)} warnings` : ""}`,
+      statusTone
     ),
-    summaryCard(
-      "estimate",
-      primaryWindow?.label ?? "5h 余量",
-      formatNullablePercent(quotaRemainingPercent(primaryWindow)),
-      primaryWindow
-        ? `${primaryWindow.label} · 已用 ${formatNullablePercent(primaryWindow.usedPercent)}`
-        : "等待 wham_usage",
-      quotaRemainingPercent(primaryWindow) === null ? "neutral" : "ok"
+    overviewMetricCard(
+      `最近 ${formatNumber(result.derivedMetrics.recentWindowDays)} 天`,
+      formatCompact(recentTotals.totalTokens),
+      `${formatCompact(recentTotals.turns)} turns · ${formatCompact(recentTotals.threads)} threads`,
+      recentTotals.totalTokens > 0 ? "ok" : "neutral"
     ),
-    summaryCard(
-      "estimate",
-      secondaryWindow?.label ?? "7d 余量",
-      formatNullablePercent(quotaRemainingPercent(secondaryWindow)),
-      secondaryWindow
-        ? `${secondaryWindow.label} · 已用 ${formatNullablePercent(secondaryWindow.usedPercent)}`
-        : "等待 wham_usage",
-      quotaRemainingPercent(secondaryWindow) === null ? "neutral" : "ok"
+    overviewMetricCard(
+      "周额度估算",
+      formatNullablePercent(weeklyRemaining),
+      weeklyEstimate
+        ? `${formatNullableCompact(weeklyEstimate.remainingTokens)} tokens · ${weeklyEstimate.confidence}`
+        : "等待更多 daily rows",
+      weeklyRemaining === null ? "neutral" : weeklyRemaining <= 20 ? "warning" : "ok"
     ),
-    summaryCard(
-      "api",
-      "下次重置",
-      nextResetWindow ? formatDurationSeconds(nextResetWindow.resetAfterSeconds) : "-",
-      nextResetWindow
-        ? `${nextResetWindow.label} · ${formatDateTime(nextResetWindow.resetAtMs)}`
-        : "等待 reset_at",
-      nextResetWindow ? "ok" : "neutral"
-    ),
-    summaryCard(
-      "meta",
-      "本地缓存",
-      storageValue,
-      storageDetail,
-      result.storageError ? "error" : result.snapshot ? "ok" : "neutral"
+    overviewMetricCard(
+      "API 等价成本",
+      activeCost ? formatCurrency(activeCost.total) : "-",
+      activeCost
+        ? `${activeCost.label} · ${result.derivedMetrics.usageEstimate.confidence}`
+        : "等待成本估算",
+      activeCost ? "ok" : "neutral"
     )
-  ].join("");
+  ];
+
+  if (resetCreditsOverview) {
+    cards.push(overviewMetricCard(
+      "重置卡",
+      resetCreditsOverview.value,
+      resetCreditsOverview.detail,
+      resetCreditsOverview.tone
+    ));
+  }
+
+  return cards.join("");
+}
+
+function endpointOkCount(result: DashboardResult): number {
+  return [result.usage, result.dailyWorkspace].filter((endpoint) => endpoint.ok).length;
+}
+
+function overviewStatusTone(
+  result: DashboardResult,
+  alertCount: number
+): "ok" | "warning" | "error" | "neutral" {
+  if (result.credentialStatus !== "valid") return "error";
+  if (result.storageError) return "warning";
+  if (!result.success) return "warning";
+  if (alertCount > 0) return "warning";
+  return "ok";
+}
+
+function resetCreditsMetric(
+  endpoint: EndpointResult
+): { value: string; detail: string; tone: "ok" | "warning" | "error" | "neutral" } | null {
+  if (!endpoint.ok) {
+    return null;
+  }
+
+  const parsed = endpoint.parsedResponse;
+  if (!parsed || parsed.kind !== "rate_limit_reset_credits") {
+    return null;
+  }
+
+  const availableCount = safeCount(parsed.availableCount);
+  if (availableCount <= 0) {
+    return null;
+  }
+
+  const availableCredits = parsed.credits.filter(
+    (credit) => credit.status.toLowerCase() === "available"
+  );
+  const displayCredits = availableCredits.length ? availableCredits : parsed.credits;
+  const nearestExpiry = nearestResetCreditExpiry(displayCredits);
+  const title = nearestExpiry?.title || displayCredits[0]?.title || "可用重置卡";
+  const expiresAtMs = nearestExpiry?.expiresAtMs ?? null;
+  const expiryText = expiresAtMs ? formatDateTime(expiresAtMs) : "到期未知";
+  const daysUntilExpiry = expiresAtMs ? (expiresAtMs - Date.now()) / DAY_MS : null;
+  const tone = daysUntilExpiry === null
+    ? "ok"
+    : daysUntilExpiry < 0
+      ? "error"
+      : daysUntilExpiry <= 3
+        ? "warning"
+        : "ok";
+
+  return {
+    value: `${formatNumber(availableCount)} 张`,
+    detail: `${title} · 到期 ${expiryText}`,
+    tone
+  };
+}
+
+function renderResetCreditsList(endpoint: EndpointResult): string {
+  if (!endpoint.ok) return "";
+  const parsed = endpoint.parsedResponse;
+  if (!parsed || parsed.kind !== "rate_limit_reset_credits") return "";
+  if (safeCount(parsed.availableCount) <= 0) return "";
+  if (parsed.credits.length <= 1) return "";
+
+  const availableCount = safeCount(parsed.availableCount);
+  const sortedCredits = [...parsed.credits].sort(compareResetCredits);
+
+  return `
+    <div class="reset-credit-list-title">
+      ${sourceBadge("api", "Reset")}
+      <strong>重置卡明细</strong>
+      <span>${escapeHtml(`${formatNumber(availableCount)} 可用 · ${formatNumber(sortedCredits.length)} 张`)}</span>
+    </div>
+    <div class="reset-credit-items">
+      ${sortedCredits.map(renderResetCreditItem).join("")}
+    </div>
+  `;
+}
+
+function renderResetCreditItem(credit: ParsedResetCredit): string {
+  const tone = resetCreditTone(credit);
+  const expiresIn = resetCreditExpiryDistance(credit.expiresAtMs);
+
+  return `
+    <article class="reset-credit-item ${tone}">
+      <header>
+        <strong>${escapeHtml(credit.title || "Codex reset")}</strong>
+        <span class="reset-credit-status">${escapeHtml(formatResetCreditStatus(credit.status))}</span>
+      </header>
+      <dl>
+        <div>
+          <dt>获得</dt>
+          <dd>${escapeHtml(formatFullDateTime(credit.grantedAtMs))}</dd>
+        </div>
+        <div>
+          <dt>到期</dt>
+          <dd>${escapeHtml(formatFullDateTime(credit.expiresAtMs))}</dd>
+        </div>
+        <div>
+          <dt>距到期</dt>
+          <dd>${escapeHtml(expiresIn)}</dd>
+        </div>
+        <div>
+          <dt>状态</dt>
+          <dd>${escapeHtml(credit.status || "-")}</dd>
+        </div>
+      </dl>
+    </article>
+  `;
+}
+
+function compareResetCredits(left: ParsedResetCredit, right: ParsedResetCredit): number {
+  const leftAvailable = left.status.toLowerCase() === "available" ? 0 : 1;
+  const rightAvailable = right.status.toLowerCase() === "available" ? 0 : 1;
+  if (leftAvailable !== rightAvailable) return leftAvailable - rightAvailable;
+
+  const leftExpiry = left.expiresAtMs ?? Number.MAX_SAFE_INTEGER;
+  const rightExpiry = right.expiresAtMs ?? Number.MAX_SAFE_INTEGER;
+  return leftExpiry - rightExpiry;
+}
+
+function nearestResetCreditExpiry(credits: ParsedResetCredit[]): ParsedResetCredit | undefined {
+  return credits
+    .filter((credit) => credit.expiresAtMs !== null)
+    .sort((left, right) => (left.expiresAtMs ?? 0) - (right.expiresAtMs ?? 0))[0];
+}
+
+function resetCreditTone(credit: ParsedResetCredit): "ok" | "warning" | "error" | "neutral" {
+  const status = credit.status.toLowerCase();
+  if (status === "expired") return "error";
+  if (status !== "available") return "neutral";
+
+  if (!credit.expiresAtMs) return "ok";
+  const daysUntilExpiry = (credit.expiresAtMs - Date.now()) / DAY_MS;
+  if (daysUntilExpiry < 0) return "error";
+  if (daysUntilExpiry <= 3) return "warning";
+  return "ok";
+}
+
+function resetCreditExpiryDistance(expiresAtMs: number | null): string {
+  if (!expiresAtMs) return "-";
+  const daysUntilExpiry = (expiresAtMs - Date.now()) / DAY_MS;
+  if (daysUntilExpiry < 0) return "已过期";
+  return formatDays(daysUntilExpiry);
+}
+
+function formatResetCreditStatus(status: string): string {
+  switch (status.toLowerCase()) {
+    case "available":
+      return "可用";
+    case "redeemed":
+      return "已使用";
+    case "expired":
+      return "已过期";
+    default:
+      return status || "-";
+  }
+}
+
+function safeCount(value: number | null | undefined): number {
+  return Number.isFinite(value) ? Math.max(0, Math.round(value ?? 0)) : 0;
+}
+
+function overviewMetricCard(
+  label: string,
+  value: string,
+  detail: string,
+  tone: "ok" | "warning" | "error" | "neutral"
+): string {
+  return `
+    <article class="overview-metric-card ${tone}">
+      <span>${escapeHtml(label)}</span>
+      <strong>${escapeHtml(value)}</strong>
+      <em>${escapeHtml(detail)}</em>
+    </article>
+  `;
 }
 
 function quotaRemainingPercent(window: QuotaWindow | undefined): number | null {
@@ -1761,16 +1965,18 @@ function renderEndpointMeta(endpoint: EndpointResult): string {
 
 function renderQuotaCard(window: QuotaWindow): string {
   const used = clampPercent(window.usedPercent);
+  const remaining = quotaRemainingPercent(window);
+  const tone = quotaTone(remaining);
 
   return `
-    <article class="quota-card">
+    <article class="quota-card ${tone}">
       <div class="quota-copy">
         <div class="card-title-row">
           ${sourceBadge("api", "API")}
           <span>${escapeHtml(window.label)}</span>
         </div>
-        <strong>${formatNullablePercent(used)}</strong>
-        <p>字段 used_percent · ${escapeHtml(formatWindowSeconds(window.windowSeconds))}</p>
+        <strong>${formatNullablePercent(remaining)}</strong>
+        <p>剩余 · 已用 ${escapeHtml(formatNullablePercent(used))}</p>
       </div>
       <div class="gauge" style="--value: ${used ?? 0}">
         <div>
@@ -1780,20 +1986,27 @@ function renderQuotaCard(window: QuotaWindow): string {
       </div>
       <dl class="quota-meta">
         <div>
-          <dt>limit_window_seconds</dt>
+          <dt>窗口</dt>
           <dd>${escapeHtml(formatWindowSeconds(window.windowSeconds))}</dd>
         </div>
         <div>
-          <dt>reset_at</dt>
+          <dt>重置时间</dt>
           <dd>${escapeHtml(formatDateTime(window.resetAtMs))}</dd>
         </div>
         <div>
-          <dt>reset_after_seconds</dt>
+          <dt>距重置</dt>
           <dd>${escapeHtml(formatDurationSeconds(window.resetAfterSeconds))}</dd>
         </div>
       </dl>
     </article>
   `;
+}
+
+function quotaTone(remaining: number | null): "ok" | "warning" | "error" | "neutral" {
+  if (remaining === null) return "neutral";
+  if (remaining <= 10) return "error";
+  if (remaining <= 25) return "warning";
+  return "ok";
 }
 
 function renderDailyFieldMetrics(latest: DailyRow | undefined): string {
@@ -2462,6 +2675,7 @@ function renderFatalError(error: unknown): void {
     [{ label: "打开设置", view: "settings" }]
   );
   mvpSummaryNode.innerHTML = "";
+  resetCreditsListNode.innerHTML = "";
   endpointHealthNode.innerHTML = "";
   quotaSectionNode.innerHTML = "";
   reportSummaryNode.innerHTML = "";

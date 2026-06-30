@@ -19,7 +19,7 @@ mod trends;
 
 use api_client::{CodexUsageResult, EndpointResult};
 use credentials::{CodexCredentials, CredentialStatus};
-use endpoints::{core_endpoints, DAILY_WORKSPACE_USAGE, WHAM_USAGE};
+use endpoints::{core_endpoints, DAILY_WORKSPACE_USAGE, RATE_LIMIT_RESET_CREDITS, WHAM_USAGE};
 use metrics::{
     DerivedDashboardMetrics, MetricConfig, PriceProfileConfig, UsageAlertConfig, WeeklyQuotaConfig,
 };
@@ -40,6 +40,7 @@ struct CodexDashboardResult {
     last_refresh: Option<String>,
     usage: EndpointResult,
     daily_workspace: EndpointResult,
+    reset_credits: EndpointResult,
     derived_metrics: DerivedDashboardMetrics,
     snapshot: Option<storage::StoredSnapshotInfo>,
     storage_error: Option<String>,
@@ -65,9 +66,17 @@ pub fn run() {
         .manage(tray::TrayUsageState::default())
         .setup(|app| {
             tray::setup(app)?;
-            if let Ok(app_settings) = settings::load_settings(app.handle()) {
-                let _ = startup::sync_autostart(app.handle(), &app_settings);
-                startup::hide_initial_window_if_needed(app.handle(), &app_settings);
+            match settings::load_settings(app.handle()) {
+                Ok(app_settings) => {
+                    let _ = startup::sync_autostart(app.handle(), &app_settings);
+                    startup::apply_initial_window_visibility(app.handle(), &app_settings);
+                }
+                Err(_) => {
+                    startup::apply_initial_window_visibility(
+                        app.handle(),
+                        &settings::AppSettings::default(),
+                    );
+                }
             }
             let scheduler_state = app.state::<scheduler::SchedulerState>().inner().clone();
             scheduler::recover_unfinished_runs(app.handle(), &scheduler_state);
@@ -329,11 +338,7 @@ fn save_usage_report_export(
     )?;
     let usage_trends =
         trends::build_usage_trends(&report.daily_totals, &report.latest_usage_windows, now_ms());
-    let export_dir = app
-        .path()
-        .app_data_dir()
-        .map(|path| path.join("exports"))
-        .map_err(|error| format!("Failed to resolve report export directory: {error}"))?;
+    let export_dir = settings::default_export_dir(&app)?;
 
     report_export::save_usage_report_export_with_trends(
         &report,
@@ -404,6 +409,10 @@ pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardR
                     &DAILY_WORKSPACE_USAGE,
                     credentials.message.clone(),
                 ),
+                api_client::empty_endpoint_result(
+                    &RATE_LIMIT_RESET_CREDITS,
+                    credentials.message.clone(),
+                ),
                 credentials.message.clone(),
             );
         }
@@ -420,6 +429,10 @@ pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardR
             &credentials,
             api_client::empty_endpoint_result(&WHAM_USAGE, credentials.message.clone()),
             api_client::empty_endpoint_result(&DAILY_WORKSPACE_USAGE, credentials.message.clone()),
+            api_client::empty_endpoint_result(
+                &RATE_LIMIT_RESET_CREDITS,
+                credentials.message.clone(),
+            ),
             credentials.message.clone(),
         );
     }
@@ -434,6 +447,7 @@ pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardR
                 &credentials,
                 api_client::empty_endpoint_result(&WHAM_USAGE, error.clone()),
                 api_client::empty_endpoint_result(&DAILY_WORKSPACE_USAGE, error.clone()),
+                api_client::empty_endpoint_result(&RATE_LIMIT_RESET_CREDITS, error.clone()),
                 error,
             );
         }
@@ -464,8 +478,17 @@ pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardR
         credentials.account_id.as_deref(),
     )
     .await;
+    let mut reset_credits = api_client::query_json_endpoint(
+        &client,
+        &RATE_LIMIT_RESET_CREDITS,
+        token,
+        credentials.account_id.as_deref(),
+    )
+    .await;
+    reset_credits.raw_response = None;
     let credentials = if api_client::endpoint_is_auth_error(&usage)
         || api_client::endpoint_is_auth_error(&daily_workspace)
+        || api_client::endpoint_is_auth_error(&reset_credits)
     {
         CodexCredentials {
             status: CredentialStatus::Expired,
@@ -484,6 +507,7 @@ pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardR
         &credentials,
         usage,
         daily_workspace,
+        reset_credits,
         None,
     )
 }
@@ -567,6 +591,7 @@ fn finalize_dashboard(
     credentials: &CodexCredentials,
     usage: EndpointResult,
     daily_workspace: EndpointResult,
+    reset_credits: EndpointResult,
     error: Option<String>,
 ) -> CodexDashboardResult {
     let metric_config = metric_config(app_settings);
@@ -587,6 +612,7 @@ fn finalize_dashboard(
         last_refresh: credentials.last_refresh.clone(),
         usage,
         daily_workspace,
+        reset_credits,
         derived_metrics,
         snapshot: None,
         storage_error: None,

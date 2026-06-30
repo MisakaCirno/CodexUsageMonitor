@@ -25,13 +25,18 @@ pub fn sync_autostart(
     }
 }
 
-pub fn hide_initial_window_if_needed(app: &tauri::AppHandle, app_settings: &settings::AppSettings) {
-    if !should_start_minimized(app_settings) {
-        return;
-    }
-
+pub fn apply_initial_window_visibility(
+    app: &tauri::AppHandle,
+    app_settings: &settings::AppSettings,
+) {
     if let Some(window) = app.get_webview_window(tray::MAIN_WINDOW_LABEL) {
-        let _ = window.hide();
+        if should_start_minimized(app_settings) {
+            let _ = window.hide();
+        } else {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
     }
 }
 

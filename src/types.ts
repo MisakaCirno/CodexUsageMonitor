@@ -26,7 +26,13 @@ export type ParserWarning = {
 
 export type ParsedEndpointData =
   | { kind: "wham_usage"; windows: ParsedUsageWindow[] }
-  | { kind: "daily_workspace_usage"; rows: ParsedDailyUsageRow[] };
+  | { kind: "daily_workspace_usage"; rows: ParsedDailyUsageRow[] }
+  | {
+      kind: "rate_limit_reset_credits";
+      availableCount: number;
+      totalEarnedCount: number;
+      credits: ParsedResetCredit[];
+    };
 
 export type ParsedUsageWindow = {
   windowKey: string;
@@ -72,6 +78,15 @@ export type ParsedDailyModelTotals = {
   credits: number;
 };
 
+export type ParsedResetCredit = {
+  status: string;
+  title: string;
+  grantedAt: string | null;
+  grantedAtMs: number | null;
+  expiresAt: string | null;
+  expiresAtMs: number | null;
+};
+
 export type DashboardResult = {
   success: boolean;
   queriedAt: number;
@@ -83,6 +98,7 @@ export type DashboardResult = {
   lastRefresh: string | null;
   usage: EndpointResult;
   dailyWorkspace: EndpointResult;
+  resetCredits: EndpointResult;
   derivedMetrics: DerivedDashboardMetrics;
   snapshot: StoredSnapshotInfo | null;
   storageError: string | null;
@@ -562,6 +578,8 @@ export type SettingsState = {
   settingsPath: string;
   effectiveCodexAuthPath: string;
   effectiveDatabasePath: string;
+  portableMode: boolean;
+  portableDataDir: string | null;
 };
 
 export type AppSettings = {
