@@ -6,7 +6,7 @@
 - Method: `GET`
 - Path: `/backend-api/wham/tasks/list`
 - Auth: ChatGPT OAuth bearer token plus `ChatGPT-Account-Id`
-- Source: legacy catalog
+- Source: catalog reference
 - Probe status: HTTP 200, JSON object, 35 bytes
 
 ## Response Shape

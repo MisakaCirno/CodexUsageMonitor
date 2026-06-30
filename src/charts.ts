@@ -12,11 +12,6 @@ import {
   lastItem
 } from "./formatters";
 
-export type DailyChartOptions = {
-  visibleWindowDays?: number;
-  emptyText?: string;
-};
-
 export type DailyChartRow = {
   date: string;
   uncachedInputTokens: number;

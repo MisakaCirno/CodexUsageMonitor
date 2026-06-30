@@ -27,14 +27,14 @@ const endpoints = [
     key: "daily_token_breakdown",
     method: "GET",
     path: "/backend-api/wham/usage/daily-token-usage-breakdown",
-    source: "legacy-catalog",
+    source: "catalog-reference",
     description: "Daily token usage breakdown."
   },
   {
     key: "credit_usage_events",
     method: "GET",
     path: "/backend-api/wham/usage/credit-usage-events",
-    source: "legacy-catalog",
+    source: "catalog-reference",
     description: "Credit usage event list."
   },
   {
@@ -62,14 +62,14 @@ const endpoints = [
     key: "settings_user",
     method: "GET",
     path: "/backend-api/wham/settings/user",
-    source: "legacy-catalog",
+    source: "catalog-reference",
     description: "WHAM user settings."
   },
   {
     key: "tasks_list",
     method: "GET",
     path: "/backend-api/wham/tasks/list",
-    source: "legacy-catalog",
+    source: "catalog-reference",
     description: "WHAM task list."
   },
   {
@@ -82,7 +82,7 @@ const endpoints = [
     headers: {
       originator: "codex-usage-monitor"
     },
-    source: "cc-switch-reference",
+    source: "model-catalog-reference",
     description: "Codex model catalog available for the account."
   }
 ];

@@ -7,7 +7,7 @@
 - Path: `/backend-api/codex/models?client_version=0.1.0`
 - Extra header: `originator: codex-usage-monitor`
 - Auth: ChatGPT OAuth bearer token plus `ChatGPT-Account-Id`
-- Source: CC Switch reference
+- Source: model-catalog reference
 - Probe status: HTTP 200, JSON object, 13 bytes
 
 ## Response Shape
@@ -21,7 +21,8 @@ Top-level fields observed:
 ## What The Data Means
 
 This endpoint is intended to return the Codex model catalog available to the
-account. The response may support several shapes based on the CC Switch parser:
+account. The response may support several shapes based on the model-catalog
+reference:
 
 - `data: [...]`
 - `models: [...]`
@@ -55,5 +56,5 @@ poll frequently; startup, manual refresh, or daily refresh is enough.
 ## Notes
 
 The initial naked GET returned HTTP 400. The request succeeded after adding a
-`client_version` query param and an `originator` header, matching the CC Switch
-request pattern.
+`client_version` query param and an `originator` header, matching the
+model-catalog reference request pattern.

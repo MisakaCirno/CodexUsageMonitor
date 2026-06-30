@@ -1,14 +1,8 @@
-type DatedRow = {
-  date: string;
-};
-
 type ReportRangeLike = {
   fromDate: string | null;
   toDate: string | null;
   topN: number;
 };
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function clampPercent(value: number | null | undefined): number | null {
   if (value === null || value === undefined || !Number.isFinite(value)) return null;
@@ -88,11 +82,6 @@ export function formatFullDateTime(value: number | null): string {
   }).format(new Date(value));
 }
 
-export function formatDateRange(rows: DatedRow[]): string {
-  if (!rows.length) return "-";
-  return `${rows[0].date} - ${rows[rows.length - 1].date}`;
-}
-
 export function formatNullableDateRange(firstDate: string | null, lastDate: string | null): string {
   if (!firstDate || !lastDate) return "-";
   return `${firstDate} - ${lastDate}`;
@@ -127,14 +116,6 @@ export function formatDays(value: number | null | undefined): string {
     return `${Math.max(0, value * 24).toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 小时`;
   }
   return `${value.toLocaleString("zh-CN", { maximumFractionDigits: 1 })} 天`;
-}
-
-export function dateDiffDays(fromDate: string | null, toDate: string | null): number | null {
-  if (!fromDate || !toDate) return null;
-  const from = new Date(`${fromDate}T00:00:00`);
-  const to = new Date(`${toDate}T00:00:00`);
-  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null;
-  return Math.max(0, Math.round((to.getTime() - from.getTime()) / DAY_MS));
 }
 
 export function lastItem<T>(items: T[]): T | undefined {

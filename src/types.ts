@@ -698,23 +698,4 @@ export type StorageMaintenanceStatus = {
   latestCollectionRunStartedAtMs: number | null;
 };
 
-export type ViewKey = "overview" | "report" | "history" | "settings";
-
-export type ViewDefinition = {
-  key: ViewKey;
-  labelKey: TranslationKey;
-  panelId: string;
-};
-
 export type LocaleCode = "zh-CN" | "en-US";
-
-export type TranslationKey =
-  | "view.overview"
-  | "view.report"
-  | "view.history"
-  | "view.settings";
-
-export type GuidanceAction = {
-  label: string;
-  view: ViewKey;
-};

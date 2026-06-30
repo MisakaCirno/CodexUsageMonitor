@@ -166,10 +166,7 @@ import type {
   DerivedMetricSnapshotRecord,
   EndpointSampleRecord,
   HistoryDateRange,
-  HistorySyncStatus,
   ParserWarningRecord,
-  ReprojectBatchResult,
-  ReprojectSnapshotResult,
   SnapshotDetail,
   SnapshotSummary,
   UsageWindowRecord

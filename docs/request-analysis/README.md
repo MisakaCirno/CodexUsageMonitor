@@ -13,10 +13,10 @@ Goals:
 
 ## Sources
 
-- Current active app: `D:\TauriProject\CodexUsageMonitor`
-- Local reference project: `D:\TypeScript\codex-usage-observer`
-- CC Switch reference: `src-tauri/src/services/subscription.rs` and
-  `src-tauri/src/services/codex_oauth_models.rs`
+- Current app code in this repository.
+- Browser-observed ChatGPT/Codex requests captured as metadata only.
+- External model-catalog reference used to confirm the `codex_models` request
+  shape.
 
 ## Probe
 
@@ -41,20 +41,21 @@ tokens, account ids, user ids, or emails.
 
 Probe run: 2026-06-17. All WHAM candidates below returned HTTP 200 with the
 current ChatGPT OAuth credentials. `codex_models` also returned HTTP 200 after
-adding `client_version` and `originator`, matching the CC Switch request shape.
+adding `client_version` and `originator`, matching the external model-catalog
+request shape.
 
 | Key | Path | Source | Status |
 | --- | --- | --- | --- |
 | `wham_usage` | `/backend-api/wham/usage` | Active app | Confirmed |
 | `daily_workspace_usage` | `/backend-api/wham/analytics/daily-workspace-usage-counts` | Browser-observed reference | Confirmed |
-| `daily_token_breakdown` | `/backend-api/wham/usage/daily-token-usage-breakdown` | Legacy catalog | Confirmed |
-| `credit_usage_events` | `/backend-api/wham/usage/credit-usage-events` | Legacy catalog | Confirmed |
+| `daily_token_breakdown` | `/backend-api/wham/usage/daily-token-usage-breakdown` | Catalog reference | Confirmed |
+| `credit_usage_events` | `/backend-api/wham/usage/credit-usage-events` | Catalog reference | Confirmed |
 | `daily_code_review_metrics` | `/backend-api/wham/analytics/daily-code-review-metrics` | Browser-observed reference | Confirmed |
 | `daily_plugin_usage_metrics` | `/backend-api/wham/analytics/daily-plugin-usage-metrics` | Browser-observed reference | Confirmed |
 | `daily_skill_usage_metrics` | `/backend-api/wham/analytics/daily-skill-usage-metrics` | Browser-observed reference | Confirmed |
-| `settings_user` | `/backend-api/wham/settings/user` | Legacy catalog | Confirmed |
-| `tasks_list` | `/backend-api/wham/tasks/list` | Legacy catalog | Confirmed |
-| `codex_models` | `/backend-api/codex/models?client_version=0.1.0` | CC Switch reference | Confirmed |
+| `settings_user` | `/backend-api/wham/settings/user` | Catalog reference | Confirmed |
+| `tasks_list` | `/backend-api/wham/tasks/list` | Catalog reference | Confirmed |
+| `codex_models` | `/backend-api/codex/models?client_version=0.1.0` | Model-catalog reference | Confirmed |
 
 ## Endpoint Documents
 
