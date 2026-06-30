@@ -5,9 +5,9 @@ use std::{
 };
 use tauri::Manager;
 
-use crate::storage;
+use crate::{storage, subscription};
 
-pub const SETTINGS_SCHEMA_VERSION: u16 = 3;
+pub const SETTINGS_SCHEMA_VERSION: u16 = 4;
 pub const DEFAULT_SETTINGS_FILE_NAME: &str = "settings.json";
 pub const PORTABLE_MARKER_FILE_NAME: &str = "portable.json";
 pub const PORTABLE_DATA_DIR_NAME: &str = "data";
@@ -34,6 +34,7 @@ pub struct AppSettings {
     pub price_profiles: Vec<PriceProfileSetting>,
     pub weekly_quota: WeeklyQuotaSettings,
     pub usage_alerts: UsageAlertSettings,
+    pub manual_subscription: ManualSubscriptionSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -63,6 +64,14 @@ pub struct UsageAlertSettings {
     pub estimate_unavailable_warning: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ManualSubscriptionSettings {
+    pub raw_text: String,
+    pub chatgpt_plan: String,
+    pub renewal_or_expiration_date: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsState {
@@ -72,6 +81,7 @@ pub struct SettingsState {
     pub effective_database_path: String,
     pub portable_mode: bool,
     pub portable_data_dir: Option<String>,
+    pub manual_subscription: Option<subscription::ManualSubscriptionInfo>,
 }
 
 impl Default for AppSettings {
@@ -92,6 +102,7 @@ impl Default for AppSettings {
             price_profiles: default_price_profiles(),
             weekly_quota: WeeklyQuotaSettings::default(),
             usage_alerts: UsageAlertSettings::default(),
+            manual_subscription: ManualSubscriptionSettings::default(),
         }
     }
 }
@@ -256,6 +267,11 @@ fn settings_state_from_settings(
     let effective_database_path = resolve_database_path(app, &settings)?;
 
     Ok(SettingsState {
+        manual_subscription: subscription::manual_subscription_info(
+            &settings.manual_subscription.raw_text,
+            &settings.manual_subscription.chatgpt_plan,
+            &settings.manual_subscription.renewal_or_expiration_date,
+        ),
         settings,
         settings_path: settings_path.display().to_string(),
         effective_codex_auth_path: effective_codex_auth_path.display().to_string(),
@@ -270,6 +286,15 @@ fn normalize_settings(mut settings: AppSettings) -> AppSettings {
     settings.locale = normalize_locale(settings.locale);
     settings.codex_auth_path_override = normalize_optional_path(settings.codex_auth_path_override);
     settings.database_path_override = normalize_optional_path(settings.database_path_override);
+    (
+        settings.manual_subscription.raw_text,
+        settings.manual_subscription.chatgpt_plan,
+        settings.manual_subscription.renewal_or_expiration_date,
+    ) = subscription::normalized_subscription_fields(
+        settings.manual_subscription.raw_text,
+        settings.manual_subscription.chatgpt_plan,
+        settings.manual_subscription.renewal_or_expiration_date,
+    );
     settings.auto_refresh_interval_minutes =
         settings.auto_refresh_interval_minutes.clamp(1, 24 * 60);
     settings.history_retention_days = settings

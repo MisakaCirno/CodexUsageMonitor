@@ -14,6 +14,7 @@ mod scheduler;
 mod settings;
 mod startup;
 mod storage;
+mod subscription;
 mod tray;
 mod trends;
 
@@ -41,6 +42,7 @@ struct CodexDashboardResult {
     usage: EndpointResult,
     daily_workspace: EndpointResult,
     reset_credits: EndpointResult,
+    manual_subscription: Option<subscription::ManualSubscriptionInfo>,
     derived_metrics: DerivedDashboardMetrics,
     snapshot: Option<storage::StoredSnapshotInfo>,
     storage_error: Option<String>,
@@ -613,6 +615,11 @@ fn finalize_dashboard(
         usage,
         daily_workspace,
         reset_credits,
+        manual_subscription: subscription::manual_subscription_info(
+            &app_settings.manual_subscription.raw_text,
+            &app_settings.manual_subscription.chatgpt_plan,
+            &app_settings.manual_subscription.renewal_or_expiration_date,
+        ),
         derived_metrics,
         snapshot: None,
         storage_error: None,

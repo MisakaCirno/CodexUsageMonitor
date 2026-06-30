@@ -99,6 +99,7 @@ export type DashboardResult = {
   usage: EndpointResult;
   dailyWorkspace: EndpointResult;
   resetCredits: EndpointResult;
+  manualSubscription: ManualSubscriptionInfo | null;
   derivedMetrics: DerivedDashboardMetrics;
   snapshot: StoredSnapshotInfo | null;
   storageError: string | null;
@@ -580,6 +581,7 @@ export type SettingsState = {
   effectiveDatabasePath: string;
   portableMode: boolean;
   portableDataDir: string | null;
+  manualSubscription: ManualSubscriptionInfo | null;
 };
 
 export type AppSettings = {
@@ -598,6 +600,22 @@ export type AppSettings = {
   priceProfiles: PriceProfileSetting[];
   weeklyQuota: WeeklyQuotaSettings;
   usageAlerts: UsageAlertSettings;
+  manualSubscription: ManualSubscriptionSettings;
+};
+
+export type ManualSubscriptionSettings = {
+  rawText: string;
+  chatgptPlan: string;
+  renewalOrExpirationDate: string;
+};
+
+export type ManualSubscriptionInfo = {
+  chatgptPlan: string;
+  renewalOrExpirationDate: string;
+  renewalOrExpirationDateMs: number | null;
+  status: string;
+  statusLabel: string;
+  source: string;
 };
 
 export type PriceProfileSetting = {

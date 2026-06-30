@@ -2094,7 +2094,7 @@ mod tests {
     fn foundation_status_tracks_raw_response_storage_tables() {
         let status = foundation_status();
 
-        assert_eq!(status.schema_version, 3);
+        assert_eq!(status.schema_version, 4);
         assert_eq!(status.raw_response_format_version, 1);
         assert!(status.planned_tables.contains(&"snapshots"));
         assert!(status.planned_tables.contains(&"endpoint_samples"));

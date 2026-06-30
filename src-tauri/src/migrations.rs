@@ -1,13 +1,13 @@
 use rusqlite::Connection;
 
-pub const LATEST_SCHEMA_VERSION: u16 = 3;
+pub const LATEST_SCHEMA_VERSION: u16 = 4;
 
 struct Migration {
     version: u16,
     sql: &'static str,
 }
 
-const MIGRATIONS: [Migration; 3] = [
+const MIGRATIONS: [Migration; 4] = [
     Migration {
         version: 1,
         sql: r#"
@@ -170,6 +170,14 @@ CREATE INDEX IF NOT EXISTS idx_collection_runs_trigger_started_at
   ON collection_runs (trigger, started_at_ms);
 "#,
     },
+    Migration {
+        version: 4,
+        sql: r#"
+-- Compatibility marker for pre-release builds that briefly stored manual
+-- subscription fields on snapshots. The current app keeps that data in
+-- settings only, but it still accepts databases already stamped as v4.
+"#,
+    },
 ];
 
 pub fn migrate(connection: &Connection) -> Result<(), String> {
@@ -258,6 +266,20 @@ mod tests {
         let error = migrate(&connection).expect_err("newer schema should fail");
 
         assert!(error.contains("newer than supported"));
+    }
+
+    #[test]
+    fn accepts_existing_v4_database() {
+        let connection = Connection::open_in_memory().expect("in-memory database");
+        connection
+            .execute_batch(MIGRATIONS[0].sql)
+            .expect("v1 schema");
+        set_user_version(&connection, 4).expect("set v4");
+
+        migrate(&connection).expect("migrate existing v4");
+
+        assert_eq!(user_version(&connection), Ok(LATEST_SCHEMA_VERSION));
+        assert!(table_exists(&connection, "snapshots"));
     }
 
     fn table_exists(connection: &Connection, table_name: &str) -> bool {
