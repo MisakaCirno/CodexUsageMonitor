@@ -8,6 +8,8 @@ paths for collection and storage.
 
 - Store app settings as JSON in the Tauri app config directory, or in the
   portable data directory when portable mode is enabled.
+- Replace the settings file atomically so interrupted writes do not leave a
+  partial JSON document behind.
 - Provide defaults when no settings file exists.
 - Normalize and validate user-provided settings before saving.
 - Expose Tauri commands for reading, saving, and resetting settings.
@@ -113,7 +115,9 @@ portable_data_dir
 - `refresh_codex_usage` reads settings before collecting.
 - `list_snapshots` and `get_snapshot_detail` use the effective database path.
 - `save_settings` applies scheduler enable/disable and interval changes.
-- `save_settings` also synchronizes the OS autostart entry.
+- When `launch_on_startup` changes, `save_settings` synchronizes the OS
+  autostart entry before replacing the settings file. If the file replace
+  fails, it attempts to roll autostart back to its previous OS state.
 - `StartupRuntime` consumes `launch_on_startup` and
   `start_minimized_to_tray`.
 - `FrontendBoundary` consumes `locale` for UI language selection. Unsupported

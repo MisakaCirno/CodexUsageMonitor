@@ -146,8 +146,7 @@ fn save_settings(
     scheduler_state: tauri::State<scheduler::SchedulerState>,
     app_settings: settings::AppSettings,
 ) -> Result<settings::SettingsState, String> {
-    let settings_state = settings::save_settings(&app, app_settings)?;
-    startup::sync_autostart(&app, &settings_state.settings)?;
+    let settings_state = save_settings_with_external_side_effects(&app, app_settings)?;
     scheduler::configure_with_settings(
         app.clone(),
         scheduler_state.inner().clone(),
@@ -163,8 +162,8 @@ fn reset_settings(
     app: tauri::AppHandle,
     scheduler_state: tauri::State<scheduler::SchedulerState>,
 ) -> Result<settings::SettingsState, String> {
-    let settings_state = settings::reset_settings(&app)?;
-    startup::sync_autostart(&app, &settings_state.settings)?;
+    let settings_state =
+        save_settings_with_external_side_effects(&app, settings::AppSettings::default())?;
     scheduler::configure_with_settings(
         app.clone(),
         scheduler_state.inner().clone(),
@@ -173,6 +172,40 @@ fn reset_settings(
     )?;
     tray::refresh_status(&app);
     Ok(settings_state)
+}
+
+fn save_settings_with_external_side_effects(
+    app: &tauri::AppHandle,
+    app_settings: settings::AppSettings,
+) -> Result<settings::SettingsState, String> {
+    let app_settings = settings::normalize_app_settings(app_settings);
+    let previous_settings = settings::load_settings(app).unwrap_or_default();
+    let autostart_changed = previous_settings.launch_on_startup != app_settings.launch_on_startup;
+    let previous_autostart_enabled = if autostart_changed {
+        Some(startup::autostart_enabled(app)?)
+    } else {
+        None
+    };
+
+    if autostart_changed {
+        startup::set_autostart_enabled(app, app_settings.launch_on_startup)?;
+    }
+
+    match settings::save_settings(app, app_settings) {
+        Ok(settings_state) => Ok(settings_state),
+        Err(error) => {
+            let Some(previous_autostart_enabled) = previous_autostart_enabled else {
+                return Err(error);
+            };
+
+            match startup::set_autostart_enabled(app, previous_autostart_enabled) {
+                Ok(()) => Err(error),
+                Err(rollback_error) => Err(format!(
+                    "{error}; additionally failed to roll back autostart state: {rollback_error}"
+                )),
+            }
+        }
+    }
 }
 
 #[tauri::command]

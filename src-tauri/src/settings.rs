@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
+    io::Write,
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::Manager;
 
@@ -149,13 +151,9 @@ pub fn save_settings(
     settings: AppSettings,
 ) -> Result<SettingsState, String> {
     let path = settings_path(app)?;
-    let settings = normalize_settings(settings);
+    let settings = normalize_app_settings(settings);
     save_settings_file(&path, &settings)?;
     settings_state_from_settings(app, settings)
-}
-
-pub fn reset_settings(app: &tauri::AppHandle) -> Result<SettingsState, String> {
-    save_settings(app, AppSettings::default())
 }
 
 pub fn settings_state(app: &tauri::AppHandle) -> Result<SettingsState, String> {
@@ -198,11 +196,14 @@ pub fn save_settings_file(path: &Path, settings: &AppSettings) -> Result<(), Str
         })?;
     }
 
-    let settings = normalize_settings(settings.clone());
+    let settings = normalize_app_settings(settings.clone());
     let content = serde_json::to_string_pretty(&settings)
         .map_err(|error| format!("Failed to serialize settings: {error}"))?;
-    fs::write(path, content)
-        .map_err(|error| format!("Failed to write settings '{}': {error}", path.display()))
+    atomic_write_string(path, &content)
+}
+
+pub(crate) fn normalize_app_settings(settings: AppSettings) -> AppSettings {
+    normalize_settings(settings)
 }
 
 pub fn resolve_codex_auth_path(settings: &AppSettings) -> PathBuf {
@@ -380,6 +381,58 @@ fn normalize_percent_threshold(value: f64, fallback: f64) -> f64 {
     }
 }
 
+fn atomic_write_string(path: &Path, content: &str) -> Result<(), String> {
+    let temp_path = temporary_settings_path(path);
+    let write_result = (|| -> Result<(), String> {
+        let mut file = fs::File::create(&temp_path).map_err(|error| {
+            format!(
+                "Failed to create temporary settings file '{}': {error}",
+                temp_path.display()
+            )
+        })?;
+        file.write_all(content.as_bytes()).map_err(|error| {
+            format!(
+                "Failed to write temporary settings file '{}': {error}",
+                temp_path.display()
+            )
+        })?;
+        file.sync_all().map_err(|error| {
+            format!(
+                "Failed to flush temporary settings file '{}': {error}",
+                temp_path.display()
+            )
+        })?;
+        drop(file);
+
+        fs::rename(&temp_path, path).map_err(|error| {
+            format!(
+                "Failed to replace settings '{}' with temporary file '{}': {error}",
+                path.display(),
+                temp_path.display()
+            )
+        })
+    })();
+
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+
+    write_result
+}
+
+fn temporary_settings_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(DEFAULT_SETTINGS_FILE_NAME);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+
+    path.with_file_name(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce))
+}
+
 fn non_empty_path(path: &Option<String>) -> Option<PathBuf> {
     path.as_deref()
         .map(str::trim)
@@ -533,6 +586,36 @@ mod tests {
         assert_eq!(loaded.active_price_profile_id, "custom");
 
         let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn save_settings_file_replaces_existing_file_atomically() {
+        let dir = temp_test_dir("atomic-replace");
+        let path = dir.join(DEFAULT_SETTINGS_FILE_NAME);
+        fs::write(&path, "{\"locale\":\"en-US\",\"launchOnStartup\":false}")
+            .expect("write existing settings");
+        let settings = AppSettings {
+            launch_on_startup: true,
+            ..AppSettings::default()
+        };
+
+        save_settings_file(&path, &settings).expect("replace settings");
+        let loaded = load_settings_file(&path).expect("load replaced settings");
+        let leftover_temp_files = fs::read_dir(&dir)
+            .expect("read temp dir")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".settings.json.")
+            })
+            .count();
+
+        assert!(loaded.launch_on_startup);
+        assert_eq!(leftover_temp_files, 0);
+
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

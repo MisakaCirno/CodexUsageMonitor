@@ -9,12 +9,22 @@ pub fn sync_autostart(
     app: &tauri::AppHandle,
     app_settings: &settings::AppSettings,
 ) -> Result<(), String> {
+    set_autostart_enabled(app, app_settings.launch_on_startup)
+}
+
+pub fn autostart_enabled(app: &tauri::AppHandle) -> Result<bool, String> {
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|error| format!("Failed to read autostart state: {error}"))
+}
+
+pub fn set_autostart_enabled(app: &tauri::AppHandle, enabled: bool) -> Result<(), String> {
     let autolaunch = app.autolaunch();
-    let enabled = autolaunch
+    let current_enabled = autolaunch
         .is_enabled()
         .map_err(|error| format!("Failed to read autostart state: {error}"))?;
 
-    match (app_settings.launch_on_startup, enabled) {
+    match (enabled, current_enabled) {
         (true, false) => autolaunch
             .enable()
             .map_err(|error| format!("Failed to enable autostart: {error}")),
