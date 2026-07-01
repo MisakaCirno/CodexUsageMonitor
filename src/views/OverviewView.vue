@@ -112,15 +112,26 @@
             </div>
           </header>
 
-          <div v-if="quotaHistoryOption" class="flex justify-start">
+          <div v-if="quotaHistoryOption" class="flex flex-wrap justify-start gap-2">
             <button
               type="button"
-              class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+              class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+              :class="quotaHistoryChartFocus === 'current-window' ? 'border-slate-300 bg-slate-100 text-slate-950' : 'border-slate-200 bg-white text-slate-600'"
               title="回到当前 5h 窗口"
               @click="fitQuotaChartToCurrentWindow"
             >
               <Focus class="size-3.5" aria-hidden="true" />
               <span>当前 5h</span>
+            </button>
+            <button
+              type="button"
+              class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+              :class="quotaHistoryChartFocus === 'today' ? 'border-slate-300 bg-slate-100 text-slate-950' : 'border-slate-200 bg-white text-slate-600'"
+              title="缩放到今天"
+              @click="fitQuotaChartToToday"
+            >
+              <CalendarDays class="size-3.5" aria-hidden="true" />
+              <span>今天</span>
             </button>
           </div>
 
@@ -153,7 +164,7 @@
 <script setup lang="ts">
 import { computed, ref, watchEffect } from "vue";
 import { useQuery } from "@tanstack/vue-query";
-import { ChevronDown, Focus, RefreshCw } from "lucide-vue-next";
+import { CalendarDays, ChevronDown, Focus, RefreshCw } from "lucide-vue-next";
 import { NAlert, NTooltip } from "naive-ui";
 import * as backend from "../backend";
 import {
@@ -188,8 +199,11 @@ type EndpointSummary = {
   detail: string;
 };
 
+type QuotaHistoryChartFocus = "current-window" | "today";
+
 const appStore = useAppStore();
 const endpointListCollapsed = ref(false);
+const quotaHistoryChartFocus = ref<QuotaHistoryChartFocus>("current-window");
 const quotaHistoryChartResetRevision = ref(0);
 
 const dashboardQuery = useQuery<DashboardResult>({
@@ -252,11 +266,14 @@ const isRefreshing = computed(() =>
 const fatalError = computed(() => dashboardQuery.error.value ? formatError(dashboardQuery.error.value) : null);
 const quotaHistoryRows = computed(() => quotaHistoryQuery.data.value ?? quotaHistorySeedQuery.data.value ?? []);
 const quotaHistoryChartRows = computed(() => usageWindowChartRows(quotaHistoryRows.value));
-const quotaHistoryOption = computed(() => quotaHistoryChartRows.value
-  ? quotaWindowCombinedChartOption(quotaHistoryChartRows.value)
+const quotaHistoryFocusedChartRows = computed(() => quotaHistoryChartRows.value
+  ? focusQuotaHistoryChartRows(quotaHistoryChartRows.value, quotaHistoryChartFocus.value)
+  : null);
+const quotaHistoryOption = computed(() => quotaHistoryFocusedChartRows.value
+  ? quotaWindowCombinedChartOption(quotaHistoryFocusedChartRows.value)
   : null);
 const quotaHistoryChartKey = computed(() => {
-  const rows = quotaHistoryChartRows.value;
+  const rows = quotaHistoryFocusedChartRows.value;
   if (!rows) return `quota-history-empty:${quotaHistoryChartResetRevision.value}`;
   return [
     "quota-history",
@@ -264,11 +281,12 @@ const quotaHistoryChartKey = computed(() => {
     rows.domain.max,
     rows.domain.startValue,
     rows.domain.endValue,
+    quotaHistoryChartFocus.value,
     quotaHistoryChartResetRevision.value
   ].join(":");
 });
 const quotaWindowRange = computed(() => {
-  const rows = quotaHistoryChartRows.value;
+  const rows = quotaHistoryFocusedChartRows.value;
   return rows ? `${formatDateTime(rows.domain.startValue)} - ${formatDateTime(rows.domain.endValue)}` : "";
 });
 const quotaHistoryError = computed(() => {
@@ -306,6 +324,12 @@ async function refreshDashboard(): Promise<void> {
 }
 
 function fitQuotaChartToCurrentWindow(): void {
+  quotaHistoryChartFocus.value = "current-window";
+  quotaHistoryChartResetRevision.value += 1;
+}
+
+function fitQuotaChartToToday(): void {
+  quotaHistoryChartFocus.value = "today";
   quotaHistoryChartResetRevision.value += 1;
 }
 
@@ -336,6 +360,36 @@ function usageWindowChartRows(rows: ReportUsageWindow[]): QuotaWindowCombinedCha
   if (!chartRows.primaryRows.length && !chartRows.secondaryRows.length) return null;
 
   return chartRows;
+}
+
+function focusQuotaHistoryChartRows(
+  rows: QuotaWindowCombinedChartRows,
+  focus: QuotaHistoryChartFocus
+): QuotaWindowCombinedChartRows {
+  if (focus === "current-window") return rows;
+
+  const todayRange = todayDomainRange(rows.domain);
+  if (!todayRange) return rows;
+
+  return {
+    ...rows,
+    domain: {
+      ...rows.domain,
+      startValue: todayRange.fromMs,
+      endValue: todayRange.toMs
+    }
+  };
+}
+
+function todayDomainRange(domain: TimeDomain): UsageWindowHistoryRange | null {
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const tomorrowStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  const fromMs = Math.max(domain.min, todayStart);
+  const toMs = Math.min(domain.max, tomorrowStart);
+
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) return null;
+  return { fromMs, toMs };
 }
 
 function filterUsageWindowHistory(
