@@ -86,11 +86,9 @@
                   重新加载当前页
                 </button>
               </div>
-              <component
-                :is="activeViewComponent"
-                v-else
-                :key="routeViewKey"
-              />
+              <RouterView v-else v-slot="{ Component }">
+                <component :is="Component" :key="routeViewKey" />
+              </RouterView>
             </section>
           </main>
         </div>
@@ -100,8 +98,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, markRaw, onErrorCaptured, ref, watch, type Component } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { computed, onErrorCaptured, ref, watch } from "vue";
+import { RouterView, useRoute, useRouter } from "vue-router";
 import { useQueryClient } from "@tanstack/vue-query";
 import {
   BarChart3,
@@ -119,10 +117,6 @@ import {
 import { naiveThemeOverrides } from "./vue/theme";
 import { routes } from "./router";
 import { useAppStore } from "./stores/app";
-import HistoryView from "./views/HistoryView.vue";
-import OverviewView from "./views/OverviewView.vue";
-import ReportView from "./views/ReportView.vue";
-import SettingsView from "./views/SettingsView.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -130,12 +124,6 @@ const queryClient = useQueryClient();
 const appStore = useAppStore();
 const routeRenderError = ref<string | null>(null);
 const routeViewVersion = ref(0);
-const viewByRouteName: Record<string, Component> = {
-  overview: markRaw(OverviewView),
-  report: markRaw(ReportView),
-  history: markRaw(HistoryView),
-  settings: markRaw(SettingsView)
-};
 
 const iconByRouteName = {
   overview: LayoutDashboard,
@@ -159,7 +147,6 @@ const selectedMenuKey = computed(() => String(route.name ?? "overview"));
 const pageTitle = computed(() => String(route.meta.label ?? "Codex Usage Monitor"));
 const pageDescription = computed(() => String(route.meta.description ?? "用量监测与本地分析"));
 const routeViewKey = computed(() => `${route.fullPath}:${routeViewVersion.value}`);
-const activeViewComponent = computed(() => viewByRouteName[selectedMenuKey.value] ?? OverviewView);
 const statusBadgeClass = computed(() => {
   if (appStore.statusTone === "success") return "border-blue-100 bg-blue-50 text-blue-700";
   if (appStore.statusTone === "warning") return "border-amber-100 bg-amber-50 text-amber-700";
