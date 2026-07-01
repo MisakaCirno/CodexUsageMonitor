@@ -1,13 +1,15 @@
--- Codex Usage Monitor storage schema draft v3.
+-- Codex Usage Monitor storage schema draft v4.
 -- Target database: SQLite.
 -- Raw JSON is intentionally stored next to normalized fields so historical data
 -- can be reprocessed when upstream response shapes or local parsers change.
--- Runtime SnapshotStore v3 creates raw, normalized, warning, derived metric,
+-- Runtime SnapshotStore v4 creates raw, normalized, warning, derived metric,
 -- and collection run log tables.
+-- v4 is a compatibility marker only; it has no table changes beyond this v3
+-- schema shape.
 -- Runtime migrations live in src-tauri/src/migrations.rs.
 
 PRAGMA foreign_keys = ON;
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 
 CREATE TABLE IF NOT EXISTS snapshots (
   id TEXT PRIMARY KEY,

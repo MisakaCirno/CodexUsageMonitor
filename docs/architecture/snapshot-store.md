@@ -1,6 +1,6 @@
 # Snapshot Store
 
-The Snapshot Store will persist every collection batch and every raw endpoint
+The Snapshot Store persists every collection batch and every raw endpoint
 response. This is the foundation for history, reports, and parser reprocessing.
 
 ## Responsibilities
@@ -23,10 +23,11 @@ response. This is the foundation for history, reports, and parser reprocessing.
 
 The schema draft is in [storage-schema.sql](./storage-schema.sql).
 
-Runtime v2 currently creates and writes:
+Runtime schema v4 currently creates and writes:
 
 - `snapshots`
 - `endpoint_samples`
+- `collection_runs`
 - `usage_windows`
 - `daily_usage_rows`
 - `daily_client_rows`
@@ -72,6 +73,9 @@ Implemented after v2:
 - Route schema initialization through [Schema Migrations](./schema-migrations.md).
 - Migrate empty and v1 databases to the latest supported version.
 - Reject databases with a newer unsupported SQLite `user_version`.
+- Add `collection_runs` in schema v3.
+- Accept v4 as a compatibility marker for pre-release databases that were
+  already stamped v4.
 - Replace structured projection rows for Replay/Reproject.
 - Expose [Report Queries](./report-queries.md) backed by structured tables.
 - Prune old snapshots and collection run logs after collection according to

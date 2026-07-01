@@ -35,9 +35,16 @@ v1 -> v2
   daily_model_rows
   parser_warnings
   derived_metric_snapshots
+
+v2 -> v3
+  collection_runs
+
+v3 -> v4
+  compatibility marker for pre-release databases that were already stamped v4
+  no runtime table changes
 ```
 
-The current latest schema version is `2`.
+The current latest schema version is `4`.
 
 ## Runtime Rule
 
