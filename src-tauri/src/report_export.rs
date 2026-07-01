@@ -650,11 +650,41 @@ fn push_csv_row(output: &mut String, fields: &[&str]) {
 }
 
 fn csv_cell(value: &str) -> String {
+    let value = csv_formula_safe_value(value);
     if value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r') {
         format!("\"{}\"", value.replace('"', "\"\""))
     } else {
+        value
+    }
+}
+
+fn csv_formula_safe_value(value: &str) -> String {
+    if needs_csv_formula_guard(value) {
+        format!("'{value}")
+    } else {
         value.to_string()
     }
+}
+
+fn needs_csv_formula_guard(value: &str) -> bool {
+    if matches!(value.chars().next(), Some('\t' | '\r' | '\n')) {
+        return true;
+    }
+
+    let trimmed = value.trim_start_matches([' ', '\t', '\r', '\n']);
+    match trimmed.chars().next() {
+        Some('=' | '@') => true,
+        Some('+' | '-') => !is_signed_number(trimmed),
+        _ => false,
+    }
+}
+
+fn is_signed_number(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix('+').or_else(|| value.strip_prefix('-')) else {
+        return false;
+    };
+
+    rest.chars().any(|character| character.is_ascii_digit()) && value.parse::<f64>().is_ok()
 }
 
 fn markdown_cell(value: &str) -> String {
@@ -758,6 +788,58 @@ mod tests {
         assert!(exported.content.contains("daily,2026-06-17"));
         assert!(exported.content.contains("\"codex,cli\""));
         assert!(exported.content.contains("usage_window"));
+    }
+
+    #[test]
+    fn exports_csv_prefixes_spreadsheet_formula_text_fields() {
+        let mut report = fixture_report();
+        report.client_totals[0].client_id = "=cmd".to_string();
+        report.model_totals[0].model = "-HYPERLINK".to_string();
+        report.latest_usage_windows[0].window_key = "+window".to_string();
+        let mut trends = fixture_trends();
+        trends.warnings[0].warning_key = "@warning".to_string();
+        trends.warnings[0].message = "\t=HYPERLINK".to_string();
+
+        let exported =
+            export_usage_report_with_trends(&report, Some(&trends), "csv").expect("csv export");
+
+        let client_row = exported
+            .content
+            .lines()
+            .find(|line| line.starts_with("client,"))
+            .expect("client row");
+        let model_row = exported
+            .content
+            .lines()
+            .find(|line| line.starts_with("model,"))
+            .expect("model row");
+        let usage_window_row = exported
+            .content
+            .lines()
+            .find(|line| line.starts_with("usage_window,"))
+            .expect("usage window row");
+        let warning_row = exported
+            .content
+            .lines()
+            .find(|line| line.starts_with("trend_warning,"))
+            .expect("trend warning row");
+
+        assert!(client_row.contains("'=cmd"));
+        assert!(model_row.contains("'-HYPERLINK"));
+        assert!(usage_window_row.contains("'+window"));
+        assert!(warning_row.contains("'@warning"));
+        assert!(warning_row.contains("'\t=HYPERLINK"));
+    }
+
+    #[test]
+    fn csv_cell_preserves_signed_numbers() {
+        assert_eq!(csv_cell("-42"), "-42");
+        assert_eq!(csv_cell("+42.5"), "+42.5");
+        assert_eq!(csv_cell("-.5"), "-.5");
+        assert_eq!(csv_cell("-HYPERLINK"), "'-HYPERLINK");
+        assert_eq!(csv_cell("+SUM(A1:A2)"), "'+SUM(A1:A2)");
+        assert_eq!(csv_cell("=1+1"), "'=1+1");
+        assert_eq!(csv_cell("@cmd"), "'@cmd");
     }
 
     #[test]

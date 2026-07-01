@@ -110,7 +110,9 @@ byte_count
 
 Markdown export is meant for human-readable notes and reviews. CSV export is a
 single multi-section table with `section` identifying daily, client, model, and
-usage window rows.
+usage window rows. CSV cells are escaped, and formula-like text cells are
+prefixed with an apostrophe to reduce spreadsheet formula injection risk while
+preserving signed numeric values.
 
 Tauri export commands also attach a `UsageTrends` projection built from the
 same report rows. Markdown exports include a `Usage Trends` section, while CSV
