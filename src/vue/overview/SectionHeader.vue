@@ -1,6 +1,6 @@
 <template>
   <div class="grid min-w-0 gap-1.5" :class="{ 'gap-1': compact }">
-    <n-tag class="w-fit" size="small" round :bordered="false">
+    <n-tag v-if="badge" class="w-fit" size="small" round :bordered="false">
       {{ badge }}
     </n-tag>
     <div class="min-w-0">
@@ -14,7 +14,7 @@
 import { NTag } from "naive-ui";
 
 defineProps<{
-  badge: string;
+  badge?: string;
   title: string;
   description?: string;
   compact?: boolean;

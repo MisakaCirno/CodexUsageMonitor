@@ -1,46 +1,41 @@
 <template>
-  <article class="min-w-0 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
-    <div class="flex min-w-0 items-center justify-between gap-3">
-      <div class="flex min-w-0 items-center gap-2">
-        <span
-          class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold"
-          :class="toneClasses.badge"
-        >
-          {{ window.shortLabel }}
-        </span>
-        <span class="truncate text-sm font-medium text-slate-600">{{ window.label }}</span>
+  <article class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
+    <div
+      class="relative grid size-28 shrink-0 place-items-center rounded-full"
+      :style="progressRingStyle"
+      role="progressbar"
+      aria-valuemin="0"
+      aria-valuemax="100"
+      :aria-valuenow="progressPercent"
+      :aria-valuetext="`已用 ${window.usedLabel}`"
+    >
+      <div class="absolute inset-0 rounded-full bg-[conic-gradient(var(--quota-ring-color)_var(--quota-progress),#e2e8f0_0)]"></div>
+      <div class="absolute inset-2 rounded-full bg-white"></div>
+      <div class="relative text-center">
+        <strong class="text-2xl font-semibold leading-none text-slate-950">{{ window.usedLabel }}</strong>
       </div>
-      <span class="shrink-0 text-xs font-medium text-slate-400">{{ window.windowSize }}</span>
     </div>
 
-    <div class="mt-6 grid gap-1">
-      <span class="text-sm font-medium text-slate-500">剩余额度</span>
-      <strong class="text-4xl font-semibold leading-none text-slate-950">{{ window.remainingLabel }}</strong>
-      <span class="text-sm text-slate-500">已用 {{ window.usedLabel }}</span>
+    <div class="min-w-0">
+      <dl class="grid gap-2 text-sm">
+        <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-baseline gap-3">
+          <dt class="text-slate-400">剩余</dt>
+          <dd class="min-w-0 truncate font-medium text-slate-700">{{ window.remainingLabel }}</dd>
+        </div>
+        <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-baseline gap-3">
+          <dt class="text-slate-400">重置时间</dt>
+          <dd class="min-w-0 truncate font-medium text-slate-700">{{ window.resetAt }}</dd>
+        </div>
+        <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-baseline gap-3">
+          <dt class="text-slate-400">倒计时</dt>
+          <dd class="min-w-0 truncate font-medium text-slate-700">{{ window.resetIn }}</dd>
+        </div>
+        <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-baseline gap-3">
+          <dt class="text-slate-400">窗口</dt>
+          <dd class="min-w-0 truncate font-medium text-slate-700">{{ window.windowSize }}</dd>
+        </div>
+      </dl>
     </div>
-
-    <div class="mt-5 h-2.5 overflow-hidden rounded-full bg-slate-100">
-      <div
-        class="h-full rounded-full transition-[width]"
-        :class="toneClasses.bar"
-        :style="{ width: progressWidth }"
-      ></div>
-    </div>
-
-    <dl class="mt-5 grid grid-cols-2 gap-3 text-sm sm:grid-cols-3">
-      <div>
-        <dt class="text-slate-400">重置时间</dt>
-        <dd class="mt-1 truncate font-medium text-slate-700">{{ window.resetAt }}</dd>
-      </div>
-      <div>
-        <dt class="text-slate-400">距重置</dt>
-        <dd class="mt-1 truncate font-medium text-slate-700">{{ window.resetIn }}</dd>
-      </div>
-      <div>
-        <dt class="text-slate-400">窗口</dt>
-        <dd class="mt-1 truncate font-medium text-slate-700">{{ window.windowSize }}</dd>
-      </div>
-    </dl>
   </article>
 </template>
 
@@ -53,29 +48,32 @@ const props = defineProps<{
 }>();
 
 const toneClasses = computed(() => {
-  const classes: Record<Tone, { badge: string; bar: string }> = {
+  const classes: Record<Tone, { ring: string }> = {
     ok: {
-      badge: "border-blue-100 bg-blue-50 text-blue-700",
-      bar: "bg-blue-500"
+      ring: "#3b82f6"
     },
     warning: {
-      badge: "border-amber-100 bg-amber-50 text-amber-700",
-      bar: "bg-amber-500"
+      ring: "#f59e0b"
     },
     error: {
-      badge: "border-red-100 bg-red-50 text-red-700",
-      bar: "bg-red-500"
+      ring: "#ef4444"
     },
     neutral: {
-      badge: "border-slate-200 bg-slate-50 text-slate-600",
-      bar: "bg-slate-400"
+      ring: "#94a3b8"
     }
   };
   return classes[props.window.tone];
 });
 
-const progressWidth = computed(() => {
+const progressPercent = computed(() => {
   const percent = props.window.usedPercent ?? 0;
-  return `${Math.max(0, Math.min(100, percent))}%`;
+  return Math.max(0, Math.min(100, percent));
+});
+
+const progressRingStyle = computed(() => {
+  return {
+    "--quota-progress": `${progressPercent.value}%`,
+    "--quota-ring-color": toneClasses.value.ring
+  };
 });
 </script>

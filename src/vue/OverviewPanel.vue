@@ -11,9 +11,7 @@
 
     <section class="grid gap-3">
       <section-header
-        badge="wham_usage"
         title="当前额度"
-        description="左侧 5h，右侧 7d，对比剩余比例、已用比例和重置时间"
       />
 
       <div
