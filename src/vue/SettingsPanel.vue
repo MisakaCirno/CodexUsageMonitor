@@ -73,21 +73,6 @@
               <n-form-item-gi label="历史保留天数">
                 <n-input-number v-model:value="draft.historyRetentionDays" :min="1" :max="3650" clearable />
               </n-form-item-gi>
-              <n-form-item-gi label="价格 profile">
-                <n-select v-model:value="draft.activePriceProfileId" :options="priceProfileOptions" />
-              </n-form-item-gi>
-              <n-form-item-gi label="profile 名称">
-                <n-input v-model:value="activePriceProfile.label" />
-              </n-form-item-gi>
-              <n-form-item-gi label="input $/M">
-                <n-input-number v-model:value="activePriceProfile.inputPerMillion" :min="0" :step="0.0001" />
-              </n-form-item-gi>
-              <n-form-item-gi label="cached input $/M">
-                <n-input-number v-model:value="activePriceProfile.cachedInputPerMillion" :min="0" :step="0.0001" />
-              </n-form-item-gi>
-              <n-form-item-gi label="output $/M">
-                <n-input-number v-model:value="activePriceProfile.outputPerMillion" :min="0" :step="0.0001" />
-              </n-form-item-gi>
               <n-form-item-gi label="周额度最小观测 tokens">
                 <n-input-number v-model:value="draft.weeklyQuota.minObservedTokens" :min="1" />
               </n-form-item-gi>
@@ -169,7 +154,6 @@ import {
 import type {
   AppSettings,
   NotificationStatus as NotificationStatusType,
-  PriceProfileSetting,
   SchedulerRunResult,
   SchedulerStatus as SchedulerStatusType,
   SettingsState,
@@ -211,28 +195,6 @@ watch(
   },
   { immediate: true }
 );
-
-const priceProfileOptions = computed(() => {
-  return (draft.value?.priceProfiles ?? []).map((profile) => ({
-    label: profile.label,
-    value: profile.id
-  }));
-});
-
-const activePriceProfile = computed<PriceProfileSetting>(() => {
-  const settings = draft.value;
-  const fallback = {
-    id: "",
-    label: "",
-    inputPerMillion: 0,
-    cachedInputPerMillion: 0,
-    outputPerMillion: 0
-  };
-  if (!settings) return fallback;
-  return settings.priceProfiles.find((profile) => profile.id === settings.activePriceProfileId)
-    ?? settings.priceProfiles[0]
-    ?? fallback;
-});
 
 const manualSubscriptionDate = computed<string | null>({
   get: () => {

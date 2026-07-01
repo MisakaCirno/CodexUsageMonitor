@@ -102,7 +102,20 @@
       </p>
     </section>
 
-    <overview-panel :result="result" :fatal-error="fatalError">
+    <overview-panel
+      :result="result"
+      :fatal-error="fatalError"
+      :seven-day-usage-report="sevenDayUsageReport"
+      :seven-day-usage-range-label="sevenDayUsageRangeLabel"
+      :subscription-usage-report="subscriptionUsageReport"
+      :subscription-usage-range-label="subscriptionUsageRangeLabel"
+      :usage-summary-error="usageSummaryError"
+      :settings-state="settingsState"
+      :price-settings-busy="priceSettingsBusy"
+      :price-settings-status="priceSettingsStatus"
+      :price-settings-error="priceSettingsError"
+      @save-price-settings="savePriceSettings"
+    >
       <template #quota-detail>
         <section class="grid gap-3">
           <header class="min-w-0">
@@ -163,7 +176,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watchEffect } from "vue";
-import { useQuery } from "@tanstack/vue-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/vue-query";
 import { CalendarDays, ChevronDown, Focus, RefreshCw } from "lucide-vue-next";
 import { NAlert, NTooltip } from "naive-ui";
 import * as backend from "../backend";
@@ -179,7 +192,7 @@ import EChartView from "../vue/EChartView.vue";
 import OverviewPanel from "../vue/OverviewPanel.vue";
 import { formatDateTime, formatError } from "../formatters";
 import { useAppStore } from "../stores/app";
-import type { DashboardResult, ReportUsageWindow } from "../types";
+import type { AppSettings, DashboardResult, ReportUsageWindow, SettingsState, UsageReport } from "../types";
 
 const QUOTA_HISTORY_SEED_LIMIT = 1_000;
 const QUOTA_HISTORY_WINDOW_LIMIT = 50_000;
@@ -187,6 +200,11 @@ const QUOTA_HISTORY_WINDOW_LIMIT = 50_000;
 type UsageWindowHistoryRange = {
   fromMs: number;
   toMs: number;
+};
+
+type UsageReportDateRange = {
+  fromDate: string;
+  toDate: string;
 };
 
 type EndpointSummary = {
@@ -202,6 +220,7 @@ type EndpointSummary = {
 type QuotaHistoryChartFocus = "current-window" | "today";
 
 const appStore = useAppStore();
+const queryClient = useQueryClient();
 const endpointListCollapsed = ref(false);
 const quotaHistoryChartFocus = ref<QuotaHistoryChartFocus>("current-window");
 const quotaHistoryChartResetRevision = ref(0);
@@ -209,6 +228,23 @@ const quotaHistoryChartResetRevision = ref(0);
 const dashboardQuery = useQuery<DashboardResult>({
   queryKey: ["dashboard"],
   queryFn: backend.refreshDashboard
+});
+
+const result = computed(() => dashboardQuery.data.value ?? null);
+
+const settingsQuery = useQuery<SettingsState>({
+  queryKey: ["settings"],
+  queryFn: backend.getSettings
+});
+
+const saveSettingsMutation = useMutation({
+  mutationFn: backend.saveSettings,
+  onSuccess: async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["settings"] }),
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] })
+    ]);
+  }
 });
 
 const quotaHistorySeedQuery = useQuery<ReportUsageWindow[]>({
@@ -238,7 +274,49 @@ const quotaHistoryQuery = useQuery<ReportUsageWindow[]>({
   enabled: computed(() => Boolean(quotaHistoryRange.value))
 });
 
-const result = computed(() => dashboardQuery.data.value ?? null);
+const sevenDayUsageRange = computed(() => currentSevenDayQuotaDateRange(result.value) ?? recentDateRange(7));
+const subscriptionUsageRange = computed(() => subscriptionDateRange(result.value?.manualSubscription?.renewalOrExpirationDate ?? null));
+
+const sevenDayUsageReportQuery = useQuery<UsageReport>({
+  queryKey: computed(() => [
+    "overview",
+    "usage-summary",
+    "seven-day",
+    result.value?.snapshot?.id ?? null,
+    sevenDayUsageRange.value.fromDate,
+    sevenDayUsageRange.value.toDate
+  ]),
+  queryFn: () => backend.getUsageReport({
+    fromDate: sevenDayUsageRange.value.fromDate,
+    toDate: sevenDayUsageRange.value.toDate,
+    topN: 5
+  }),
+  enabled: computed(() => Boolean(result.value))
+});
+
+const subscriptionUsageReportQuery = useQuery<UsageReport>({
+  queryKey: computed(() => [
+    "overview",
+    "usage-summary",
+    "subscription",
+    result.value?.snapshot?.id ?? null,
+    subscriptionUsageRange.value?.fromDate ?? null,
+    subscriptionUsageRange.value?.toDate ?? null
+  ]),
+  queryFn: () => {
+    const range = subscriptionUsageRange.value;
+    if (!range) {
+      return backend.getUsageReport({ fromDate: null, toDate: null, topN: 5 });
+    }
+    return backend.getUsageReport({
+      fromDate: range.fromDate,
+      toDate: range.toDate,
+      topN: 5
+    });
+  },
+  enabled: computed(() => Boolean(result.value && subscriptionUsageRange.value))
+});
+
 const endpointSummaries = computed<EndpointSummary[]>(() => {
   const dashboard = result.value;
   if (!dashboard) return [];
@@ -264,6 +342,29 @@ const isRefreshing = computed(() =>
   || quotaHistoryQuery.isFetching.value
 );
 const fatalError = computed(() => dashboardQuery.error.value ? formatError(dashboardQuery.error.value) : null);
+const sevenDayUsageReport = computed(() => sevenDayUsageReportQuery.data.value ?? null);
+const subscriptionUsageReport = computed(() => subscriptionUsageReportQuery.data.value ?? null);
+const sevenDayUsageRangeLabel = computed(() => `${sevenDayUsageRange.value.fromDate} - ${sevenDayUsageRange.value.toDate}`);
+const subscriptionUsageRangeLabel = computed(() => {
+  const range = subscriptionUsageRange.value;
+  return range ? `${range.fromDate} - ${range.toDate}` : null;
+});
+const usageSummaryError = computed(() => {
+  const error = sevenDayUsageReportQuery.error.value ?? subscriptionUsageReportQuery.error.value;
+  return error ? formatError(error) : null;
+});
+const settingsState = computed(() => settingsQuery.data.value ?? null);
+const priceSettingsError = computed(() => {
+  const error = settingsQuery.error.value ?? saveSettingsMutation.error.value;
+  return error ? formatError(error) : null;
+});
+const priceSettingsBusy = computed(() => settingsQuery.isFetching.value || saveSettingsMutation.isPending.value);
+const priceSettingsStatus = computed(() => {
+  if (saveSettingsMutation.isPending.value) return "正在保存";
+  if (settingsQuery.isFetching.value) return "正在读取";
+  if (priceSettingsError.value) return "保存失败";
+  return settingsState.value ? "已加载" : "未加载";
+});
 const quotaHistoryRows = computed(() => quotaHistoryQuery.data.value ?? quotaHistorySeedQuery.data.value ?? []);
 const quotaHistoryChartRows = computed(() => usageWindowChartRows(quotaHistoryRows.value));
 const quotaHistoryFocusedChartRows = computed(() => quotaHistoryChartRows.value
@@ -321,6 +422,12 @@ async function refreshDashboard(): Promise<void> {
   await dashboardQuery.refetch();
   await quotaHistorySeedQuery.refetch();
   await quotaHistoryQuery.refetch();
+  await sevenDayUsageReportQuery.refetch();
+  if (subscriptionUsageRange.value) await subscriptionUsageReportQuery.refetch();
+}
+
+function savePriceSettings(settings: AppSettings): void {
+  saveSettingsMutation.mutate(settings);
 }
 
 function fitQuotaChartToCurrentWindow(): void {
@@ -360,6 +467,77 @@ function usageWindowChartRows(rows: ReportUsageWindow[]): QuotaWindowCombinedCha
   if (!chartRows.primaryRows.length && !chartRows.secondaryRows.length) return null;
 
   return chartRows;
+}
+
+function recentDateRange(days: number): UsageReportDateRange {
+  const today = localDateStart(new Date());
+  const from = new Date(today);
+  from.setDate(today.getDate() - Math.max(1, days) + 1);
+
+  return {
+    fromDate: formatLocalDate(from),
+    toDate: formatLocalDate(today)
+  };
+}
+
+function currentSevenDayQuotaDateRange(dashboard: DashboardResult | null): UsageReportDateRange | null {
+  const parsed = dashboard?.usage.parsedResponse;
+  if (!parsed || parsed.kind !== "wham_usage") return null;
+
+  const weeklyWindow = parsed.windows.find((window) =>
+    window.windowKey === "secondary" || window.limitWindowSeconds === 604_800
+  );
+  if (!weeklyWindow?.resetAtMs || !weeklyWindow.limitWindowSeconds) return null;
+
+  const from = new Date(weeklyWindow.resetAtMs - weeklyWindow.limitWindowSeconds * 1000);
+  const to = new Date(weeklyWindow.resetAtMs - 1);
+  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || from.getTime() > to.getTime()) {
+    return null;
+  }
+
+  return {
+    fromDate: formatLocalDate(localDateStart(from)),
+    toDate: formatLocalDate(localDateStart(to))
+  };
+}
+
+function subscriptionDateRange(renewalOrExpirationDate: string | null): UsageReportDateRange | null {
+  if (!renewalOrExpirationDate) return null;
+  const endExclusive = parseLocalDate(renewalOrExpirationDate);
+  if (!endExclusive) return null;
+
+  const from = new Date(endExclusive);
+  from.setMonth(from.getMonth() - 1);
+  const to = new Date(endExclusive);
+  to.setDate(to.getDate() - 1);
+
+  if (from.getTime() > to.getTime()) return null;
+  return {
+    fromDate: formatLocalDate(from),
+    toDate: formatLocalDate(to)
+  };
+}
+
+function parseLocalDate(value: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return date;
+}
+
+function localDateStart(value: Date): Date {
+  return new Date(value.getFullYear(), value.getMonth(), value.getDate());
+}
+
+function formatLocalDate(value: Date): string {
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, "0");
+  const day = String(value.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 function focusQuotaHistoryChartRows(

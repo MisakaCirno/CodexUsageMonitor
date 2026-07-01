@@ -14,6 +14,28 @@
         title="当前额度"
       />
 
+      <article
+        v-if="subscriptionBanner"
+        class="grid gap-2 rounded-lg border bg-white px-4 py-3 text-sm shadow-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+        :class="subscriptionBannerToneClass"
+      >
+        <div class="min-w-0">
+          <span class="text-xs font-medium text-slate-400">订阅计划</span>
+          <strong class="mt-0.5 block truncate text-base font-semibold text-slate-950">{{ subscriptionBanner.plan }}</strong>
+        </div>
+        <div class="min-w-0 text-left sm:text-right">
+          <span class="block font-medium text-slate-700">{{ subscriptionBanner.remainingLabel }}</span>
+          <span class="block truncate text-xs text-slate-500">{{ subscriptionBanner.dateLabel }}</span>
+        </div>
+      </article>
+      <article
+        v-else-if="props.result"
+        class="rounded-lg border border-dashed border-slate-300 bg-white/70 px-4 py-3 text-sm text-slate-500"
+      >
+        <span class="font-medium text-slate-700">未设置订阅计划</span>
+        <span class="ml-2">可在设置页补充套餐等级和续费/到期日期。</span>
+      </article>
+
       <div
         v-if="!quotaWindows.length"
         class="rounded-lg border border-dashed border-slate-300 bg-white/70 px-4 py-8 text-center text-sm text-slate-500"
@@ -33,18 +55,228 @@
 
     <section class="grid gap-3">
       <section-header
-        badge="Dashboard"
-        title="当前状态"
-        description="状态、近期消耗、周额度、成本估算和订阅信息"
+        title="消耗统计"
       />
 
-      <div v-if="summaryCards.length" class="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-        <metric-tile
-          v-for="(card, index) in summaryCards"
-          :key="card.label"
-          :card="card"
-          :featured="index === 0"
-        />
+      <n-alert
+        v-if="usageSummaryError"
+        type="warning"
+        title="用量汇总读取失败"
+        :show-icon="false"
+      >
+        {{ usageSummaryError }}
+      </n-alert>
+
+      <div v-if="consumptionRows.length" class="grid gap-3 lg:grid-cols-2">
+        <article
+          v-for="row in consumptionRows"
+          :key="row.key"
+          class="grid gap-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm"
+        >
+          <header class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+            <div class="min-w-0">
+              <strong class="block text-base font-semibold text-slate-950">{{ row.title }}</strong>
+              <p class="mt-1 truncate text-xs text-slate-500">{{ row.rangeLabel }}</p>
+            </div>
+            <span class="w-fit rounded-md bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600">{{ row.note }}</span>
+          </header>
+
+          <div class="grid grid-cols-2 gap-2">
+            <div class="rounded-md bg-slate-50 px-3 py-2.5">
+              <span class="text-xs text-slate-500">Token 总计</span>
+              <strong class="mt-1 block text-lg font-semibold tabular-nums text-slate-950">{{ row.tokenLabel }}</strong>
+            </div>
+            <div class="rounded-md bg-slate-50 px-3 py-2.5">
+              <span class="text-xs text-slate-500">估算价格</span>
+              <strong class="mt-1 block text-lg font-semibold tabular-nums text-slate-950">{{ row.costLabel }}</strong>
+              <span class="mt-1 block truncate text-xs text-slate-500">{{ row.priceLabel }}</span>
+            </div>
+            <div class="rounded-md bg-slate-50 px-3 py-2.5">
+              <span class="text-xs text-slate-500">缓存命中率</span>
+              <strong class="mt-1 block text-base font-semibold tabular-nums text-slate-950">{{ row.cacheHitRateLabel }}</strong>
+            </div>
+            <div class="rounded-md bg-slate-50 px-3 py-2.5">
+              <span class="text-xs text-slate-500">Turns / Threads</span>
+              <strong class="mt-1 block text-base font-semibold tabular-nums text-slate-950">{{ row.turnsLabel }} / {{ row.threadsLabel }}</strong>
+            </div>
+          </div>
+
+          <div class="grid gap-3">
+            <div class="grid gap-2">
+              <div class="flex items-center justify-between gap-3">
+                <span class="text-xs font-medium text-slate-500">Token 构成</span>
+                <span class="text-xs text-slate-400">真实占比</span>
+              </div>
+              <div
+                class="flex h-2.5 overflow-hidden rounded-full bg-slate-100 ring-1 ring-slate-200"
+                :aria-label="row.tokenCompositionLabel"
+                role="img"
+              >
+                <span
+                  v-for="segment in row.tokenCompositionSegments"
+                  :key="segment.key"
+                  class="h-full"
+                  :style="{ width: `${segment.percent}%`, backgroundColor: segment.color }"
+                  :title="`${segment.label}: ${segment.valueLabel}`"
+                ></span>
+              </div>
+              <div class="grid gap-1 text-xs text-slate-600">
+                <span
+                  v-for="segment in row.tokenCompositionSegments"
+                  :key="segment.key"
+                  class="flex justify-between gap-3"
+                >
+                  <span class="inline-flex items-center gap-1.5">
+                    <span class="size-2 rounded-full" :style="{ backgroundColor: segment.color }"></span>
+                    <span>{{ segment.label }}</span>
+                  </span>
+                  <strong class="tabular-nums text-slate-800">{{ segment.valueLabel }}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div class="grid gap-2">
+              <div class="flex items-center justify-between gap-3">
+                <span class="text-xs font-medium text-slate-500">成本构成</span>
+                <span class="text-xs text-slate-400">按当前价格估算</span>
+              </div>
+              <div
+                class="flex h-2.5 overflow-hidden rounded-full bg-slate-100 ring-1 ring-slate-200"
+                :aria-label="row.costCompositionLabel"
+                role="img"
+              >
+                <span
+                  v-for="segment in row.costCompositionSegments"
+                  :key="segment.key"
+                  class="h-full"
+                  :style="{ width: `${segment.percent}%`, backgroundColor: segment.color }"
+                  :title="`${segment.label}: ${segment.valueLabel}`"
+                ></span>
+              </div>
+              <div class="grid gap-1 text-xs text-slate-600">
+                <span
+                  v-for="segment in row.costCompositionSegments"
+                  :key="segment.key"
+                  class="flex justify-between gap-3"
+                >
+                  <span class="inline-flex items-center gap-1.5">
+                    <span class="size-2 rounded-full" :style="{ backgroundColor: segment.color }"></span>
+                    <span>{{ segment.label }}</span>
+                  </span>
+                  <strong class="tabular-nums text-slate-800">{{ segment.valueLabel }}</strong>
+                </span>
+                <span v-if="!row.costCompositionSegments.length" class="text-slate-400">等待价格配置或 token 数据。</span>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <article
+        v-if="priceDraft"
+        class="rounded-lg border border-slate-200 bg-white shadow-sm"
+      >
+        <button
+          type="button"
+          class="grid w-full gap-2 px-4 py-3 text-left sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+          :aria-expanded="!priceSettingsCollapsed"
+          @click="priceSettingsCollapsed = !priceSettingsCollapsed"
+        >
+          <div class="min-w-0">
+            <span class="text-xs font-medium text-slate-400">价格设置</span>
+            <strong class="mt-0.5 block truncate text-sm font-semibold text-slate-950">{{ activePriceDraft.label || activePrice?.label || "未选择价格 profile" }}</strong>
+          </div>
+          <span class="text-xs font-medium text-slate-500">{{ priceSettingsCollapsed ? `${priceDraft.priceProfiles.length} 项 · 展开` : "折叠" }}</span>
+        </button>
+        <div v-if="!priceSettingsCollapsed" class="grid gap-3 border-t border-slate-200 px-4 py-3">
+          <n-alert
+            v-if="priceSettingsError"
+            type="warning"
+            title="价格设置保存失败"
+            :show-icon="false"
+          >
+            {{ priceSettingsError }}
+          </n-alert>
+
+          <div class="overflow-x-auto rounded-md border border-slate-200">
+            <table class="min-w-[760px] w-full border-collapse text-sm">
+              <thead class="bg-slate-50 text-xs font-medium text-slate-500">
+                <tr>
+                  <th class="w-16 px-3 py-2 text-left">启用</th>
+                  <th class="min-w-52 px-3 py-2 text-left">模型 / profile</th>
+                  <th class="w-40 px-3 py-2 text-left">Input $/M</th>
+                  <th class="w-44 px-3 py-2 text-left">Cached input $/M</th>
+                  <th class="w-40 px-3 py-2 text-left">Output $/M</th>
+                  <th class="w-20 px-3 py-2 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="profile in priceDraft.priceProfiles"
+                  :key="profile.id"
+                  class="border-t border-slate-200"
+                >
+                  <td class="px-3 py-2 align-middle">
+                    <input
+                      type="radio"
+                      name="active-price-profile"
+                      class="size-4 accent-slate-950"
+                      :checked="priceDraft.activePriceProfileId === profile.id"
+                      :aria-label="`启用 ${profile.label || profile.id}`"
+                      @change="priceDraft.activePriceProfileId = profile.id"
+                    />
+                  </td>
+                  <td class="px-3 py-2 align-middle">
+                    <n-input v-model:value="profile.label" placeholder="模型或价格 profile 名称" />
+                  </td>
+                  <td class="px-3 py-2 align-middle">
+                    <n-input-number v-model:value="profile.inputPerMillion" :min="0" :step="0.0001" class="w-full" />
+                  </td>
+                  <td class="px-3 py-2 align-middle">
+                    <n-input-number v-model:value="profile.cachedInputPerMillion" :min="0" :step="0.0001" class="w-full" />
+                  </td>
+                  <td class="px-3 py-2 align-middle">
+                    <n-input-number v-model:value="profile.outputPerMillion" :min="0" :step="0.0001" class="w-full" />
+                  </td>
+                  <td class="px-3 py-2 text-right align-middle">
+                    <n-button
+                      size="small"
+                      quaternary
+                      type="error"
+                      :disabled="priceDraft.priceProfiles.length <= 1"
+                      @click="removePriceProfile(profile.id)"
+                    >
+                      删除
+                    </n-button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs text-slate-500">{{ priceSettingsStatus }}</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <n-button size="small" secondary @click="addPriceProfile">新增模型价格</n-button>
+              <n-button
+                size="small"
+                type="primary"
+                :loading="priceSettingsBusy"
+                :disabled="!priceDraft.priceProfiles.length"
+                @click="emitSavePriceSettings"
+              >
+                保存价格设置
+              </n-button>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <div
+        v-else-if="props.result"
+        class="rounded-lg border border-dashed border-slate-300 bg-white/70 px-4 py-4 text-sm text-slate-500"
+      >
+        还没有可用于估算的价格设置。
       </div>
       <div
         v-else
@@ -53,52 +285,111 @@
         等待实时数据返回。
       </div>
     </section>
-
-    <section v-if="resetCreditRows.length" class="grid gap-3">
-      <section-header
-        badge="Reset"
-        title="重置卡明细"
-        :description="`${resetCreditRows.length} 张可显示卡片`"
-        compact
-      />
-      <reset-credit-list :credits="resetCreditRows" />
-    </section>
-
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
-import { NAlert } from "naive-ui";
+import { computed, ref, watch } from "vue";
+import { NAlert, NButton, NInput, NInputNumber } from "naive-ui";
 import {
   clampPercent,
   formatCompact,
   formatCurrency,
   formatDateTime,
   formatDurationSeconds,
-  formatNullableCompact,
   formatNullablePercent,
   formatWindowLabel,
   formatWindowSeconds
 } from "../formatters";
-import type { DashboardResult, ParsedResetCredit, QuotaWindow } from "../types";
-import MetricTile from "./overview/MetricTile.vue";
+import type {
+  ApiEquivalentCostEstimate,
+  AppSettings,
+  DashboardResult,
+  PriceProfileSetting,
+  QuotaWindow,
+  SettingsState,
+  Totals,
+  UsageReport
+} from "../types";
 import QuotaWindowPanel from "./overview/QuotaWindowPanel.vue";
-import ResetCreditList from "./overview/ResetCreditList.vue";
 import SectionHeader from "./overview/SectionHeader.vue";
 import type {
   QuotaWindowDisplay,
-  ResetCreditDisplay,
-  SummaryCard,
   Tone
 } from "./overview/types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+type SubscriptionBanner = {
+  plan: string;
+  remainingLabel: string;
+  dateLabel: string;
+  tone: Tone;
+};
+
+type ConsumptionRow = {
+  key: string;
+  title: string;
+  rangeLabel: string;
+  tokenLabel: string;
+  uncachedInputLabel: string;
+  cachedInputLabel: string;
+  outputLabel: string;
+  tokenCompositionSegments: TokenCompositionSegment[];
+  tokenCompositionLabel: string;
+  costCompositionSegments: TokenCompositionSegment[];
+  costCompositionLabel: string;
+  cacheHitRateLabel: string;
+  turnsLabel: string;
+  threadsLabel: string;
+  costLabel: string;
+  priceLabel: string;
+  note: string;
+};
+
+type TokenCompositionSegment = {
+  key: string;
+  label: string;
+  valueLabel: string;
+  percent: number;
+  color: string;
+};
+
+type CostBreakdown = {
+  input: number;
+  cachedInput: number;
+  output: number;
+  total: number;
+};
+
 const props = defineProps<{
   result: DashboardResult | null;
   fatalError: string | null;
+  sevenDayUsageReport: UsageReport | null;
+  sevenDayUsageRangeLabel: string | null;
+  subscriptionUsageReport: UsageReport | null;
+  subscriptionUsageRangeLabel: string | null;
+  usageSummaryError: string | null;
+  settingsState: SettingsState | null;
+  priceSettingsBusy: boolean;
+  priceSettingsStatus: string;
+  priceSettingsError: string | null;
 }>();
+
+const emit = defineEmits<{
+  savePriceSettings: [settings: AppSettings];
+}>();
+
+const priceSettingsCollapsed = ref(true);
+const priceDraft = ref<AppSettings | null>(null);
+
+watch(
+  () => props.settingsState?.settings,
+  (settings) => {
+    priceDraft.value = settings ? cloneSettings(settings) : null;
+  },
+  { immediate: true }
+);
 
 const guidance = computed(() => {
   const result = props.result;
@@ -157,81 +448,204 @@ const quotaWindows = computed<QuotaWindowDisplay[]>(() => orderedQuotaWindows(qu
     };
   }));
 
-const summaryCards = computed<SummaryCard[]>(() => {
+const subscriptionBanner = computed<SubscriptionBanner | null>(() => {
+  const subscription = props.result?.manualSubscription;
+  if (!subscription) return null;
+
+  const daysUntilDate = daysUntilDateString(subscription.renewalOrExpirationDate);
+  const remainingLabel = daysUntilDate === null
+    ? subscription.statusLabel
+    : daysUntilDate < 0
+      ? "已过期"
+      : `剩余 ${formatDurationDays(daysUntilDate)}`;
+  const tone = daysUntilDate !== null && daysUntilDate < 0
+    ? "error"
+    : subscription.status === "ends" || subscription.status === "expires" || (daysUntilDate !== null && daysUntilDate <= 3)
+      ? "warning"
+      : subscription.status === "unknown"
+        ? "neutral"
+        : "ok";
+
+  return {
+    plan: subscription.chatgptPlan,
+    remainingLabel,
+    dateLabel: `${subscription.renewalOrExpirationDate} ${subscription.statusLabel}`,
+    tone
+  };
+});
+
+const subscriptionBannerToneClass = computed(() => {
+  const tone = subscriptionBanner.value?.tone ?? "neutral";
+  const classes: Record<Tone, string> = {
+    ok: "border-blue-200/80",
+    warning: "border-amber-200/90",
+    error: "border-red-200/90",
+    neutral: "border-slate-200"
+  };
+  return classes[tone];
+});
+
+const activePrice = computed(() => {
+  const result = props.result;
+  return result ? activePriceProfile(result) : null;
+});
+
+const activePriceDraft = computed<PriceProfileSetting>(() => {
+  const settings = priceDraft.value;
+  const fallback = {
+    id: "",
+    label: "",
+    inputPerMillion: 0,
+    cachedInputPerMillion: 0,
+    outputPerMillion: 0
+  };
+  if (!settings) return fallback;
+  return settings.priceProfiles.find((profile) => profile.id === settings.activePriceProfileId)
+    ?? settings.priceProfiles[0]
+    ?? fallback;
+});
+
+const consumptionRows = computed<ConsumptionRow[]>(() => {
   const result = props.result;
   if (!result) return [];
 
-  const recentTotals = result.derivedMetrics.recentTotals;
-  const weeklyEstimate = result.derivedMetrics.usageEstimate.weeklyTokenQuota
-    ?? result.derivedMetrics.remaining.weeklyEstimate;
-  const activeCost = result.derivedMetrics.usageEstimate.activeApiEquivalentCost;
-  const resetCreditsOverview = resetCreditsMetric(result);
-  const manualSubscriptionOverview = manualSubscriptionMetric(result.manualSubscription);
-  const alertCount = result.derivedMetrics.usageEstimate.alerts.length;
-  const warningCount = result.derivedMetrics.usageEstimate.warnings.length;
-  const storageValue = result.storageError
-    ? "缓存失败"
-    : result.snapshot
-      ? "已缓存"
-      : "未缓存";
-  const statusTone = overviewStatusTone(result, alertCount);
-  const statusValue = result.credentialStatus !== "valid"
-    ? "凭据异常"
-    : alertCount > 0
-      ? `${alertCount} 条提醒`
-      : result.success && !result.storageError
-        ? "正常"
-        : "需处理";
-  const weeklyRemaining = weeklyEstimate ? Math.max(0, 100 - weeklyEstimate.usedPercent) : null;
-  const cards: SummaryCard[] = [
+  const price = activePrice.value;
+  const sevenDayTotals = reportTotals(props.sevenDayUsageReport);
+  const subscriptionTotals = reportTotals(props.subscriptionUsageReport);
+  const sevenDayCost = estimateApiCostBreakdown(sevenDayTotals, price);
+  const subscriptionCost = estimateApiCostBreakdown(subscriptionTotals, price);
+  const sevenDayPriceLabel = price
+    ? price.label
+    : "等待价格配置";
+  const subscriptionPriceLabel = price
+    ? price.label
+    : "等待价格配置";
+  const hasSubscriptionRange = Boolean(props.subscriptionUsageRangeLabel);
+
+  return [
     {
-      label: "状态",
-      value: statusValue,
-      detail: `${endpointOkCount(result)}/2 core endpoints · ${storageValue}${warningCount ? ` · ${warningCount} warnings` : ""}`,
-      tone: statusTone
+      key: "current-seven-day-window",
+      title: "当前 7d 额度窗口",
+      rangeLabel: props.sevenDayUsageRangeLabel ?? "等待当前 7d 额度窗口",
+      tokenLabel: formatCompact(sevenDayTotals.totalTokens),
+      uncachedInputLabel: formatCompact(sevenDayTotals.uncachedInputTokens),
+      cachedInputLabel: formatCompact(sevenDayTotals.cachedInputTokens),
+      outputLabel: formatCompact(sevenDayTotals.outputTokens),
+      tokenCompositionSegments: tokenCompositionSegments(sevenDayTotals),
+      tokenCompositionLabel: tokenCompositionLabel(sevenDayTotals),
+      costCompositionSegments: sevenDayCost ? costCompositionSegments(sevenDayCost) : [],
+      costCompositionLabel: sevenDayCost ? costCompositionLabel(sevenDayCost) : "等待价格配置",
+      cacheHitRateLabel: cacheHitRateLabel(sevenDayTotals),
+      turnsLabel: formatCompact(sevenDayTotals.turns),
+      threadsLabel: formatCompact(sevenDayTotals.threads),
+      costLabel: sevenDayCost === null ? "-" : formatCurrency(sevenDayCost.total),
+      priceLabel: sevenDayPriceLabel,
+      note: "日报近似"
     },
     {
-      label: `最近 ${result.derivedMetrics.recentWindowDays} 天`,
-      value: formatCompact(recentTotals.totalTokens),
-      detail: `${formatCompact(recentTotals.turns)} turns · ${formatCompact(recentTotals.threads)} threads`,
-      tone: recentTotals.totalTokens > 0 ? "ok" : "neutral"
-    },
-    {
-      label: "周额度估算",
-      value: formatNullablePercent(weeklyRemaining),
-      detail: weeklyEstimate
-        ? `${formatNullableCompact(weeklyEstimate.remainingTokens)} tokens · ${weeklyEstimate.confidence}`
-        : "等待更多 daily rows",
-      tone: weeklyRemaining === null ? "neutral" : weeklyRemaining <= 20 ? "warning" : "ok"
-    },
-    {
-      label: "API 等价成本",
-      value: activeCost ? formatCurrency(activeCost.total) : "-",
-      detail: activeCost
-        ? `${activeCost.label} · ${result.derivedMetrics.usageEstimate.confidence}`
-        : "等待成本估算",
-      tone: activeCost ? "ok" : "neutral"
+      key: "subscription-window",
+      title: "当前订阅期",
+      rangeLabel: props.subscriptionUsageRangeLabel ?? "未设置订阅计划",
+      tokenLabel: hasSubscriptionRange ? formatCompact(subscriptionTotals.totalTokens) : "-",
+      uncachedInputLabel: hasSubscriptionRange ? formatCompact(subscriptionTotals.uncachedInputTokens) : "-",
+      cachedInputLabel: hasSubscriptionRange ? formatCompact(subscriptionTotals.cachedInputTokens) : "-",
+      outputLabel: hasSubscriptionRange ? formatCompact(subscriptionTotals.outputTokens) : "-",
+      tokenCompositionSegments: hasSubscriptionRange ? tokenCompositionSegments(subscriptionTotals) : [],
+      tokenCompositionLabel: hasSubscriptionRange ? tokenCompositionLabel(subscriptionTotals) : "未设置订阅计划",
+      costCompositionSegments: hasSubscriptionRange && subscriptionCost ? costCompositionSegments(subscriptionCost) : [],
+      costCompositionLabel: hasSubscriptionRange && subscriptionCost ? costCompositionLabel(subscriptionCost) : "等待订阅计划或价格配置",
+      cacheHitRateLabel: hasSubscriptionRange ? cacheHitRateLabel(subscriptionTotals) : "-",
+      turnsLabel: hasSubscriptionRange ? formatCompact(subscriptionTotals.turns) : "-",
+      threadsLabel: hasSubscriptionRange ? formatCompact(subscriptionTotals.threads) : "-",
+      costLabel: hasSubscriptionRange && subscriptionCost !== null ? formatCurrency(subscriptionCost.total) : "-",
+      priceLabel: hasSubscriptionRange ? subscriptionPriceLabel : "等待订阅计划",
+      note: "日报近似"
     }
   ];
-
-  if (resetCreditsOverview) cards.push(resetCreditsOverview);
-  if (manualSubscriptionOverview) cards.push(manualSubscriptionOverview);
-  return cards;
 });
 
-const resetCreditRows = computed<ResetCreditDisplay[]>(() => {
-  const parsed = props.result?.resetCredits.parsedResponse;
-  if (!props.result?.resetCredits.ok || !parsed || parsed.kind !== "rate_limit_reset_credits") return [];
-  if (safeCount(parsed.availableCount) <= 0) return [];
-  return [...parsed.credits].sort(compareResetCredits).map((credit) => ({
-    key: `${credit.title}:${credit.status}:${credit.expiresAt ?? ""}`,
-    title: credit.title || "Reset credit",
-    status: credit.status || "-",
-    grantedAt: credit.grantedAt || "-",
-    expiresAt: credit.expiresAt || "-",
-    available: credit.status.toLowerCase() === "available"
-  }));
-});
+function tokenCompositionSegments(totals: Totals): TokenCompositionSegment[] {
+  const uncachedInput = Math.max(0, totals.uncachedInputTokens);
+  const cachedInput = Math.max(0, totals.cachedInputTokens);
+  const output = Math.max(0, totals.outputTokens);
+  const total = uncachedInput + cachedInput + output;
+
+  if (total <= 0) return [];
+
+  const segments = [uncachedInput, cachedInput, output].map((value) => (value / total) * 100);
+  return [
+    {
+      key: "uncached-input",
+      label: "Input",
+      valueLabel: formatCompact(totals.uncachedInputTokens),
+      percent: segments[0],
+      color: "#2563eb"
+    },
+    {
+      key: "cached-input",
+      label: "Cached input",
+      valueLabel: formatCompact(totals.cachedInputTokens),
+      percent: segments[1],
+      color: "#14b8a6"
+    },
+    {
+      key: "output",
+      label: "Output",
+      valueLabel: formatCompact(totals.outputTokens),
+      percent: segments[2],
+      color: "#f59e0b"
+    }
+  ].filter((segment) => segment.percent > 0);
+}
+
+function tokenCompositionLabel(totals: Totals): string {
+  return [
+    `Input ${formatCompact(totals.uncachedInputTokens)}`,
+    `Cached input ${formatCompact(totals.cachedInputTokens)}`,
+    `Output ${formatCompact(totals.outputTokens)}`
+  ].join(", ");
+}
+
+function costCompositionSegments(cost: CostBreakdown): TokenCompositionSegment[] {
+  if (cost.total <= 0) return [];
+  return [
+    {
+      key: "input-cost",
+      label: "Input",
+      valueLabel: formatCurrency(cost.input),
+      percent: (cost.input / cost.total) * 100,
+      color: "#2563eb"
+    },
+    {
+      key: "cached-input-cost",
+      label: "Cached input",
+      valueLabel: formatCurrency(cost.cachedInput),
+      percent: (cost.cachedInput / cost.total) * 100,
+      color: "#14b8a6"
+    },
+    {
+      key: "output-cost",
+      label: "Output",
+      valueLabel: formatCurrency(cost.output),
+      percent: (cost.output / cost.total) * 100,
+      color: "#f59e0b"
+    }
+  ].filter((segment) => segment.percent > 0);
+}
+
+function costCompositionLabel(cost: CostBreakdown): string {
+  return [
+    `Input ${formatCurrency(cost.input)}`,
+    `Cached input ${formatCurrency(cost.cachedInput)}`,
+    `Output ${formatCurrency(cost.output)}`
+  ].join(", ");
+}
+
+function cacheHitRateLabel(totals: Totals): string {
+  const inputTotal = totals.uncachedInputTokens + totals.cachedInputTokens;
+  if (inputTotal <= 0) return "-";
+  return formatNullablePercent((totals.cachedInputTokens / inputTotal) * 100);
+}
 
 function quotaWindowsFromParsed(parsed: DashboardResult["usage"]["parsedResponse"]): QuotaWindow[] {
   if (!parsed || parsed.kind !== "wham_usage") return [];
@@ -277,86 +691,91 @@ function quotaShortLabel(window: QuotaWindow): string {
   return "API";
 }
 
-function endpointOkCount(result: DashboardResult): number {
-  return [result.usage, result.dailyWorkspace].filter((endpoint) => endpoint.ok).length;
+function reportTotals(report: UsageReport | null): Totals {
+  const empty: Totals = {
+    users: 0,
+    threads: 0,
+    turns: 0,
+    credits: 0,
+    uncachedInputTokens: 0,
+    cachedInputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0
+  };
+
+  return (report?.dailyTotals ?? []).reduce<Totals>((totals, row) => {
+    totals.users += row.users;
+    totals.threads += row.threads;
+    totals.turns += row.turns;
+    totals.credits += row.credits;
+    totals.uncachedInputTokens += row.uncachedTextInputTokens;
+    totals.cachedInputTokens += row.cachedTextInputTokens;
+    totals.outputTokens += row.textOutputTokens;
+    totals.totalTokens += row.textTotalTokens;
+    return totals;
+  }, empty);
 }
 
-function overviewStatusTone(result: DashboardResult, alertCount: number): Tone {
-  if (result.credentialStatus !== "valid") return "error";
-  if (result.storageError) return "warning";
-  if (!result.success) return "warning";
-  if (alertCount > 0) return "warning";
-  return "ok";
+function activePriceProfile(result: DashboardResult): ApiEquivalentCostEstimate | null {
+  return result.derivedMetrics.usageEstimate.activeApiEquivalentCost
+    ?? result.derivedMetrics.costs.find((cost) => cost.active)
+    ?? result.derivedMetrics.costs[0]
+    ?? null;
 }
 
-function resetCreditsMetric(result: DashboardResult): SummaryCard | null {
-  const endpoint = result.resetCredits;
-  const parsed = endpoint.parsedResponse;
-  if (!endpoint.ok || !parsed || parsed.kind !== "rate_limit_reset_credits") return null;
-
-  const availableCount = safeCount(parsed.availableCount);
-  if (availableCount <= 0) return null;
-  const availableCredits = parsed.credits.filter((credit) => credit.status.toLowerCase() === "available");
-  const displayCredits = availableCredits.length ? availableCredits : parsed.credits;
-  const nearestExpiry = nearestResetCreditExpiry(displayCredits);
-  const title = nearestExpiry?.title || displayCredits[0]?.title || "可用重置卡";
-  const expiresAtMs = nearestExpiry?.expiresAtMs ?? null;
-  const daysUntilExpiry = expiresAtMs ? (expiresAtMs - Date.now()) / DAY_MS : null;
-  const tone = daysUntilExpiry === null
-    ? "ok"
-    : daysUntilExpiry < 0
-      ? "error"
-      : daysUntilExpiry <= 3
-        ? "warning"
-        : "ok";
-
+function estimateApiCostBreakdown(totals: Totals, price: ApiEquivalentCostEstimate | null): CostBreakdown | null {
+  if (!price || totals.totalTokens <= 0) return null;
+  const input = totals.uncachedInputTokens * price.inputPerMillion / 1_000_000;
+  const cachedInput = totals.cachedInputTokens * price.cachedInputPerMillion / 1_000_000;
+  const output = totals.outputTokens * price.outputPerMillion / 1_000_000;
   return {
-    label: "重置卡",
-    value: `${availableCount} 张`,
-    detail: `${title} · 到期 ${expiresAtMs ? formatDateTime(expiresAtMs) : "未知"}`,
-    tone
+    input,
+    cachedInput,
+    output,
+    total: input + cachedInput + output
   };
 }
 
-function manualSubscriptionMetric(subscription: DashboardResult["manualSubscription"]): SummaryCard | null {
-  if (!subscription) return null;
-  const daysUntilDate = daysUntilDateString(subscription.renewalOrExpirationDate);
-  const distance = daysUntilDate === null
-    ? ""
-    : daysUntilDate < 0
-      ? " · 已过期"
-      : ` · ${formatDurationDays(daysUntilDate)}`;
-  const tone = daysUntilDate !== null && daysUntilDate < 0
-    ? "error"
-    : subscription.status === "ends" || subscription.status === "expires" || (daysUntilDate !== null && daysUntilDate <= 3)
-      ? "warning"
-      : subscription.status === "unknown"
-        ? "neutral"
-        : "ok";
-
-  return {
-    label: "订阅计划",
-    value: subscription.chatgptPlan,
-    detail: `${subscription.renewalOrExpirationDate} ${subscription.statusLabel}${distance}`,
-    tone
-  };
+function emitSavePriceSettings(): void {
+  if (!priceDraft.value) return;
+  emit("savePriceSettings", cloneSettings(priceDraft.value));
 }
 
-function nearestResetCreditExpiry(credits: ParsedResetCredit[]): ParsedResetCredit | null {
-  return credits
-    .filter((credit) => credit.expiresAtMs !== null)
-    .sort((left, right) => (left.expiresAtMs ?? Number.MAX_SAFE_INTEGER) - (right.expiresAtMs ?? Number.MAX_SAFE_INTEGER))[0] ?? null;
+function addPriceProfile(): void {
+  if (!priceDraft.value) return;
+  const nextIndex = priceDraft.value.priceProfiles.length + 1;
+  const id = newPriceProfileId();
+  priceDraft.value.priceProfiles.push({
+    id,
+    label: `模型价格 ${nextIndex}`,
+    inputPerMillion: 0,
+    cachedInputPerMillion: 0,
+    outputPerMillion: 0
+  });
+  priceDraft.value.activePriceProfileId = id;
 }
 
-function compareResetCredits(left: ParsedResetCredit, right: ParsedResetCredit): number {
-  const leftExpiry = left.expiresAtMs ?? Number.MAX_SAFE_INTEGER;
-  const rightExpiry = right.expiresAtMs ?? Number.MAX_SAFE_INTEGER;
-  if (leftExpiry !== rightExpiry) return leftExpiry - rightExpiry;
-  return left.title.localeCompare(right.title, "zh-CN");
+function removePriceProfile(id: string): void {
+  if (!priceDraft.value || priceDraft.value.priceProfiles.length <= 1) return;
+  priceDraft.value.priceProfiles = priceDraft.value.priceProfiles.filter((profile) => profile.id !== id);
+  if (!priceDraft.value.priceProfiles.some((profile) => profile.id === priceDraft.value?.activePriceProfileId)) {
+    priceDraft.value.activePriceProfileId = priceDraft.value.priceProfiles[0]?.id ?? "";
+  }
 }
 
-function safeCount(value: number | null | undefined): number {
-  return Number.isFinite(value) ? Math.max(0, Number(value)) : 0;
+function newPriceProfileId(): string {
+  const existingIds = new Set(priceDraft.value?.priceProfiles.map((profile) => profile.id) ?? []);
+  let index = existingIds.size + 1;
+  let id = `custom-${index}`;
+  while (existingIds.has(id)) {
+    index += 1;
+    id = `custom-${index}`;
+  }
+  return id;
+}
+
+function cloneSettings(settings: AppSettings): AppSettings {
+  return JSON.parse(JSON.stringify(settings)) as AppSettings;
 }
 
 function daysUntilDateString(date: string): number | null {
