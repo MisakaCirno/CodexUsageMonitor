@@ -75,9 +75,13 @@ collection can begin without flashing the dashboard window.
 ## Single Instance
 
 The app registers Tauri's single-instance plugin during startup. When a second
-instance is launched, the plugin keeps the original process alive, terminates the
-secondary launch, and calls back into the tray runtime to reopen and focus the
-main window.
+instance is launched without `--minimized`, the plugin keeps the original
+process alive, terminates the secondary launch, and calls back into the tray
+runtime to reopen and focus the main window.
+
+When a second instance is launched with `--minimized`, the callback keeps the
+original process hidden instead. This preserves the autostart and background
+launch contract from StartupRuntime.
 
 This prevents duplicate tray icons, duplicate schedulers, and duplicate snapshot
 writes from multiple app processes.

@@ -1,6 +1,7 @@
 param(
   [switch]$SkipBuild,
   [int]$WaitSeconds = 8,
+  [int]$SecondLaunchTimeoutSeconds = 20,
   [string]$WindowTitle = "Codex Usage Monitor"
 )
 
@@ -124,6 +125,8 @@ try {
     $ids = ($newProcesses | Select-Object -ExpandProperty Id) -join ", "
     throw "Expected one hidden tray process, found: $ids"
   }
+  $firstProcessId = $newProcesses[0].Id
+  Write-Host "Hidden instance PID: $firstProcessId"
 
   $visibleWindows = @(Get-VisibleMonitorWindows -Baseline $baseline -Title $WindowTitle)
   if ($visibleWindows.Count -ne 0) {
@@ -131,7 +134,26 @@ try {
     throw "Expected no visible dashboard windows, found: $ids"
   }
 
-  Write-Host "Start-minimized smoke test passed."
+  Write-Host "Starting second desktop instance with --minimized..."
+  $secondProcess = Start-Process -FilePath $exePath -ArgumentList @("--minimized") -WorkingDirectory (Split-Path $exePath) -PassThru
+
+  if (-not $secondProcess.WaitForExit($SecondLaunchTimeoutSeconds * 1000)) {
+    throw "Second minimized instance did not exit after signaling the first instance."
+  }
+
+  $remainingProcesses = @(Get-NewMonitorProcesses -Baseline $baseline)
+  if ($remainingProcesses.Count -ne 1 -or $remainingProcesses[0].Id -ne $firstProcessId) {
+    $ids = ($remainingProcesses | Select-Object -ExpandProperty Id) -join ", "
+    throw "Expected only the first hidden tray process to remain, found: $ids"
+  }
+
+  $visibleWindows = @(Get-VisibleMonitorWindows -Baseline $baseline -Title $WindowTitle)
+  if ($visibleWindows.Count -ne 0) {
+    $ids = ($visibleWindows | ForEach-Object { "$($_.ProcessId):$($_.Title)" }) -join ", "
+    throw "Expected minimized second launch to keep dashboard hidden, found: $ids"
+  }
+
+  Write-Host "Start-minimized smoke test passed: hidden startup and minimized relaunch behavior are working."
 }
 finally {
   Get-NewMonitorProcesses -Baseline $baseline |
