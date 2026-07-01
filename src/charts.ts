@@ -96,7 +96,8 @@ export function dailyTokenChartOption(rows: DailyChartRow[], visibleWindowDays?:
       right: 18,
       bottom: needsZoom ? 58 : 30,
       left: 58,
-      containLabel: true
+      outerBoundsMode: "same",
+      outerBoundsContain: "axisLabel"
     },
     legend: {
       top: 0,
@@ -180,7 +181,8 @@ export function quotaWindowCombinedChartOption(rows: QuotaWindowCombinedChartRow
       right: 18,
       bottom: 58,
       left: 52,
-      containLabel: true
+      outerBoundsMode: "same",
+      outerBoundsContain: "axisLabel"
     },
     legend: {
       top: 0,

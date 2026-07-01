@@ -25,19 +25,20 @@
           <p class="mt-1 text-sm text-slate-500">5h / 7d used_percent 共享时间轴</p>
         </div>
         <div class="flex min-w-0 items-center gap-2">
-          <UBadge color="neutral" variant="soft" size="sm">wham_usage</UBadge>
+          <n-tag size="small" round :bordered="false">wham_usage</n-tag>
           <span class="truncate text-xs text-slate-500">{{ quotaWindowRange }}</span>
         </div>
       </header>
 
-      <UAlert
+      <n-alert
         v-if="quotaHistoryError"
         class="mt-4"
-        color="warning"
-        variant="soft"
+        type="warning"
         title="额度窗口历史读取失败"
-        :description="quotaHistoryError"
-      />
+        :show-icon="false"
+      >
+        {{ quotaHistoryError }}
+      </n-alert>
       <div
         v-else-if="!quotaHistoryOption"
         class="mt-4 rounded-lg border border-dashed border-slate-300 bg-slate-50/70 px-4 py-10 text-center text-sm text-slate-500"
@@ -58,6 +59,7 @@
 import { computed, watchEffect } from "vue";
 import { useQuery } from "@tanstack/vue-query";
 import { RefreshCw } from "lucide-vue-next";
+import { NAlert, NTag } from "naive-ui";
 import * as backend from "../backend";
 import {
   quotaWindowCombinedChartOption,

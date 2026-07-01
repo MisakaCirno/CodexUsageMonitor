@@ -211,6 +211,13 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         return;
     }
 
+    if debug_close_exits_process() {
+        if let Some(state) = window.try_state::<AppExitState>() {
+            state.request_exit();
+        }
+        return;
+    }
+
     if window
         .try_state::<AppExitState>()
         .is_some_and(|state| state.should_exit())
@@ -298,6 +305,10 @@ fn stop_scheduler(app: &tauri::AppHandle) {
 fn quit_app(app: &tauri::AppHandle) {
     app.state::<AppExitState>().request_exit();
     app.exit(0);
+}
+
+fn debug_close_exits_process() -> bool {
+    cfg!(debug_assertions)
 }
 
 fn scheduler_status_text(status: &scheduler::SchedulerStatus) -> String {
@@ -487,5 +498,10 @@ mod tests {
 
         assert!(text.contains("提醒：2 条"));
         assert!(text.contains("low"));
+    }
+
+    #[test]
+    fn debug_build_closes_window_to_exit_process() {
+        assert_eq!(debug_close_exits_process(), cfg!(debug_assertions));
     }
 }

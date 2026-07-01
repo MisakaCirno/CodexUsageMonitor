@@ -1,8 +1,8 @@
 <template>
   <div class="grid min-w-0 gap-1.5" :class="{ 'gap-1': compact }">
-    <UBadge class="w-fit" color="neutral" variant="soft" size="xs">
+    <n-tag class="w-fit" size="small" round :bordered="false">
       {{ badge }}
-    </UBadge>
+    </n-tag>
     <div class="min-w-0">
       <h2 class="text-base font-semibold text-slate-950">{{ title }}</h2>
       <p v-if="description" class="mt-0.5 text-sm text-slate-500">{{ description }}</p>
@@ -11,6 +11,8 @@
 </template>
 
 <script setup lang="ts">
+import { NTag } from "naive-ui";
+
 defineProps<{
   badge: string;
   title: string;

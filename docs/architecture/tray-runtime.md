@@ -56,6 +56,11 @@ not enabled.
 Closing the `main` window prevents the close event and hides the window. This
 keeps the scheduler and tray icon alive for long-running quota observation.
 
+In debug builds, closing the `main` window requests process exit instead. This
+keeps `npm run tauri:dev` from leaving a hidden tray process and Vite server
+behind during development. Release and portable builds keep the normal
+close-to-tray behavior.
+
 Left-clicking or double-clicking the tray icon reopens and focuses the main
 window. Right-clicking shows the context menu.
 

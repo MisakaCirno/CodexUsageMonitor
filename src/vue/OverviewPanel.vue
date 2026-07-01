@@ -1,12 +1,13 @@
 <template>
   <div class="grid gap-4">
-    <UAlert
+    <n-alert
       v-if="guidance"
-      :color="guidance.color"
-      variant="soft"
+      :type="guidance.color"
       :title="guidance.title"
-      :description="guidance.message"
-    />
+      :show-icon="false"
+    >
+      {{ guidance.message }}
+    </n-alert>
 
     <section class="grid gap-3">
       <section-header
@@ -89,6 +90,7 @@
 
 <script setup lang="ts">
 import { computed } from "vue";
+import { NAlert } from "naive-ui";
 import {
   clampPercent,
   formatCompact,
