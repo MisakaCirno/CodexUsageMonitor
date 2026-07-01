@@ -42,7 +42,17 @@ export type QuotaWindowCombinedChartRows = {
   secondaryRows: UsageWindowChartRow[];
 };
 
-type QuotaWindowPointValue = [number, number, string, number | null, number | null];
+type QuotaWindowPointValue = [number, number | null, string, number | null, number | null];
+
+type QuotaWindowRange = {
+  min: number;
+  max: number;
+};
+
+type PrimaryWindowSegment = {
+  resetAtMs: number;
+  rows: UsageWindowChartRow[];
+};
 
 type EChartTooltipParam = {
   axisValue?: string | number;
@@ -58,6 +68,8 @@ const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
 const FIVE_HOUR_WINDOW_MS = 5 * HOUR_MS;
 const SEVEN_DAY_WINDOW_MS = 7 * 24 * HOUR_MS;
+const QUOTA_WINDOW_DOMAIN_PADDING_RATIO = 0.02;
+const FIVE_HOUR_SEGMENT_RESET_TOLERANCE_MS = 30 * MINUTE_MS;
 const CHART_COLORS = {
   uncached: "#0f62fe",
   cached: "#007d79",
@@ -70,17 +82,16 @@ const CHART_COLORS = {
   grid: "#d9e2ec",
   tooltipBg: "#111827"
 } as const;
-const FIVE_HOUR_POINT_COLORS = [
+const QUOTA_SECONDARY_LINE_OPACITY = 0.48;
+const FIVE_HOUR_SEGMENT_COLORS = [
   "#0f62fe",
-  "#007d79",
-  "#6929c4",
-  "#fa4d56",
-  "#ff832b",
   "#8a3ffc",
   "#1192e8",
-  "#198038"
+  "#ff832b",
+  "#fa4d56",
+  "#198038",
+  "#6929c4"
 ] as const;
-
 export function dailyTokenChartOption(rows: DailyChartRow[], visibleWindowDays?: number): EChartsOption {
   const visibleDays = Math.max(1, visibleWindowDays ?? rows.length);
   const needsZoom = rows.length > visibleDays;
@@ -251,18 +262,27 @@ export function quotaWindowCombinedChartOption(rows: QuotaWindowCombinedChartRow
     ],
     series: [
       {
-        name: "7d used_percent",
+        name: "7d trend",
         type: "line",
         smooth: false,
-        showSymbol: !denseSecondary,
+        showSymbol: false,
         symbol: "circle",
-        symbolSize: denseSecondary ? 3 : 7,
-        lineStyle: { width: 3 },
-        itemStyle: { color: CHART_COLORS.secondaryWindow },
-        areaStyle: { color: `${CHART_COLORS.secondaryWindow}18` },
+        symbolSize: denseSecondary ? 3 : 5,
+        z: 1,
+        lineStyle: {
+          width: 4,
+          type: "solid",
+          color: CHART_COLORS.secondaryWindow,
+          opacity: QUOTA_SECONDARY_LINE_OPACITY
+        },
+        itemStyle: { color: CHART_COLORS.secondaryWindow, opacity: QUOTA_SECONDARY_LINE_OPACITY },
         emphasis: {
           focus: "series",
           scale: 1.35,
+          lineStyle: {
+            width: 4.5,
+            opacity: 0.78
+          },
           itemStyle: {
             borderColor: "#ffffff",
             borderWidth: 2,
@@ -285,31 +305,7 @@ export function quotaWindowCombinedChartOption(rows: QuotaWindowCombinedChartRow
           : undefined,
         data: rows.secondaryRows.map((row) => quotaWindowPointValue(row))
       },
-      {
-        name: "5h samples",
-        type: "scatter",
-        symbol: "circle",
-        symbolSize: densePrimary ? 6 : 9,
-        large: densePrimary,
-        itemStyle: {
-          borderColor: "#ffffff",
-          borderWidth: 1
-        },
-        emphasis: {
-          focus: "series",
-          scale: 1.45,
-          itemStyle: {
-            borderColor: "#ffffff",
-            borderWidth: 2,
-            shadowBlur: 10,
-            shadowColor: "rgba(15, 23, 42, 0.18)"
-          }
-        },
-        data: rows.primaryRows.map((row) => ({
-          value: quotaWindowPointValue(row),
-          itemStyle: { color: fiveHourPointColor(row, rows.domain) }
-        }))
-      }
+      ...primaryWindowLineSeries(rows.primaryRows, densePrimary)
     ]
   };
 }
@@ -320,7 +316,7 @@ export function quotaWindowCombinedChartRows(
 ): QuotaWindowCombinedChartRows {
   const secondaryDrawable = drawableUsageWindowRows(secondaryRows);
   const primaryDrawable = drawableUsageWindowRows(primaryRows);
-  const domain = currentSevenDayWindowDomain(secondaryDrawable, primaryDrawable) ?? fallbackSevenDayWindowDomain();
+  const domain = currentQuotaWindowDomain(primaryDrawable, secondaryDrawable) ?? fallbackQuotaWindowDomain();
 
   return {
     domain,
@@ -336,7 +332,7 @@ export function quotaWindowCombinedChartDomain(
   const secondaryDrawable = drawableUsageWindowRows(secondaryRows);
   const primaryDrawable = drawableUsageWindowRows(primaryRows);
 
-  return currentSevenDayWindowDomain(secondaryDrawable, primaryDrawable);
+  return currentQuotaWindowDomain(primaryDrawable, secondaryDrawable);
 }
 
 function dailyBarSeries(name: string, data: number[]): Record<string, unknown> {
@@ -376,45 +372,78 @@ function fiveHourResetBoundaries(rows: UsageWindowChartRow[], domain: TimeDomain
   return [...boundaries].sort((left, right) => left - right);
 }
 
-function currentSevenDayWindowDomain(
-  secondaryRows: UsageWindowChartRow[],
-  fallbackRows: UsageWindowChartRow[]
+function currentQuotaWindowDomain(
+  primaryRows: UsageWindowChartRow[],
+  secondaryRows: UsageWindowChartRow[]
 ): TimeDomain | null {
+  const latestPrimary = latestUsageWindowRow(primaryRows);
   const latestSecondary = latestUsageWindowRow(secondaryRows);
-  const fallbackLatest = latestUsageWindowRow(fallbackRows);
-  const latest = latestSecondary ?? fallbackLatest;
+  const latest = latestPrimary ?? latestSecondary;
 
   if (!latest) {
     return null;
   }
 
-  const windowMs = latestSecondary
-    ? windowDurationMs(latestSecondary, SEVEN_DAY_WINDOW_MS)
-    : SEVEN_DAY_WINDOW_MS;
-  const resetAtMs = latest.resetAtMs && latest.resetAtMs > latest.sourceCollectedAtMs
-    ? latest.resetAtMs
-    : latest.sourceCollectedAtMs + windowMs;
-  const max = ceilTime(resetAtMs, HOUR_MS);
-  const min = max - windowMs;
+  const activeRange = latestPrimary
+    ? quotaWindowRange(latestPrimary, FIVE_HOUR_WINDOW_MS, quotaWindowDomainPadding(FIVE_HOUR_WINDOW_MS))
+    : quotaWindowRangeWithDuration(latest, FIVE_HOUR_WINDOW_MS, quotaWindowDomainPadding(FIVE_HOUR_WINDOW_MS));
+  const fullRange = latestSecondary
+    ? quotaWindowRange(latestSecondary, SEVEN_DAY_WINDOW_MS, 0)
+    : sevenDayRangeContaining(activeRange);
+  const min = Math.min(fullRange.min, activeRange.min);
+  const max = Math.max(fullRange.max, activeRange.max);
 
   return {
     min,
     max,
-    startValue: min,
-    endValue: max
+    startValue: activeRange.min,
+    endValue: activeRange.max
   };
 }
 
-function fallbackSevenDayWindowDomain(): TimeDomain {
-  const max = ceilTime(Date.now(), HOUR_MS);
-  const min = max - SEVEN_DAY_WINDOW_MS;
+function fallbackQuotaWindowDomain(): TimeDomain {
+  const windowEnd = ceilTime(Date.now(), MINUTE_MS);
+  const paddingMs = quotaWindowDomainPadding(FIVE_HOUR_WINDOW_MS);
+  const activeRange = {
+    min: windowEnd - FIVE_HOUR_WINDOW_MS - paddingMs,
+    max: windowEnd + paddingMs
+  };
+  const fullRange = sevenDayRangeContaining(activeRange);
 
   return {
-    min,
-    max,
-    startValue: min,
-    endValue: max
+    min: fullRange.min,
+    max: fullRange.max,
+    startValue: activeRange.min,
+    endValue: activeRange.max
   };
+}
+
+function quotaWindowRange(row: UsageWindowChartRow, fallbackMs: number, paddingMs: number): QuotaWindowRange {
+  const windowMs = windowDurationMs(row, fallbackMs);
+  return quotaWindowRangeWithDuration(row, windowMs, paddingMs);
+}
+
+function quotaWindowRangeWithDuration(row: UsageWindowChartRow, windowMs: number, paddingMs: number): QuotaWindowRange {
+  const resetAtMs = row.resetAtMs && row.resetAtMs > row.sourceCollectedAtMs
+    ? row.resetAtMs
+    : row.sourceCollectedAtMs + windowMs;
+  const windowEnd = ceilTime(resetAtMs, MINUTE_MS);
+
+  return {
+    min: windowEnd - windowMs - paddingMs,
+    max: windowEnd + paddingMs
+  };
+}
+
+function sevenDayRangeContaining(range: QuotaWindowRange): QuotaWindowRange {
+  return {
+    min: range.max - SEVEN_DAY_WINDOW_MS,
+    max: range.max
+  };
+}
+
+function quotaWindowDomainPadding(windowMs: number): number {
+  return Math.max(5 * MINUTE_MS, Math.round(windowMs * QUOTA_WINDOW_DOMAIN_PADDING_RATIO));
 }
 
 function ceilTime(value: number, unitMs: number): number {
@@ -446,12 +475,73 @@ function quotaWindowPointValue(row: UsageWindowChartRow): QuotaWindowPointValue 
   ];
 }
 
-function fiveHourPointColor(row: UsageWindowChartRow, domain: TimeDomain): string {
-  const windowEnd = row.resetAtMs && Number.isFinite(row.resetAtMs)
-    ? row.resetAtMs
-    : row.sourceCollectedAtMs;
-  const bucket = Math.max(0, Math.floor((windowEnd - domain.min) / FIVE_HOUR_WINDOW_MS));
-  return FIVE_HOUR_POINT_COLORS[bucket % FIVE_HOUR_POINT_COLORS.length];
+function primaryWindowSegmentResetAtMs(row: UsageWindowChartRow): number {
+  if (row.resetAtMs !== null && Number.isFinite(row.resetAtMs)) {
+    return row.resetAtMs;
+  }
+
+  const windowMs = windowDurationMs(row, FIVE_HOUR_WINDOW_MS);
+  return Math.floor(row.sourceCollectedAtMs / windowMs + 1) * windowMs;
+}
+
+function primaryWindowLineSeries(rows: UsageWindowChartRow[], dense: boolean): Record<string, unknown>[] {
+  return primaryWindowSegments(rows).map((segment, index) => {
+    const color = fiveHourSegmentColor(index);
+
+    return {
+      name: "5h windows",
+      type: "line",
+      smooth: false,
+      showSymbol: !dense,
+      symbol: "circle",
+      symbolSize: dense ? 4 : 7,
+      z: 3,
+      lineStyle: { width: dense ? 2.5 : 3, type: "dashed", color, opacity: 0.96 },
+      itemStyle: {
+        color,
+        borderColor: "#ffffff",
+        borderWidth: dense ? 0 : 1
+      },
+      emphasis: {
+        focus: "series",
+        scale: 1.35,
+        lineStyle: {
+          width: dense ? 3 : 3.5,
+          opacity: 1
+        },
+        itemStyle: {
+          borderColor: "#ffffff",
+          borderWidth: 2,
+          shadowBlur: 10,
+          shadowColor: `${color}55`
+        }
+      },
+      data: segment.rows.map((row) => quotaWindowPointValue(row))
+    };
+  });
+}
+
+function fiveHourSegmentColor(index: number): string {
+  const palette: readonly string[] = FIVE_HOUR_SEGMENT_COLORS;
+  const colors = palette.filter((color) => color !== CHART_COLORS.secondaryWindow);
+  return colors[index % colors.length] ?? CHART_COLORS.primaryWindow;
+}
+
+function primaryWindowSegments(rows: UsageWindowChartRow[]): PrimaryWindowSegment[] {
+  const segments: PrimaryWindowSegment[] = [];
+
+  rows.forEach((row) => {
+    const resetAtMs = primaryWindowSegmentResetAtMs(row);
+    const current = segments[segments.length - 1];
+    if (current && Math.abs(resetAtMs - current.resetAtMs) <= FIVE_HOUR_SEGMENT_RESET_TOLERANCE_MS) {
+      current.rows.push(row);
+      return;
+    }
+
+    segments.push({ resetAtMs, rows: [row] });
+  });
+
+  return segments;
 }
 
 function chartTextStyle(fontSize = 12): { color: string; fontSize: number; fontFamily: string } {
@@ -476,11 +566,16 @@ function dailyTokenTooltip(params: unknown, rows: DailyChartRow[]): string {
 }
 
 function quotaWindowTooltip(params: unknown): string {
-  const items = tooltipItems(params);
+  const items = tooltipItems(params).filter((item) => {
+    const data = tooltipDataValue(item.data);
+    return data[1] !== null && data[1] !== undefined;
+  });
+  if (!items.length) return "";
+
   const lines = items.map((item) => {
     const data = tooltipDataValue(item.data);
     const collectedAt = Number(data[0] ?? item.axisValue ?? 0);
-    const used = Number(data[1] ?? 0);
+    const used = data[1] === null || data[1] === undefined ? null : Number(data[1]);
     const resetAtMs = data[3] === null || data[3] === undefined ? null : Number(data[3]);
     const limitSeconds = data[4] === null || data[4] === undefined ? null : Number(data[4]);
 

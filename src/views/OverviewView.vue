@@ -1,65 +1,151 @@
 <template>
   <div class="grid gap-4">
-    <section class="flex flex-col gap-3 rounded-lg border border-[var(--color-border)] bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
-      <div class="min-w-0">
-        <strong class="block text-sm font-semibold text-slate-950">实时用量</strong>
-        <p class="mt-1 truncate text-sm text-slate-500">{{ refreshDescription }}</p>
-      </div>
-      <button
-        type="button"
-        class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-medium text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
-        :disabled="isRefreshing"
-        @click="refreshDashboard"
-      >
-        <RefreshCw class="size-4" :class="{ 'animate-spin': isRefreshing }" aria-hidden="true" />
-        <span>刷新</span>
-      </button>
-    </section>
-
-    <overview-panel :result="result" :fatal-error="fatalError" />
-
     <section class="rounded-lg border border-[var(--color-border)] bg-white p-4 shadow-sm">
-      <header class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <header class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-start">
         <div class="min-w-0">
-          <h2 class="text-base font-semibold text-slate-950">额度变化</h2>
-          <p class="mt-1 text-sm text-slate-500">5h / 7d used_percent 共享时间轴</p>
+          <strong class="block text-sm font-semibold text-slate-950">实时用量</strong>
+          <p class="mt-1 truncate text-sm text-slate-500">{{ refreshDescription }}</p>
         </div>
-        <div class="flex min-w-0 items-center gap-2">
-          <n-tag size="small" round :bordered="false">wham_usage</n-tag>
-          <span class="truncate text-xs text-slate-500">{{ quotaWindowRange }}</span>
+        <div
+          v-if="endpointListCollapsed && endpointSummaries.length"
+          class="flex h-9 items-center justify-center gap-2 sm:px-4"
+          :aria-label="endpointStatusSummaryLabel"
+        >
+          <n-tooltip
+            v-for="endpoint in endpointSummaries"
+            :key="endpoint.key"
+            trigger="hover"
+          >
+            <template #trigger>
+              <span
+                class="inline-flex size-5 items-center justify-center rounded-full focus:outline-none focus:ring-2 focus:ring-slate-300"
+                tabindex="0"
+                :aria-label="endpointTooltipLabel(endpoint)"
+              >
+                <span
+                  class="size-2.5 rounded-full ring-2 ring-white"
+                  :class="endpoint.ok ? 'bg-blue-500' : 'bg-red-500'"
+                ></span>
+              </span>
+            </template>
+            <div class="grid max-w-80 gap-1 text-xs">
+              <strong>{{ endpoint.key }}</strong>
+              <span>{{ endpoint.purpose }}</span>
+              <span>状态：{{ endpoint.status }}</span>
+              <span>耗时：{{ endpoint.durationLabel }}</span>
+              <span>解析器：{{ endpoint.parserLabel }}</span>
+              <span>{{ endpoint.detail }}</span>
+            </div>
+          </n-tooltip>
+        </div>
+        <div class="flex shrink-0 items-center gap-2 sm:justify-self-end">
+          <button
+            type="button"
+            class="inline-flex size-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+            :aria-expanded="!endpointListCollapsed"
+            :title="endpointListToggleLabel"
+            @click="endpointListCollapsed = !endpointListCollapsed"
+          >
+            <ChevronDown
+              class="size-4 transition-transform"
+              :class="{ '-rotate-90': endpointListCollapsed }"
+              aria-hidden="true"
+            />
+            <span class="sr-only">{{ endpointListToggleLabel }}</span>
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-9 min-w-24 shrink-0 items-center justify-center gap-2 rounded-lg bg-slate-950 px-3 text-sm font-medium text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+            :disabled="isRefreshing"
+            @click="refreshDashboard"
+          >
+            <RefreshCw class="size-4" :class="{ 'animate-spin': isRefreshing }" aria-hidden="true" />
+            <span>刷新</span>
+          </button>
         </div>
       </header>
 
-      <n-alert
-        v-if="quotaHistoryError"
-        class="mt-4"
-        type="warning"
-        title="额度窗口历史读取失败"
-        :show-icon="false"
-      >
-        {{ quotaHistoryError }}
-      </n-alert>
-      <div
-        v-else-if="!quotaHistoryOption"
-        class="mt-4 rounded-lg border border-dashed border-slate-300 bg-slate-50/70 px-4 py-10 text-center text-sm text-slate-500"
-      >
-        还没有缓存 wham_usage 额度窗口历史。开启自动定时采集后，这里会形成 5h / 7d 曲线。
+      <div v-if="!endpointListCollapsed && endpointSummaries.length" class="mt-3 overflow-hidden rounded-md border border-slate-200">
+        <div
+          class="hidden grid-cols-[minmax(0,1.35fr)_88px_92px_minmax(0,1fr)] gap-3 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-500 md:grid"
+        >
+          <span>API</span>
+          <span>状态</span>
+          <span>耗时</span>
+          <span>解析器</span>
+        </div>
+        <div
+          v-for="endpoint in endpointSummaries"
+          :key="endpoint.key"
+          class="grid gap-2 border-t border-slate-200 px-3 py-2.5 text-xs first:border-t-0 md:grid-cols-[minmax(0,1.35fr)_88px_92px_minmax(0,1fr)] md:items-center md:gap-3 md:first:border-t"
+          :title="endpoint.detail"
+        >
+          <div class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
+            <span class="size-2 shrink-0 rounded-full" :class="endpoint.ok ? 'bg-blue-500' : 'bg-red-500'"></span>
+            <div class="min-w-0">
+              <strong class="block truncate font-semibold text-slate-800">{{ endpoint.key }}</strong>
+              <span class="block truncate text-slate-500">{{ endpoint.purpose }}</span>
+            </div>
+          </div>
+          <span
+            class="w-fit rounded-md px-1.5 py-0.5 font-semibold"
+            :class="endpoint.ok ? 'bg-blue-100 text-blue-700' : 'bg-red-100 text-red-700'"
+          >
+            {{ endpoint.status }}
+          </span>
+          <span class="text-slate-600">{{ endpoint.durationLabel }}</span>
+          <span class="min-w-0 truncate text-slate-500">{{ endpoint.parserLabel }}</span>
+        </div>
       </div>
-      <e-chart-view
-        v-else
-        class="mt-4"
-        :option="quotaHistoryOption"
-        chart-label="当前 7d 额度窗口内的 5h 与 7d used_percent 共享时间轴图"
-      />
+      <p v-else-if="!endpointListCollapsed" class="mt-3 rounded-md border border-dashed border-slate-300 bg-slate-50/70 px-3 py-4 text-center text-xs text-slate-400">
+        等待接口请求结果。
+      </p>
     </section>
+
+    <overview-panel :result="result" :fatal-error="fatalError">
+      <template #quota-detail>
+        <section class="grid gap-3">
+          <header class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div class="min-w-0">
+              <h2 class="text-base font-semibold text-slate-950">额度变化</h2>
+              <p class="mt-1 text-sm text-slate-500">默认聚焦当前 5h，可拖拽查看完整 7d used_percent</p>
+            </div>
+            <div class="flex min-w-0 items-center gap-2">
+              <n-tag size="small" round :bordered="false">wham_usage</n-tag>
+              <span class="truncate text-xs text-slate-500">{{ quotaWindowRange }}</span>
+            </div>
+          </header>
+
+          <n-alert
+            v-if="quotaHistoryError"
+            type="warning"
+            title="额度窗口历史读取失败"
+            :show-icon="false"
+          >
+            {{ quotaHistoryError }}
+          </n-alert>
+          <div
+            v-else-if="!quotaHistoryOption"
+            class="rounded-lg border border-dashed border-slate-300 bg-slate-50/70 px-4 py-10 text-center text-sm text-slate-500"
+          >
+            还没有缓存 wham_usage 额度窗口历史。开启自动定时采集后，这里会形成 5h / 7d 曲线。
+          </div>
+          <e-chart-view
+            v-else
+            :option="quotaHistoryOption"
+            chart-label="默认聚焦当前 5h、可拖拽查看完整 7d 的 used_percent 折线图"
+          />
+        </section>
+      </template>
+    </overview-panel>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, watchEffect } from "vue";
+import { computed, ref, watchEffect } from "vue";
 import { useQuery } from "@tanstack/vue-query";
-import { RefreshCw } from "lucide-vue-next";
-import { NAlert, NTag } from "naive-ui";
+import { ChevronDown, RefreshCw } from "lucide-vue-next";
+import { NAlert, NTag, NTooltip } from "naive-ui";
 import * as backend from "../backend";
 import {
   quotaWindowCombinedChartDomain,
@@ -83,7 +169,18 @@ type UsageWindowHistoryRange = {
   toMs: number;
 };
 
+type EndpointSummary = {
+  key: string;
+  ok: boolean;
+  status: string;
+  purpose: string;
+  durationLabel: string;
+  parserLabel: string;
+  detail: string;
+};
+
 const appStore = useAppStore();
+const endpointListCollapsed = ref(false);
 
 const dashboardQuery = useQuery<DashboardResult>({
   queryKey: ["dashboard"],
@@ -118,6 +215,25 @@ const quotaHistoryQuery = useQuery<ReportUsageWindow[]>({
 });
 
 const result = computed(() => dashboardQuery.data.value ?? null);
+const endpointSummaries = computed<EndpointSummary[]>(() => {
+  const dashboard = result.value;
+  if (!dashboard) return [];
+  return [dashboard.usage, dashboard.dailyWorkspace].map((endpoint) => ({
+    key: endpoint.key,
+    ok: endpoint.ok,
+    status: endpoint.ok ? String(endpoint.status ?? "OK") : String(endpoint.status ?? "ERR"),
+    purpose: endpoint.purpose || endpoint.endpoint,
+    durationLabel: `${endpoint.durationMs} ms`,
+    parserLabel: endpointParserLabel(endpoint),
+    detail: endpointDetail(endpoint)
+  }));
+});
+const endpointListToggleLabel = computed(() => endpointListCollapsed.value ? "展开接口列表" : "折叠接口列表");
+const endpointStatusSummaryLabel = computed(() => {
+  const summaries = endpointSummaries.value;
+  const okCount = summaries.filter((endpoint) => endpoint.ok).length;
+  return `${okCount}/${summaries.length} 个接口正常`;
+});
 const isRefreshing = computed(() =>
   dashboardQuery.isFetching.value
   || quotaHistorySeedQuery.isFetching.value
@@ -131,7 +247,7 @@ const quotaHistoryOption = computed(() => quotaHistoryChartRows.value
   : null);
 const quotaWindowRange = computed(() => {
   const rows = quotaHistoryChartRows.value;
-  return rows ? `${formatDateTime(rows.domain.min)} - ${formatDateTime(rows.domain.max)}` : "";
+  return rows ? `${formatDateTime(rows.domain.startValue)} - ${formatDateTime(rows.domain.endValue)}` : "";
 });
 const quotaHistoryError = computed(() => {
   const error = quotaHistorySeedQuery.error.value ?? quotaHistoryQuery.error.value;
@@ -204,5 +320,19 @@ function filterUsageWindowHistory(
   return rows
     .filter((row) => row.windowKey === windowKey || row.limitWindowSeconds === limitWindowSeconds)
     .sort((left, right) => left.sourceCollectedAtMs - right.sourceCollectedAtMs || left.sourceSnapshotId.localeCompare(right.sourceSnapshotId));
+}
+
+function endpointParserLabel(endpoint: DashboardResult["usage"]): string {
+  const warnings = endpoint.parserWarnings.length ? ` · ${endpoint.parserWarnings.length} warnings` : "";
+  return `${endpoint.parserName}@${endpoint.parserVersion}${warnings}`;
+}
+
+function endpointDetail(endpoint: DashboardResult["usage"]): string {
+  if (!endpoint.ok) return endpoint.error ?? "请求失败";
+  return `${endpoint.method} ${endpoint.endpoint}`;
+}
+
+function endpointTooltipLabel(endpoint: EndpointSummary): string {
+  return `${endpoint.key}: ${endpoint.status}, ${endpoint.durationLabel}, ${endpoint.parserLabel}`;
 }
 </script>

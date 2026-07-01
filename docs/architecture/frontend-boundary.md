@@ -75,11 +75,15 @@ Frontend code should keep business calculations outside chart options:
 - Chart adapter functions convert rows into ECharts options.
 - ECharts owns geometry, hover emphasis, tooltip behavior, legends, time axes,
   and data zoom.
-- Quota window charts should use the current server-provided 7-day quota window
-  as the shared time domain. The 7-day series is rendered as a line, while 5-hour
-  samples inside that same window are rendered as colored points by their 5-hour
-  reset period. Samples outside the current 7-day window belong to prior quota
-  cycles and should stay in the history/cache inspection surfaces.
+- Quota window charts should keep the full current 7-day service window available
+  on the time axis while initializing data zoom to the current server-provided
+  5-hour quota window with a small horizontal margin. The 5-hour and 7-day
+  used-percent series are both rendered as lines, with the 7-day series as a
+  subdued background trend and 5-hour segments as foreground dashed colored
+  lines. 5-hour line segments must break between separate 5-hour quota windows.
+  Each 5-hour window segment should use a distinct color from the chart palette,
+  with reset-time tolerance so small server-side reset timestamp drift does not
+  split a visual 5-hour segment.
 
 Prefer adding a new adapter function over hand-writing SVG geometry for new
 charts. Hand-written SVG is still acceptable for small icons or non-data

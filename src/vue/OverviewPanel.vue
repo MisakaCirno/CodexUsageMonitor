@@ -29,6 +29,8 @@
           :window="window"
         />
       </div>
+
+      <slot name="quota-detail"></slot>
     </section>
 
     <section class="grid gap-3">
@@ -64,27 +66,6 @@
       <reset-credit-list :credits="resetCreditRows" />
     </section>
 
-    <section class="grid gap-3">
-      <section-header
-        badge="Endpoint"
-        title="接口状态"
-        description="最近一次刷新核心接口的请求结果"
-        compact
-      />
-      <div v-if="endpoints.length" class="grid gap-3 md:grid-cols-2">
-        <endpoint-status-card
-          v-for="endpoint in endpoints"
-          :key="endpoint.key"
-          :endpoint="endpoint"
-        />
-      </div>
-      <div
-        v-else
-        class="rounded-lg border border-dashed border-slate-300 bg-white/70 px-4 py-8 text-center text-sm text-slate-500"
-      >
-        等待接口请求结果。
-      </div>
-    </section>
   </div>
 </template>
 
@@ -102,14 +83,12 @@ import {
   formatWindowLabel,
   formatWindowSeconds
 } from "../formatters";
-import type { DashboardResult, EndpointResult, ParsedResetCredit, QuotaWindow } from "../types";
-import EndpointStatusCard from "./overview/EndpointStatusCard.vue";
+import type { DashboardResult, ParsedResetCredit, QuotaWindow } from "../types";
 import MetricTile from "./overview/MetricTile.vue";
 import QuotaWindowPanel from "./overview/QuotaWindowPanel.vue";
 import ResetCreditList from "./overview/ResetCreditList.vue";
 import SectionHeader from "./overview/SectionHeader.vue";
 import type {
-  EndpointDisplay,
   QuotaWindowDisplay,
   ResetCreditDisplay,
   SummaryCard,
@@ -122,16 +101,6 @@ const props = defineProps<{
   result: DashboardResult | null;
   fatalError: string | null;
 }>();
-
-const endpoints = computed<EndpointDisplay[]>(() => {
-  if (!props.result) return [];
-  return [props.result.usage, props.result.dailyWorkspace].map((endpoint) => ({
-    key: endpoint.key,
-    ok: endpoint.ok,
-    status: endpoint.ok ? String(endpoint.status ?? "OK") : String(endpoint.status ?? "ERR"),
-    meta: endpointMeta(endpoint)
-  }));
-});
 
 const guidance = computed(() => {
   const result = props.result;
@@ -320,12 +289,6 @@ function overviewStatusTone(result: DashboardResult, alertCount: number): Tone {
   if (!result.success) return "warning";
   if (alertCount > 0) return "warning";
   return "ok";
-}
-
-function endpointMeta(endpoint: EndpointResult): string {
-  if (!endpoint.ok) return endpoint.error ?? "请求失败";
-  const warnings = endpoint.parserWarnings.length ? ` · ${endpoint.parserWarnings.length} warnings` : "";
-  return `${endpoint.durationMs} ms · ${endpoint.parserName}@${endpoint.parserVersion}${warnings}`;
 }
 
 function resetCreditsMetric(result: DashboardResult): SummaryCard | null {
