@@ -105,16 +105,24 @@
     <overview-panel :result="result" :fatal-error="fatalError">
       <template #quota-detail>
         <section class="grid gap-3">
-          <header class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <header class="min-w-0">
             <div class="min-w-0">
               <h2 class="text-base font-semibold text-slate-950">额度变化</h2>
-              <p class="mt-1 text-sm text-slate-500">默认聚焦当前 5h，可拖拽查看完整 7d used_percent</p>
-            </div>
-            <div class="flex min-w-0 items-center gap-2">
-              <n-tag size="small" round :bordered="false">wham_usage</n-tag>
-              <span class="truncate text-xs text-slate-500">{{ quotaWindowRange }}</span>
+              <p v-if="quotaWindowRange" class="mt-1 truncate text-sm text-slate-500">{{ quotaWindowRange }}</p>
             </div>
           </header>
+
+          <div v-if="quotaHistoryOption" class="flex justify-start">
+            <button
+              type="button"
+              class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+              title="回到当前 5h 窗口"
+              @click="fitQuotaChartToCurrentWindow"
+            >
+              <Focus class="size-3.5" aria-hidden="true" />
+              <span>当前 5h</span>
+            </button>
+          </div>
 
           <n-alert
             v-if="quotaHistoryError"
@@ -132,6 +140,7 @@
           </div>
           <e-chart-view
             v-else
+            :key="quotaHistoryChartKey"
             :option="quotaHistoryOption"
             chart-label="默认聚焦当前 5h、可拖拽查看完整 7d 的 used_percent 折线图"
           />
@@ -144,8 +153,8 @@
 <script setup lang="ts">
 import { computed, ref, watchEffect } from "vue";
 import { useQuery } from "@tanstack/vue-query";
-import { ChevronDown, RefreshCw } from "lucide-vue-next";
-import { NAlert, NTag, NTooltip } from "naive-ui";
+import { ChevronDown, Focus, RefreshCw } from "lucide-vue-next";
+import { NAlert, NTooltip } from "naive-ui";
 import * as backend from "../backend";
 import {
   quotaWindowCombinedChartDomain,
@@ -181,6 +190,7 @@ type EndpointSummary = {
 
 const appStore = useAppStore();
 const endpointListCollapsed = ref(false);
+const quotaHistoryChartResetRevision = ref(0);
 
 const dashboardQuery = useQuery<DashboardResult>({
   queryKey: ["dashboard"],
@@ -245,6 +255,18 @@ const quotaHistoryChartRows = computed(() => usageWindowChartRows(quotaHistoryRo
 const quotaHistoryOption = computed(() => quotaHistoryChartRows.value
   ? quotaWindowCombinedChartOption(quotaHistoryChartRows.value)
   : null);
+const quotaHistoryChartKey = computed(() => {
+  const rows = quotaHistoryChartRows.value;
+  if (!rows) return `quota-history-empty:${quotaHistoryChartResetRevision.value}`;
+  return [
+    "quota-history",
+    rows.domain.min,
+    rows.domain.max,
+    rows.domain.startValue,
+    rows.domain.endValue,
+    quotaHistoryChartResetRevision.value
+  ].join(":");
+});
 const quotaWindowRange = computed(() => {
   const rows = quotaHistoryChartRows.value;
   return rows ? `${formatDateTime(rows.domain.startValue)} - ${formatDateTime(rows.domain.endValue)}` : "";
@@ -281,6 +303,10 @@ async function refreshDashboard(): Promise<void> {
   await dashboardQuery.refetch();
   await quotaHistorySeedQuery.refetch();
   await quotaHistoryQuery.refetch();
+}
+
+function fitQuotaChartToCurrentWindow(): void {
+  quotaHistoryChartResetRevision.value += 1;
 }
 
 function usageWindowHistoryRange(rows: ReportUsageWindow[]): UsageWindowHistoryRange | null {

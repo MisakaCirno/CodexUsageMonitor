@@ -190,10 +190,9 @@ export function quotaWindowCombinedChartOption(rows: QuotaWindowCombinedChartRow
     grid: {
       top: 42,
       right: 18,
-      bottom: 58,
-      left: 52,
-      outerBoundsMode: "same",
-      outerBoundsContain: "axisLabel"
+      bottom: 46,
+      left: 0,
+      outerBoundsMode: "same"
     },
     legend: {
       top: 0,
@@ -222,7 +221,11 @@ export function quotaWindowCombinedChartOption(rows: QuotaWindowCombinedChartRow
       boundaryGap: [0, 0],
       axisLabel: {
         color: CHART_COLORS.muted,
-        formatter: (value: number) => formatChartAxisTick(value, "hour")
+        fontSize: 11,
+        hideOverlap: true,
+        lineHeight: 13,
+        margin: 5,
+        formatter: (value: number) => quotaWindowAxisTick(value)
       },
       axisLine: { lineStyle: { color: CHART_COLORS.axis } },
       axisTick: { show: false }
@@ -233,6 +236,8 @@ export function quotaWindowCombinedChartOption(rows: QuotaWindowCombinedChartRow
       max: 100,
       axisLabel: {
         color: CHART_COLORS.muted,
+        fontSize: 11,
+        margin: 3,
         formatter: "{value}%"
       },
       splitLine: { lineStyle: { color: CHART_COLORS.grid, type: "dashed" } }
@@ -249,15 +254,17 @@ export function quotaWindowCombinedChartOption(rows: QuotaWindowCombinedChartRow
       {
         type: "slider",
         xAxisIndex: 0,
-        height: 16,
-        bottom: 8,
+        height: 30,
+        bottom: 2,
+        showDetail: false,
         borderColor: "transparent",
         fillerColor: `${CHART_COLORS.secondaryWindow}22`,
         handleStyle: { color: CHART_COLORS.secondaryWindow },
         minValueSpan: MINUTE_MS,
         startValue: rows.domain.startValue,
         endValue: rows.domain.endValue,
-        textStyle: chartTextStyle(11)
+        textStyle: chartTextStyle(10),
+        labelFormatter: (value: number) => formatChartAxisTick(value, "hour")
       }
     ],
     series: [
@@ -497,6 +504,11 @@ function primaryWindowLineSeries(rows: UsageWindowChartRow[], dense: boolean): R
       symbolSize: dense ? 4 : 7,
       z: 3,
       lineStyle: { width: dense ? 2.5 : 3, type: "dashed", color, opacity: 0.96 },
+      areaStyle: {
+        color: chartAlphaColor(color, 0.18),
+        opacity: 1,
+        origin: "start"
+      },
       itemStyle: {
         color,
         borderColor: "#ffffff",
@@ -550,6 +562,32 @@ function chartTextStyle(fontSize = 12): { color: string; fontSize: number; fontF
     fontSize,
     fontFamily: "Inter, Segoe UI, Microsoft YaHei, sans-serif"
   };
+}
+
+function chartAlphaColor(hex: string, alpha: number): string {
+  const normalized = hex.replace("#", "");
+  if (!/^[0-9a-fA-F]{6}$/.test(normalized)) return hex;
+  const value = Number.parseInt(normalized, 16);
+  const red = (value >> 16) & 255;
+  const green = (value >> 8) & 255;
+  const blue = value & 255;
+
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
+}
+
+function quotaWindowAxisTick(value: number): string {
+  const date = new Date(value);
+  const day = new Intl.DateTimeFormat("zh-CN", {
+    month: "2-digit",
+    day: "2-digit"
+  }).format(date);
+  const time = new Intl.DateTimeFormat("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  }).format(date);
+
+  return `${day}\n${time}`;
 }
 
 function dailyTokenTooltip(params: unknown, rows: DailyChartRow[]): string {
