@@ -1,6 +1,6 @@
 param(
   [int]$StartupTimeoutSeconds = 90,
-  [int]$CloseWaitSeconds = 3,
+  [int]$CloseWaitSeconds = 10,
   [string]$WindowTitle = "Codex Usage Monitor"
 )
 
@@ -59,6 +59,24 @@ function Stop-ProcessTree {
   }
 
   Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue
+}
+
+function Wait-ProcessExit {
+  param(
+    [int]$ProcessId,
+    [int]$TimeoutSeconds
+  )
+
+  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+  while ((Get-Date) -lt $deadline) {
+    if ($null -eq (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) {
+      return $true
+    }
+
+    Start-Sleep -Milliseconds 250
+  }
+
+  return $false
 }
 
 function Get-MonitorWindowProcess {
@@ -154,18 +172,16 @@ try {
     throw "Failed to post WM_CLOSE to the desktop window."
   }
 
-  Start-Sleep -Seconds $CloseWaitSeconds
-
-  $runningProcess = Get-Process -Id $processId -ErrorAction SilentlyContinue
-  if ($null -eq $runningProcess) {
-    throw "The desktop process exited after WM_CLOSE; close-to-tray did not keep it alive."
+  if (-not (Wait-ProcessExit -ProcessId $processId -TimeoutSeconds $CloseWaitSeconds)) {
+    throw "The desktop process stayed alive after WM_CLOSE; debug close-to-exit did not work."
   }
 
-  if ([CodexUsageMonitorSmokeUser32]::IsWindowVisible($windowHandle)) {
-    throw "The desktop window is still visible after WM_CLOSE; close-to-tray did not hide it."
+  $devExitTimeoutMs = [Math]::Max(1000, $CloseWaitSeconds * 1000)
+  if (-not $devProcess.WaitForExit($devExitTimeoutMs)) {
+    throw "tauri dev stayed alive after the desktop process exited; dev server cleanup may have failed."
   }
 
-  Write-Host "Desktop smoke test passed: startup and close-to-tray behavior are working."
+  Write-Host "Desktop smoke test passed: startup and debug close-to-exit behavior are working."
 }
 finally {
   if ($null -ne $windowProcess) {

@@ -140,7 +140,6 @@ $baseline = @(
 )
 
 $firstProcessId = $null
-$firstWindowHandle = [IntPtr]::Zero
 
 try {
   Write-Host "Starting first desktop instance..."
@@ -152,52 +151,22 @@ try {
     -TimeoutSeconds $StartupTimeoutSeconds
 
   $firstProcessId = $firstWindow.Process.Id
-  $firstWindowHandle = $firstWindow.Handle
   Write-Host "First instance PID: $firstProcessId"
-
-  [CodexUsageMonitorSingleInstanceSmokeUser32]::PostMessage(
-    $firstWindowHandle,
-    0x0010,
-    [IntPtr]::Zero,
-    [IntPtr]::Zero
-  ) | Out-Null
-
-  Start-Sleep -Seconds 3
-
-  if ($null -eq (Get-Process -Id $firstProcessId -ErrorAction SilentlyContinue)) {
-    throw "First instance exited after WM_CLOSE; close-to-tray failed."
-  }
-
-  if ([CodexUsageMonitorSingleInstanceSmokeUser32]::IsWindowVisible($firstWindowHandle)) {
-    throw "First instance window is still visible after WM_CLOSE."
-  }
 
   Write-Host "Starting second desktop instance..."
   $secondProcess = Start-Process -FilePath $exePath -WorkingDirectory (Split-Path $exePath) -PassThru
 
-  $deadline = (Get-Date).AddSeconds($ReopenTimeoutSeconds)
-  $visibleAgain = $false
-  $secondExitedDuringReopenWait = $false
-  while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Milliseconds 500
-    $visibleWindow = Get-NewMonitorWindowProcess -Baseline $baseline -Title $WindowTitle
-    if ($null -ne $visibleWindow -and $visibleWindow.Process.Id -eq $firstProcessId) {
-      $firstWindowHandle = $visibleWindow.Handle
-      $visibleAgain = $true
-      break
-    }
-    if ($secondProcess.HasExited) {
-      $secondExitedDuringReopenWait = $true
-    }
-  }
-
-  if (-not $visibleAgain) {
-    $remainingIds = (Get-NewMonitorProcesses -Baseline $baseline | Select-Object -ExpandProperty Id) -join ", "
-    throw "Second launch did not reopen the first instance window. secondExited=$secondExitedDuringReopenWait remaining=[$remainingIds]"
-  }
-
-  if (-not $secondProcess.WaitForExit(10000)) {
+  if (-not $secondProcess.WaitForExit($ReopenTimeoutSeconds * 1000)) {
     throw "Second instance did not exit after signaling the first instance."
+  }
+
+  $visibleWindow = Wait-NewMonitorWindow `
+    -Baseline $baseline `
+    -Title $WindowTitle `
+    -TimeoutSeconds 3
+
+  if ($visibleWindow.Process.Id -ne $firstProcessId) {
+    throw "Second launch did not keep the first instance visible. expected=$firstProcessId actual=$($visibleWindow.Process.Id)"
   }
 
   $remaining = @(Get-NewMonitorProcesses -Baseline $baseline)
@@ -206,7 +175,7 @@ try {
     throw "Expected only the first instance to remain, found: $remainingIds"
   }
 
-  Write-Host "Single-instance smoke test passed."
+  Write-Host "Single-instance smoke test passed: second launch reused the visible first instance."
 }
 finally {
   Get-NewMonitorProcesses -Baseline $baseline |
