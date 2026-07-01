@@ -99,6 +99,10 @@ content
 Tauri app data dir/exports/
 ```
 
+Report files are written through a temporary sibling file and then atomically
+replaced, so interrupted writes should not leave partial Markdown or CSV files
+at the final export path.
+
 and returns:
 
 ```text

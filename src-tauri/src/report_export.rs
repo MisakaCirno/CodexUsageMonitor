@@ -1,5 +1,10 @@
 use serde::Serialize;
-use std::{fs, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use crate::{
     storage::{UsageReport, UsageReportRange},
@@ -88,12 +93,7 @@ fn save_export_file(
     })?;
 
     let file_path = export_dir.join(&export.file_name);
-    fs::write(&file_path, export.content.as_bytes()).map_err(|error| {
-        format!(
-            "Failed to write report export '{}': {error}",
-            file_path.display()
-        )
-    })?;
+    atomic_write_export_file(&file_path, export.content.as_bytes())?;
     let byte_count = fs::metadata(&file_path)
         .map(|metadata| metadata.len())
         .unwrap_or(export.content.len() as u64);
@@ -104,6 +104,58 @@ fn save_export_file(
         mime_type: export.mime_type,
         byte_count,
     })
+}
+
+fn atomic_write_export_file(path: &Path, content: &[u8]) -> Result<(), String> {
+    let temp_path = temporary_export_path(path);
+    let write_result = (|| -> Result<(), String> {
+        let mut file = fs::File::create(&temp_path).map_err(|error| {
+            format!(
+                "Failed to create temporary report export '{}': {error}",
+                temp_path.display()
+            )
+        })?;
+        file.write_all(content).map_err(|error| {
+            format!(
+                "Failed to write temporary report export '{}': {error}",
+                temp_path.display()
+            )
+        })?;
+        file.sync_all().map_err(|error| {
+            format!(
+                "Failed to flush temporary report export '{}': {error}",
+                temp_path.display()
+            )
+        })?;
+        drop(file);
+
+        fs::rename(&temp_path, path).map_err(|error| {
+            format!(
+                "Failed to replace report export '{}' with temporary file '{}': {error}",
+                path.display(),
+                temp_path.display()
+            )
+        })
+    })();
+
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+
+    write_result
+}
+
+fn temporary_export_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("report-export");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+
+    path.with_file_name(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce))
 }
 
 fn validate_export_file_name(file_name: &str) -> Result<(), String> {
@@ -881,6 +933,36 @@ mod tests {
         assert!(saved.file_path.ends_with(&saved.file_name));
         assert!(saved.byte_count > 0);
         assert!(content.contains("# Codex Usage Report"));
+
+        let _ = fs::remove_dir_all(export_dir);
+    }
+
+    #[test]
+    fn save_report_export_replaces_existing_file_atomically() {
+        let export_dir = env::temp_dir().join("codex-usage-monitor-report-export-atomic-test");
+        let _ = fs::remove_dir_all(&export_dir);
+        fs::create_dir_all(&export_dir).expect("create export dir");
+        let file_name = "codex-usage-report-2026-06-01_to_2026-06-17.md";
+        fs::write(export_dir.join(file_name), "old export").expect("write existing export");
+
+        let saved = save_usage_report_export(&fixture_report(), "markdown", &export_dir)
+            .expect("replace export");
+        let content = fs::read_to_string(export_dir.join(file_name)).expect("read export");
+        let leftover_temp_files = fs::read_dir(&export_dir)
+            .expect("read export dir")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".codex-usage-report-2026-06-01_to_2026-06-17.md.")
+            })
+            .count();
+
+        assert_eq!(saved.file_name, file_name);
+        assert!(content.contains("# Codex Usage Report"));
+        assert!(!content.contains("old export"));
+        assert_eq!(leftover_temp_files, 0);
 
         let _ = fs::remove_dir_all(export_dir);
     }
