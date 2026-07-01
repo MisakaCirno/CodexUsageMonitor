@@ -82,8 +82,11 @@ Date filters apply to usage dates, not snapshot collection timestamps.
 `get_usage_window_history` reads cached `usage_windows` rows ordered by snapshot
 collection time. `fromMs` and `toMs` optionally constrain snapshot collection
 time so the overview can request the complete current 5-hour / 7-day service
-window. These charts show quota window percentage movement from `wham_usage`;
-they do not infer 5-hour token amounts from daily rows.
+window. Reversed `fromMs` / `toMs` values are normalized to the same effective
+range. The overview first samples recent rows to derive the active 7-day domain,
+then fetches the bounded window instead of transporting the full cache. These
+charts show quota window percentage movement from `wham_usage`; they do not
+infer 5-hour token amounts from daily rows.
 
 `export_usage_report` uses the same query parameters and returns:
 

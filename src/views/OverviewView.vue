@@ -62,9 +62,11 @@ import { RefreshCw } from "lucide-vue-next";
 import { NAlert, NTag } from "naive-ui";
 import * as backend from "../backend";
 import {
+  quotaWindowCombinedChartDomain,
   quotaWindowCombinedChartOption,
   quotaWindowCombinedChartRows,
   type QuotaWindowCombinedChartRows,
+  type TimeDomain,
   type UsageWindowChartRow
 } from "../charts";
 import EChartView from "../vue/EChartView.vue";
@@ -73,6 +75,14 @@ import { formatDateTime, formatError } from "../formatters";
 import { useAppStore } from "../stores/app";
 import type { DashboardResult, ReportUsageWindow } from "../types";
 
+const QUOTA_HISTORY_SEED_LIMIT = 1_000;
+const QUOTA_HISTORY_WINDOW_LIMIT = 50_000;
+
+type UsageWindowHistoryRange = {
+  fromMs: number;
+  toMs: number;
+};
+
 const appStore = useAppStore();
 
 const dashboardQuery = useQuery<DashboardResult>({
@@ -80,15 +90,42 @@ const dashboardQuery = useQuery<DashboardResult>({
   queryFn: backend.refreshDashboard
 });
 
+const quotaHistorySeedQuery = useQuery<ReportUsageWindow[]>({
+  queryKey: ["overview", "quota-window-history", "seed"],
+  queryFn: () => backend.getUsageWindowHistory({ limit: QUOTA_HISTORY_SEED_LIMIT })
+});
+
+const quotaHistoryRange = computed(() => usageWindowHistoryRange(quotaHistorySeedQuery.data.value ?? []));
+
 const quotaHistoryQuery = useQuery<ReportUsageWindow[]>({
-  queryKey: ["overview", "quota-window-history"],
-  queryFn: () => backend.getUsageWindowHistory({ limit: 50_000 })
+  queryKey: computed(() => [
+    "overview",
+    "quota-window-history",
+    "window",
+    quotaHistoryRange.value?.fromMs ?? null,
+    quotaHistoryRange.value?.toMs ?? null
+  ]),
+  queryFn: () => {
+    const range = quotaHistoryRange.value;
+    if (!range) return [];
+    return backend.getUsageWindowHistory({
+      limit: QUOTA_HISTORY_WINDOW_LIMIT,
+      fromMs: range.fromMs,
+      toMs: range.toMs
+    });
+  },
+  enabled: computed(() => Boolean(quotaHistoryRange.value))
 });
 
 const result = computed(() => dashboardQuery.data.value ?? null);
-const isRefreshing = computed(() => dashboardQuery.isFetching.value);
+const isRefreshing = computed(() =>
+  dashboardQuery.isFetching.value
+  || quotaHistorySeedQuery.isFetching.value
+  || quotaHistoryQuery.isFetching.value
+);
 const fatalError = computed(() => dashboardQuery.error.value ? formatError(dashboardQuery.error.value) : null);
-const quotaHistoryChartRows = computed(() => usageWindowChartRows(quotaHistoryQuery.data.value ?? []));
+const quotaHistoryRows = computed(() => quotaHistoryQuery.data.value ?? quotaHistorySeedQuery.data.value ?? []);
+const quotaHistoryChartRows = computed(() => usageWindowChartRows(quotaHistoryRows.value));
 const quotaHistoryOption = computed(() => quotaHistoryChartRows.value
   ? quotaWindowCombinedChartOption(quotaHistoryChartRows.value)
   : null);
@@ -96,9 +133,10 @@ const quotaWindowRange = computed(() => {
   const rows = quotaHistoryChartRows.value;
   return rows ? `${formatDateTime(rows.domain.min)} - ${formatDateTime(rows.domain.max)}` : "";
 });
-const quotaHistoryError = computed(() => quotaHistoryQuery.error.value
-  ? `额度窗口历史读取失败：${formatError(quotaHistoryQuery.error.value)}`
-  : null);
+const quotaHistoryError = computed(() => {
+  const error = quotaHistorySeedQuery.error.value ?? quotaHistoryQuery.error.value;
+  return error ? `额度窗口历史读取失败：${formatError(error)}` : null;
+});
 const refreshDescription = computed(() => {
   const dashboard = result.value;
   if (dashboard) {
@@ -123,9 +161,27 @@ watchEffect(() => {
   }
 });
 
-function refreshDashboard(): void {
-  void dashboardQuery.refetch();
-  void quotaHistoryQuery.refetch();
+async function refreshDashboard(): Promise<void> {
+  await dashboardQuery.refetch();
+  await quotaHistorySeedQuery.refetch();
+  await quotaHistoryQuery.refetch();
+}
+
+function usageWindowHistoryRange(rows: ReportUsageWindow[]): UsageWindowHistoryRange | null {
+  const domain = usageWindowDomain(rows);
+  if (!domain) return null;
+
+  return {
+    fromMs: domain.min,
+    toMs: domain.max
+  };
+}
+
+function usageWindowDomain(rows: ReportUsageWindow[]): TimeDomain | null {
+  const primaryRows = filterUsageWindowHistory(rows, "primary", 18_000);
+  const secondaryRows = filterUsageWindowHistory(rows, "secondary", 604_800);
+
+  return quotaWindowCombinedChartDomain(primaryRows, secondaryRows);
 }
 
 function usageWindowChartRows(rows: ReportUsageWindow[]): QuotaWindowCombinedChartRows | null {

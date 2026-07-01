@@ -1263,6 +1263,8 @@ pub fn list_usage_window_history(
     let connection = open_database(db_path)?;
     initialize_schema(&connection)?;
     let limit = i64::from(limit.clamp(1, 50_000));
+    let (from_collected_at_ms, to_collected_at_ms) =
+        normalize_usage_window_history_range(from_collected_at_ms, to_collected_at_ms);
     let mut statement = connection
         .prepare(
             r#"
@@ -1308,6 +1310,19 @@ pub fn list_usage_window_history(
         .map_err(|error| format!("Failed to query usage window history: {error}"))?;
 
     collect_rows(rows, "usage window history rows")
+}
+
+fn normalize_usage_window_history_range(
+    from_collected_at_ms: Option<i64>,
+    to_collected_at_ms: Option<i64>,
+) -> (Option<i64>, Option<i64>) {
+    if let (Some(from), Some(to)) = (from_collected_at_ms, to_collected_at_ms) {
+        if from > to {
+            return (Some(to), Some(from));
+        }
+    }
+
+    (from_collected_at_ms, to_collected_at_ms)
 }
 
 fn normalize_report_query(query: UsageReportQuery) -> Result<UsageReportRange, String> {
@@ -2654,6 +2669,17 @@ mod tests {
         assert!(scoped_history
             .iter()
             .all(|row| row.source_snapshot_id == "snapshot-window-2"));
+
+        let reversed_history = list_usage_window_history(
+            &db_path,
+            10,
+            Some(1_800_000_060_000),
+            Some(1_800_000_000_000),
+        )
+        .expect("reversed usage window history range");
+        assert_eq!(reversed_history.len(), 4);
+        assert_eq!(reversed_history[0].source_snapshot_id, "snapshot-window-1");
+        assert_eq!(reversed_history[2].source_snapshot_id, "snapshot-window-2");
 
         let _ = fs::remove_file(db_path);
     }

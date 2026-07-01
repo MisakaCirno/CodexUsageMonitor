@@ -320,13 +320,23 @@ export function quotaWindowCombinedChartRows(
 ): QuotaWindowCombinedChartRows {
   const secondaryDrawable = drawableUsageWindowRows(secondaryRows);
   const primaryDrawable = drawableUsageWindowRows(primaryRows);
-  const domain = currentSevenDayWindowDomain(secondaryDrawable, primaryDrawable);
+  const domain = currentSevenDayWindowDomain(secondaryDrawable, primaryDrawable) ?? fallbackSevenDayWindowDomain();
 
   return {
     domain,
     primaryRows: rowsInsideDomain(primaryDrawable, domain),
     secondaryRows: rowsInsideDomain(secondaryDrawable, domain)
   };
+}
+
+export function quotaWindowCombinedChartDomain(
+  primaryRows: UsageWindowChartRow[],
+  secondaryRows: UsageWindowChartRow[]
+): TimeDomain | null {
+  const secondaryDrawable = drawableUsageWindowRows(secondaryRows);
+  const primaryDrawable = drawableUsageWindowRows(primaryRows);
+
+  return currentSevenDayWindowDomain(secondaryDrawable, primaryDrawable);
 }
 
 function dailyBarSeries(name: string, data: number[]): Record<string, unknown> {
@@ -369,20 +379,13 @@ function fiveHourResetBoundaries(rows: UsageWindowChartRow[], domain: TimeDomain
 function currentSevenDayWindowDomain(
   secondaryRows: UsageWindowChartRow[],
   fallbackRows: UsageWindowChartRow[]
-): TimeDomain {
+): TimeDomain | null {
   const latestSecondary = latestUsageWindowRow(secondaryRows);
   const fallbackLatest = latestUsageWindowRow(fallbackRows);
   const latest = latestSecondary ?? fallbackLatest;
 
   if (!latest) {
-    const max = ceilTime(Date.now(), HOUR_MS);
-    const min = max - SEVEN_DAY_WINDOW_MS;
-    return {
-      min,
-      max,
-      startValue: min,
-      endValue: max
-    };
+    return null;
   }
 
   const windowMs = latestSecondary
@@ -393,6 +396,18 @@ function currentSevenDayWindowDomain(
     : latest.sourceCollectedAtMs + windowMs;
   const max = ceilTime(resetAtMs, HOUR_MS);
   const min = max - windowMs;
+
+  return {
+    min,
+    max,
+    startValue: min,
+    endValue: max
+  };
+}
+
+function fallbackSevenDayWindowDomain(): TimeDomain {
+  const max = ceilTime(Date.now(), HOUR_MS);
+  const min = max - SEVEN_DAY_WINDOW_MS;
 
   return {
     min,
