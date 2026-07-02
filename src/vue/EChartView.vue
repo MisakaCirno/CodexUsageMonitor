@@ -15,6 +15,27 @@ const props = defineProps<{
   chartLabel: string;
 }>();
 
+const emit = defineEmits<{
+  dataZoom: [range: DataZoomRange];
+}>();
+
+type DataZoomRange = {
+  startValue: number;
+  endValue: number;
+};
+
+type DataZoomState = {
+  startValue?: unknown;
+  endValue?: unknown;
+  start?: unknown;
+  end?: unknown;
+};
+
+type AxisState = {
+  min?: unknown;
+  max?: unknown;
+};
+
 const host = ref<HTMLElement | null>(null);
 let chart: EChartsType | null = null;
 let mountVersion = 0;
@@ -63,6 +84,7 @@ async function mountChart(option: EChartsOption, version: number): Promise<void>
     if (version !== mountVersion || !element.isConnected) return;
     chart = echartsCore.init(element, undefined, { renderer: "canvas" });
     chart.setOption(option, true);
+    chart.on("datazoom", emitDataZoomRange);
     requestAnimationFrame(() => {
       if (version === mountVersion) chart?.resize();
     });
@@ -77,6 +99,57 @@ async function mountChart(option: EChartsOption, version: number): Promise<void>
 function disposeChart(): void {
   chart?.dispose();
   chart = null;
+}
+
+function emitDataZoomRange(): void {
+  const range = currentDataZoomRange();
+  if (range) emit("dataZoom", range);
+}
+
+function currentDataZoomRange(): DataZoomRange | null {
+  if (!chart) return null;
+  const option = chart.getOption() as { dataZoom?: DataZoomState | DataZoomState[]; xAxis?: AxisState | AxisState[] };
+  const dataZoom = normalizeArray(option.dataZoom).find((zoom) => {
+    return zoom.startValue !== undefined
+      || zoom.endValue !== undefined
+      || zoom.start !== undefined
+      || zoom.end !== undefined;
+  });
+  if (!dataZoom) return null;
+
+  const startValue = finiteNumber(dataZoom.startValue);
+  const endValue = finiteNumber(dataZoom.endValue);
+  if (startValue !== null && endValue !== null) return orderedRange(startValue, endValue);
+
+  const startPercent = finiteNumber(dataZoom.start);
+  const endPercent = finiteNumber(dataZoom.end);
+  const axis = normalizeArray(option.xAxis)[0];
+  const axisMin = finiteNumber(axis?.min);
+  const axisMax = finiteNumber(axis?.max);
+  if (startPercent === null || endPercent === null || axisMin === null || axisMax === null) return null;
+
+  const span = axisMax - axisMin;
+  if (!Number.isFinite(span) || span <= 0) return null;
+  return orderedRange(
+    axisMin + span * startPercent / 100,
+    axisMin + span * endPercent / 100
+  );
+}
+
+function orderedRange(startValue: number, endValue: number): DataZoomRange {
+  return startValue <= endValue
+    ? { startValue, endValue }
+    : { startValue: endValue, endValue: startValue };
+}
+
+function normalizeArray<T>(value: T | T[] | undefined): T[] {
+  if (value === undefined) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
+function finiteNumber(value: unknown): number | null {
+  const numberValue = Number(value);
+  return Number.isFinite(numberValue) ? numberValue : null;
 }
 </script>
 

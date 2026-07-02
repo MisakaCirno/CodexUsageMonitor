@@ -7,9 +7,10 @@
           <p class="mt-1 truncate text-sm text-slate-500">{{ refreshDescription }}</p>
         </div>
         <div
-          v-if="endpointListCollapsed && endpointSummaries.length"
           class="flex h-9 items-center justify-center gap-2 sm:px-4"
-          :aria-label="endpointStatusSummaryLabel"
+          :class="endpointListCollapsed && endpointSummaries.length ? '' : 'invisible pointer-events-none'"
+          :aria-hidden="!endpointListCollapsed || !endpointSummaries.length"
+          :aria-label="endpointListCollapsed && endpointSummaries.length ? endpointStatusSummaryLabel : undefined"
         >
           <n-tooltip
             v-for="endpoint in endpointSummaries"
@@ -125,27 +126,48 @@
             </div>
           </header>
 
-          <div v-if="quotaHistoryOption" class="flex flex-wrap justify-start gap-2">
-            <button
-              type="button"
-              class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
-              :class="quotaHistoryChartFocus === 'current-window' ? 'border-slate-300 bg-slate-100 text-slate-950' : 'border-slate-200 bg-white text-slate-600'"
-              title="回到当前 5h 窗口"
-              @click="fitQuotaChartToCurrentWindow"
-            >
-              <Focus class="size-3.5" aria-hidden="true" />
-              <span>当前 5h</span>
-            </button>
-            <button
-              type="button"
-              class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
-              :class="quotaHistoryChartFocus === 'today' ? 'border-slate-300 bg-slate-100 text-slate-950' : 'border-slate-200 bg-white text-slate-600'"
-              title="缩放到今天"
-              @click="fitQuotaChartToToday"
-            >
-              <CalendarDays class="size-3.5" aria-hidden="true" />
-              <span>今天</span>
-            </button>
+          <div v-if="quotaHistoryOption" class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+                :class="quotaHistoryChartPreset === 'current-window' ? 'border-slate-300 bg-slate-100 text-slate-950' : 'border-slate-200 bg-white text-slate-600'"
+                title="回到当前 5h 窗口"
+                @click="fitQuotaChartToCurrentWindow"
+              >
+                <Focus class="size-3.5" aria-hidden="true" />
+                <span>当前 5h</span>
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+                :class="quotaHistoryChartPreset === 'today' ? 'border-slate-300 bg-slate-100 text-slate-950' : 'border-slate-200 bg-white text-slate-600'"
+                title="缩放到今天"
+                @click="fitQuotaChartToToday"
+              >
+                <CalendarDays class="size-3.5" aria-hidden="true" />
+                <span>今天</span>
+              </button>
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-2 text-xs text-slate-600">
+              <span class="text-slate-400">采样点</span>
+              <label class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 font-medium">
+                <input
+                  v-model="showPrimaryQuotaPoints"
+                  type="checkbox"
+                  class="size-3.5 accent-slate-950"
+                />
+                <span>5小时</span>
+              </label>
+              <label class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 font-medium">
+                <input
+                  v-model="showSecondaryQuotaPoints"
+                  type="checkbox"
+                  class="size-3.5 accent-slate-950"
+                />
+                <span>7天</span>
+              </label>
+            </div>
           </div>
 
           <n-alert
@@ -167,6 +189,7 @@
             :key="quotaHistoryChartKey"
             :option="quotaHistoryOption"
             chart-label="默认聚焦当前 5h、可拖拽查看完整 7d 的 used_percent 折线图"
+            @data-zoom="handleQuotaHistoryDataZoom"
           />
         </section>
       </template>
@@ -184,12 +207,14 @@ import {
   quotaWindowCombinedChartDomain,
   quotaWindowCombinedChartOption,
   quotaWindowCombinedChartRows,
+  type QuotaWindowChartDisplayOptions,
   type QuotaWindowCombinedChartRows,
   type TimeDomain,
   type UsageWindowChartRow
 } from "../charts";
 import EChartView from "../vue/EChartView.vue";
 import OverviewPanel from "../vue/OverviewPanel.vue";
+import { usePersistentBoolean } from "../vue/persistentUiState";
 import { formatDateTime, formatError } from "../formatters";
 import { useAppStore } from "../stores/app";
 import type { AppSettings, DashboardResult, ReportUsageWindow, SettingsState, UsageReport } from "../types";
@@ -218,12 +243,19 @@ type EndpointSummary = {
 };
 
 type QuotaHistoryChartFocus = "current-window" | "today";
+type DataZoomRange = {
+  startValue: number;
+  endValue: number;
+};
 
 const appStore = useAppStore();
 const queryClient = useQueryClient();
-const endpointListCollapsed = ref(false);
+const endpointListCollapsed = usePersistentBoolean("codex-usage-monitor:overview:endpoint-list-collapsed", false);
 const quotaHistoryChartFocus = ref<QuotaHistoryChartFocus>("current-window");
+const quotaHistoryChartPreset = ref<QuotaHistoryChartFocus | null>("current-window");
 const quotaHistoryChartResetRevision = ref(0);
+const showPrimaryQuotaPoints = ref(true);
+const showSecondaryQuotaPoints = ref(true);
 
 const dashboardQuery = useQuery<DashboardResult>({
   queryKey: ["dashboard"],
@@ -320,7 +352,7 @@ const subscriptionUsageReportQuery = useQuery<UsageReport>({
 const endpointSummaries = computed<EndpointSummary[]>(() => {
   const dashboard = result.value;
   if (!dashboard) return [];
-  return [dashboard.usage, dashboard.dailyWorkspace].map((endpoint) => ({
+  return [dashboard.usage, dashboard.dailyWorkspace, dashboard.resetCredits].map((endpoint) => ({
     key: endpoint.key,
     ok: endpoint.ok,
     status: endpoint.ok ? String(endpoint.status ?? "OK") : String(endpoint.status ?? "ERR"),
@@ -371,8 +403,12 @@ const quotaHistoryFocusedChartRows = computed(() => quotaHistoryChartRows.value
   ? focusQuotaHistoryChartRows(quotaHistoryChartRows.value, quotaHistoryChartFocus.value)
   : null);
 const quotaHistoryOption = computed(() => quotaHistoryFocusedChartRows.value
-  ? quotaWindowCombinedChartOption(quotaHistoryFocusedChartRows.value)
+  ? quotaWindowCombinedChartOption(quotaHistoryFocusedChartRows.value, quotaHistoryChartDisplay.value)
   : null);
+const quotaHistoryChartDisplay = computed<QuotaWindowChartDisplayOptions>(() => ({
+  showPrimaryPoints: showPrimaryQuotaPoints.value,
+  showSecondaryPoints: showSecondaryQuotaPoints.value
+}));
 const quotaHistoryChartKey = computed(() => {
   const rows = quotaHistoryFocusedChartRows.value;
   if (!rows) return `quota-history-empty:${quotaHistoryChartResetRevision.value}`;
@@ -383,12 +419,14 @@ const quotaHistoryChartKey = computed(() => {
     rows.domain.startValue,
     rows.domain.endValue,
     quotaHistoryChartFocus.value,
+    showPrimaryQuotaPoints.value,
+    showSecondaryQuotaPoints.value,
     quotaHistoryChartResetRevision.value
   ].join(":");
 });
 const quotaWindowRange = computed(() => {
-  const rows = quotaHistoryFocusedChartRows.value;
-  return rows ? `${formatDateTime(rows.domain.startValue)} - ${formatDateTime(rows.domain.endValue)}` : "";
+  const rows = quotaHistoryChartRows.value;
+  return rows ? `${formatDateTime(rows.domain.min)} - ${formatDateTime(rows.domain.max)}` : "";
 });
 const quotaHistoryError = computed(() => {
   const error = quotaHistorySeedQuery.error.value ?? quotaHistoryQuery.error.value;
@@ -432,12 +470,19 @@ function savePriceSettings(settings: AppSettings): void {
 
 function fitQuotaChartToCurrentWindow(): void {
   quotaHistoryChartFocus.value = "current-window";
+  quotaHistoryChartPreset.value = "current-window";
   quotaHistoryChartResetRevision.value += 1;
 }
 
 function fitQuotaChartToToday(): void {
   quotaHistoryChartFocus.value = "today";
+  quotaHistoryChartPreset.value = "today";
   quotaHistoryChartResetRevision.value += 1;
+}
+
+function handleQuotaHistoryDataZoom(range: DataZoomRange): void {
+  if (!Number.isFinite(range.startValue) || !Number.isFinite(range.endValue)) return;
+  quotaHistoryChartPreset.value = null;
 }
 
 function usageWindowHistoryRange(rows: ReportUsageWindow[]): UsageWindowHistoryRange | null {
