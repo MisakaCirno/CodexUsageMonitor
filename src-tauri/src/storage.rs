@@ -1193,6 +1193,46 @@ pub fn list_collection_runs(
     collect_rows(rows, "collection runs")
 }
 
+pub fn list_endpoint_samples(
+    db_path: &Path,
+    limit: u32,
+) -> Result<Vec<EndpointSampleRecord>, String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+    let limit = i64::from(limit.clamp(1, 1_000));
+
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT
+              id,
+              snapshot_id,
+              endpoint_key,
+              method,
+              url,
+              status_code,
+              duration_ms,
+              ok,
+              raw_json,
+              error,
+              parser_name,
+              parser_version,
+              schema_hash,
+              collected_at_ms
+            FROM endpoint_samples
+            ORDER BY collected_at_ms DESC, endpoint_key ASC
+            LIMIT ?1
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare endpoint sample list query: {error}"))?;
+
+    let rows = statement
+        .query_map(params![limit], endpoint_sample_from_row)
+        .map_err(|error| format!("Failed to query endpoint sample list: {error}"))?;
+
+    collect_rows(rows, "endpoint sample list")
+}
+
 pub fn get_snapshot_detail(
     db_path: &Path,
     snapshot_id: &str,

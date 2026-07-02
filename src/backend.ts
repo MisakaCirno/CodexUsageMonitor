@@ -3,6 +3,7 @@ import type {
   AppSettings,
   CollectionRunRecord,
   DashboardResult,
+  EndpointSampleRecord,
   HistoryBackfillResult,
   HistorySyncStatus,
   NotificationStatus,
@@ -47,6 +48,10 @@ export function listSnapshots(limit: number): Promise<SnapshotSummary[]> {
 
 export function listCollectionRuns(limit: number): Promise<CollectionRunRecord[]> {
   return invoke<CollectionRunRecord[]>("list_collection_runs", { limit });
+}
+
+export function listEndpointSamples(limit: number): Promise<EndpointSampleRecord[]> {
+  return invoke<EndpointSampleRecord[]>("list_endpoint_samples", { limit });
 }
 
 export function getHistorySyncStatus(): Promise<HistorySyncStatus> {

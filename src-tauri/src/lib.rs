@@ -104,6 +104,7 @@ pub fn run() {
             reproject_all_snapshots,
             list_snapshots,
             list_collection_runs,
+            list_endpoint_samples,
             get_snapshot_detail,
             get_usage_report,
             get_usage_trends,
@@ -248,6 +249,16 @@ fn list_collection_runs(
     let app_settings = settings::load_settings(&app)?;
     let db_path = settings::resolve_database_path(&app, &app_settings)?;
     storage::list_collection_runs(&db_path, limit.unwrap_or(50))
+}
+
+#[tauri::command]
+fn list_endpoint_samples(
+    app: tauri::AppHandle,
+    limit: Option<u32>,
+) -> Result<Vec<storage::EndpointSampleRecord>, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    storage::list_endpoint_samples(&db_path, limit.unwrap_or(500))
 }
 
 #[tauri::command]

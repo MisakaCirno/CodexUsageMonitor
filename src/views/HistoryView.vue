@@ -1,9 +1,9 @@
 <template>
-  <n-space vertical :size="16">
+  <div class="history-page">
     <n-card :bordered="false" class="history-toolbar">
-      <n-space justify="space-between" align="center">
+      <div class="toolbar-row">
         <div>
-          <strong>本地 SQLite 历史</strong>
+          <strong>采集历史</strong>
           <p>{{ toolbarDescription }}</p>
         </div>
         <n-space>
@@ -20,107 +20,268 @@
             批量重解析
           </n-button>
         </n-space>
-      </n-space>
+      </div>
     </n-card>
 
-    <n-alert v-if="pageError" type="error" :show-icon="false">
+    <n-alert v-if="pageError" type="error" :show-icon="false" class="history-error">
       <template #header>历史读取失败</template>
       {{ pageError }}
     </n-alert>
 
-    <n-grid cols="1 xl:12" responsive="screen" :x-gap="16" :y-gap="16">
-      <n-grid-item span="1 xl:4">
-        <n-space vertical :size="16">
-          <n-card title="同步状态" :bordered="false" class="surface-card">
-            <n-empty v-if="!syncStatus" description="同步状态未加载。" />
-            <template v-else>
-              <div class="metric-grid">
-                <metric-cell label="daily rows" :value="formatNumber(syncStatus.rowCount)" :detail="`${formatNumber(syncStatus.observedDayCount)} observed days`" />
-                <metric-cell label="date range" :value="formatDateRange(syncStatus.firstUsageDate, syncStatus.latestUsageDate)" :detail="`${formatDays(syncStatus.calendarSpanDays)} span`" />
-                <metric-cell label="gaps" :value="formatNumber(syncStatus.calendarGapCount)" detail="calendar gaps" />
-                <metric-cell label="refresh" :value="`${formatNumber(syncStatus.incrementalRefreshDays)}d`" detail="normal overlap" />
-              </div>
-              <n-descriptions :column="1" size="small" class="detail-list">
-                <n-descriptions-item label="database_path">{{ syncStatus.databasePath }}</n-descriptions-item>
-                <n-descriptions-item label="latest_completed_usage_date">{{ syncStatus.latestCompletedUsageDate }}</n-descriptions-item>
-                <n-descriptions-item label="next_backfill">{{ nextBackfillLabel }}</n-descriptions-item>
-              </n-descriptions>
-            </template>
-          </n-card>
+    <section class="history-workbench">
+      <n-card :bordered="false" class="surface-card sample-browser">
+        <template #header>采集列表</template>
+        <template #header-extra>
+          <n-tag size="small" round :bordered="false">{{ formatNumber(runGroups.length) }}</n-tag>
+        </template>
 
-          <n-card title="快照" :bordered="false" class="surface-card">
-            <template #header-extra>
-              <n-tag size="small" round :bordered="false">{{ snapshots.length }}</n-tag>
-            </template>
-            <n-data-table
-              size="small"
-              :columns="snapshotColumns"
-              :data="snapshots"
-              :loading="historyBusy"
-              :row-key="snapshotRowKey"
-              :row-props="snapshotRowProps"
-              :max-height="420"
-              virtual-scroll
-            />
-          </n-card>
+        <n-empty
+          v-if="!runGroups.length && !samplesQuery.isFetching.value"
+          description="还没有符合条件的采集。"
+        />
+        <div v-else class="sample-scroll">
+          <button
+            v-for="group in runGroups"
+            :key="group.id"
+            class="sample-row"
+            :class="{ selected: group.id === selectedRunId }"
+            type="button"
+            @click="selectGroup(group)"
+          >
+            <div class="sample-row-main">
+              <span class="endpoint-name">{{ formatFullDateTime(group.collectedAtMs) }}</span>
+              <n-tag size="small" :type="runStatusType(group)">
+                {{ runStatusText(group) }}
+              </n-tag>
+            </div>
+            <div class="sample-row-time">
+              <span>{{ triggerLabel(group.run?.trigger ?? null) }}</span>
+              <span>{{ formatDuration(group.durationMs) }}</span>
+            </div>
+            <div class="endpoint-chip-row">
+              <n-tag
+                v-for="sample in group.samples"
+                :key="sample.id"
+                size="small"
+                round
+                :type="sample.ok ? 'success' : 'error'"
+                :bordered="false"
+              >
+                {{ endpointLabel(sample.endpointKey) }}
+              </n-tag>
+            </div>
+            <p>{{ groupSummary(group) }}</p>
+          </button>
+        </div>
+      </n-card>
 
-          <n-card title="采集日志" :bordered="false" class="surface-card">
-            <n-data-table
-              size="small"
-              :columns="runColumns"
-              :data="collectionRuns"
-              :loading="historyBusy"
-              :row-key="runRowKey"
-              :max-height="260"
-              virtual-scroll
-            />
-          </n-card>
-        </n-space>
-      </n-grid-item>
+      <div class="detail-column">
+        <n-card :bordered="false" class="surface-card run-card">
+          <template #header>采集详情</template>
 
-      <n-grid-item span="1 xl:8">
-        <n-card :bordered="false" class="surface-card detail-card">
-          <template #header>
-            <n-space align="center">
-              <span>快照详情</span>
-              <n-tag v-if="selectedSnapshotId" size="small" round :bordered="false">{{ selectedSnapshotId }}</n-tag>
-            </n-space>
-          </template>
+          <n-empty
+            v-if="!selectedGroup"
+            description="左侧选择一次采集后，这里会显示采集详情。"
+          />
+          <section v-else class="batch-section">
+            <div class="section-title">
+              <strong>本次采集</strong>
+              <span>{{ formatFullDateTime(selectedGroup.collectedAtMs) }} · {{ triggerLabel(selectedGroup.run?.trigger ?? null) }}</span>
+            </div>
+            <div class="run-meta-strip">
+              <span>
+                <em>状态</em>
+                <n-tag size="small" :type="runStatusType(selectedGroup)">
+                  {{ runStatusText(selectedGroup) }}
+                </n-tag>
+              </span>
+              <span>
+                <em>请求</em>
+                <strong>{{ formatNumber(selectedGroup.samples.length) }}</strong>
+              </span>
+              <span>
+                <em>成功 / 失败</em>
+                <strong>{{ formatNumber(selectedGroup.success) }} / {{ formatNumber(selectedGroup.failure) }}</strong>
+              </span>
+              <span>
+                <em>耗时</em>
+                <strong>{{ formatDuration(selectedGroup.durationMs) }}</strong>
+              </span>
+            </div>
+            <div v-if="selectedGroup.samples.length" class="run-request-list">
+              <button
+                v-for="sample in selectedGroup.samples"
+                :key="sample.id"
+                class="run-request-row"
+                :class="{ selected: sample.id === selectedSampleId }"
+                type="button"
+                @click="selectSample(sample)"
+              >
+                <div class="run-request-main">
+                  <div class="run-request-title">
+                    <strong>{{ endpointLabel(sample.endpointKey) }}</strong>
+                    <span>{{ sample.method }}</span>
+                  </div>
+                  <span class="run-request-url" :title="sample.url">{{ sample.url }}</span>
+                  <span>{{ sampleSummary(sample) }}</span>
+                </div>
+                <div class="run-request-meta">
+                  <n-tag size="small" :type="sample.ok ? 'success' : 'error'">
+                    {{ statusText(sample) }}
+                  </n-tag>
+                  <em>{{ formatDuration(sample.durationMs) }}</em>
+                </div>
+              </button>
+            </div>
+            <n-empty v-else description="这次采集没有落库的 API 请求。" />
+          </section>
+        </n-card>
+
+        <n-card :bordered="false" class="surface-card request-card">
+          <template #header>请求详情</template>
           <template #header-extra>
             <n-button
               size="small"
               secondary
-              :disabled="!selectedSnapshotId"
+              :disabled="!selectedSample"
               :loading="reprojectCurrentMutation.isPending.value"
               @click="reprojectCurrent"
             >
               <template #icon><n-icon :component="RefreshCcw" /></template>
-              重解析当前
+              重解析
             </n-button>
           </template>
 
-          <n-empty v-if="!selectedSnapshotId" description="还没有缓存快照。刷新一次概览后，这里会显示历史详情。" />
+          <n-empty
+            v-if="!selectedGroup"
+            description="左侧选择一次采集后，这里会显示请求详情。"
+          />
+          <n-empty
+            v-else-if="!selectedSample"
+            description="从上方请求列表选择一个 API 后，这里会显示请求详情。"
+          />
           <n-spin v-else :show="detailQuery.isFetching.value">
             <n-alert v-if="detailError" type="error" :show-icon="false">{{ detailError }}</n-alert>
-            <snapshot-detail-panel v-else-if="snapshotDetail" :detail="snapshotDetail" />
-            <n-empty v-else description="没有找到这个 snapshot。" />
+            <div v-else class="request-detail-scroll">
+              <section class="request-detail-section">
+                <header class="request-compact-head">
+                  <div>
+                    <strong>{{ endpointLabel(selectedSample.endpointKey) }}</strong>
+                    <span>{{ sampleSummary(selectedSample) }}</span>
+                  </div>
+                  <n-tag size="small" :type="selectedSample.ok ? 'success' : 'error'">
+                    {{ statusText(selectedSample) }}
+                  </n-tag>
+                </header>
+
+                <div class="request-fact-row">
+                  <span>
+                    <em>采集时间</em>
+                    <strong>{{ formatFullDateTime(selectedSample.collectedAtMs) }}</strong>
+                  </span>
+                  <span>
+                    <em>耗时</em>
+                    <strong>{{ formatDuration(selectedSample.durationMs) }}</strong>
+                  </span>
+                  <span>
+                    <em>响应大小</em>
+                    <strong>{{ formatRawSize(selectedSample.rawJson) }}</strong>
+                  </span>
+                  <span>
+                    <em>解析器</em>
+                    <strong>{{ selectedSample.parserName }}@{{ selectedSample.parserVersion }}</strong>
+                  </span>
+                </div>
+
+                <section class="content-section">
+                  <div class="section-title">
+                    <strong>采集摘要</strong>
+                    <span>{{ sampleSummary(selectedSample) }}</span>
+                  </div>
+                  <dl class="summary-list">
+                    <div
+                      v-for="item in selectedSummaryMetrics"
+                      :key="item.label"
+                      class="summary-list-row"
+                    >
+                      <dt>{{ item.label }}</dt>
+                      <dd>
+                        <strong>{{ item.value }}</strong>
+                        <span>{{ item.detail }}</span>
+                      </dd>
+                    </div>
+                  </dl>
+                </section>
+
+                <n-collapse :default-expanded-names="defaultExpandedPanels">
+                  <n-collapse-item name="parsed" title="解析结果">
+                    <div class="parsed-stack">
+                      <usage-window-table v-if="selectedUsageWindows.length" :rows="selectedUsageWindows" />
+                      <daily-usage-table v-if="selectedDailyRows.length" :rows="selectedDailyRows" />
+                      <reset-credit-table v-if="selectedResetCredits.length" :credits="selectedResetCredits" />
+                      <n-empty
+                        v-if="!selectedUsageWindows.length && !selectedDailyRows.length && !selectedResetCredits.length"
+                        description="这条采集没有结构化投影。"
+                      />
+                    </div>
+                  </n-collapse-item>
+
+                  <n-collapse-item name="breakdown" title="构成明细">
+                    <div class="parsed-stack">
+                      <daily-client-table v-if="selectedClientRows.length" :rows="selectedClientRows" />
+                      <daily-model-table v-if="selectedModelRows.length" :rows="selectedModelRows" />
+                      <n-empty
+                        v-if="!selectedClientRows.length && !selectedModelRows.length"
+                        description="没有 client 或 model 维度的明细。"
+                      />
+                    </div>
+                  </n-collapse-item>
+
+                  <n-collapse-item name="warnings" title="解析警告">
+                    <div v-if="selectedWarnings.length" class="warning-list">
+                      <article v-for="warning in selectedWarnings" :key="warning.id" class="warning-card">
+                        <strong>{{ warning.warningKey }}</strong>
+                        <span>{{ warning.jsonPath ?? "-" }}</span>
+                        <p>{{ warning.message }}</p>
+                      </article>
+                    </div>
+                    <n-alert v-else type="success" :show-icon="false">这条采集没有解析警告。</n-alert>
+                  </n-collapse-item>
+
+                  <n-collapse-item name="raw" title="原始响应">
+                    <pre class="raw-json">{{ formatRawJson(selectedSample.rawJson) }}</pre>
+                  </n-collapse-item>
+
+                  <n-collapse-item name="maintenance" title="维护信息">
+                    <div class="maintenance-grid">
+                      <article class="maintenance-id-cell">
+                        <span>快照 ID</span>
+                        <strong>{{ selectedSample.snapshotId }}</strong>
+                        <em>{{ selectedSample.schemaHash ?? "no schema hash" }}</em>
+                      </article>
+                      <metric-cell label="同步行数" :value="formatNumber(syncStatus?.rowCount ?? 0)" :detail="formatSyncRange" />
+                      <metric-cell label="采集日志" :value="formatNumber(collectionRuns.length)" :detail="latestRunText" />
+                      <metric-cell label="数据库" :value="syncStatus ? '已连接' : '未加载'" :detail="syncStatus?.databasePath ?? '-'" />
+                    </div>
+                  </n-collapse-item>
+                </n-collapse>
+              </section>
+            </div>
           </n-spin>
         </n-card>
-      </n-grid-item>
-    </n-grid>
-  </n-space>
+      </div>
+    </section>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, ref, watch, watchEffect } from "vue";
+import { computed, defineComponent, h, ref, watch, watchEffect, type VNode } from "vue";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/vue-query";
 import {
   CalendarClock,
-  CheckCircle2,
   RefreshCcw,
   RefreshCw,
-  Repeat2,
-  XCircle
+  Repeat2
 } from "lucide-vue-next";
 import {
   NAlert,
@@ -128,26 +289,18 @@ import {
   NCard,
   NCollapse,
   NCollapseItem,
-  NDataTable,
-  NDescriptions,
-  NDescriptionsItem,
   NEmpty,
-  NGrid,
-  NGridItem,
   NIcon,
   NSpace,
   NSpin,
   NTable,
   NTag,
-  useMessage,
-  type DataTableColumns
+  useMessage
 } from "naive-ui";
 import * as backend from "../backend";
 import {
   formatDateTime,
-  formatDays,
   formatDecimal,
-  formatDurationMs,
   formatDurationSeconds,
   formatError,
   formatFullDateTime,
@@ -163,23 +316,50 @@ import type {
   DailyClientRowRecord,
   DailyModelRowRecord,
   DailyUsageRowRecord,
-  DerivedMetricSnapshotRecord,
   EndpointSampleRecord,
-  HistoryDateRange,
   ParserWarningRecord,
   SnapshotDetail,
-  SnapshotSummary,
   UsageWindowRecord
 } from "../types";
+
+type RunGroup = {
+  id: string;
+  run: CollectionRunRecord | null;
+  snapshotId: string | null;
+  collectedAtMs: number;
+  durationMs: number;
+  samples: EndpointSampleRecord[];
+  success: number;
+  failure: number;
+};
+
+type SummaryMetric = {
+  label: string;
+  value: string;
+  detail: string;
+};
+
+type ResetCreditSummary = {
+  title: string;
+  status: string;
+  grantedAt: string | null;
+  expiresAt: string | null;
+};
+
+type JsonRecord = Record<string, unknown>;
+
+const ENDPOINT_ORDER = ["wham_usage", "daily_workspace_usage", "rate_limit_reset_credits"];
+const defaultExpandedPanels = ["parsed", "raw"];
 
 const appStore = useAppStore();
 const message = useMessage();
 const queryClient = useQueryClient();
-const selectedSnapshotId = ref<string | null>(null);
+const selectedRunId = ref<string | null>(null);
+const selectedSampleId = ref<string | null>(null);
 
-const snapshotsQuery = useQuery({
-  queryKey: ["history", "snapshots"],
-  queryFn: () => backend.listSnapshots(50)
+const samplesQuery = useQuery({
+  queryKey: ["history", "endpoint-samples"],
+  queryFn: () => backend.listEndpointSamples(500)
 });
 
 const collectionRunsQuery = useQuery({
@@ -192,10 +372,76 @@ const syncStatusQuery = useQuery({
   queryFn: backend.getHistorySyncStatus
 });
 
+const samples = computed(() => samplesQuery.data.value ?? []);
+const collectionRuns = computed(() => collectionRunsQuery.data.value ?? []);
+const syncStatus = computed(() => syncStatusQuery.data.value ?? null);
+const runGroups = computed(() => buildRunGroups(collectionRuns.value, samples.value));
+const selectedGroup = computed(() =>
+  runGroups.value.find((group) => group.id === selectedRunId.value) ?? null
+);
+const selectedSample = computed(() =>
+  samples.value.find((sample) => sample.id === selectedSampleId.value) ?? null
+);
+
 const detailQuery = useQuery({
-  queryKey: computed(() => ["history", "snapshot-detail", selectedSnapshotId.value]),
-  queryFn: () => backend.getSnapshotDetail(selectedSnapshotId.value ?? ""),
-  enabled: computed(() => Boolean(selectedSnapshotId.value))
+  queryKey: computed(() => ["history", "snapshot-detail", selectedSample.value?.snapshotId ?? null]),
+  queryFn: () => backend.getSnapshotDetail(selectedSample.value?.snapshotId ?? ""),
+  enabled: computed(() => Boolean(selectedSample.value?.snapshotId))
+});
+
+const snapshotDetail = computed(() => detailQuery.data.value ?? null);
+const detailError = computed(() => detailQuery.error.value ? formatError(detailQuery.error.value) : null);
+const pageError = computed(() => {
+  const error = samplesQuery.error.value ?? collectionRunsQuery.error.value ?? syncStatusQuery.error.value;
+  return error ? formatError(error) : null;
+});
+const historyBusy = computed(() =>
+  samplesQuery.isFetching.value
+  || collectionRunsQuery.isFetching.value
+  || syncStatusQuery.isFetching.value
+);
+
+const toolbarDescription = computed(() => {
+  if (historyBusy.value) return "正在读取 API sample、采集日志和同步状态";
+  if (pageError.value) return pageError.value;
+  return `${formatNumber(runGroups.value.length)} 次采集 · ${formatNumber(samples.value.length)} 次 API 请求 · 最近 ${formatDateTime(samples.value[0]?.collectedAtMs ?? null)}`;
+});
+
+const selectedUsageWindows = computed(() =>
+  rowsForSelectedSample(snapshotDetail.value?.usageWindows ?? [])
+);
+const selectedDailyRows = computed(() =>
+  rowsForSelectedSample(snapshotDetail.value?.dailyUsageRows ?? [])
+);
+const selectedClientRows = computed(() =>
+  rowsForSelectedSample(snapshotDetail.value?.dailyClientRows ?? [])
+);
+const selectedModelRows = computed(() =>
+  rowsForSelectedSample(snapshotDetail.value?.dailyModelRows ?? [])
+);
+const selectedWarnings = computed(() =>
+  rowsForSelectedSample(snapshotDetail.value?.parserWarnings ?? [])
+);
+const selectedResetCredits = computed(() => parseResetCredits(selectedSample.value?.rawJson ?? null));
+const selectedSummaryMetrics = computed(() => buildSummaryMetrics(
+  selectedSample.value,
+  snapshotDetail.value,
+  selectedUsageWindows.value,
+  selectedDailyRows.value,
+  selectedClientRows.value,
+  selectedModelRows.value,
+  selectedResetCredits.value,
+  selectedWarnings.value
+));
+const formatSyncRange = computed(() => {
+  const status = syncStatus.value;
+  if (!status) return "-";
+  return `${status.firstUsageDate ?? "-"} - ${status.latestUsageDate ?? "-"}`;
+});
+const latestRunText = computed(() => {
+  const run = collectionRuns.value[0];
+  if (!run) return "暂无采集日志";
+  return `${formatDateTime(run.startedAtMs)} · ${run.success === false ? "失败" : run.success === true ? "成功" : "运行中"}`;
 });
 
 const backfillMutation = useMutation({
@@ -206,7 +452,6 @@ const backfillMutation = useMutation({
         ? `回填完成：${result.requestedWindowCount} windows`
         : `回填部分失败：${result.error ?? "unknown error"}`
     );
-    selectedSnapshotId.value = result.latestSnapshotId ?? selectedSnapshotId.value;
     await refreshHistoryData();
   },
   onError: (error) => {
@@ -215,14 +460,13 @@ const backfillMutation = useMutation({
 });
 
 const reprojectCurrentMutation = useMutation({
-  mutationFn: () => backend.reprojectSnapshot(selectedSnapshotId.value ?? ""),
+  mutationFn: () => backend.reprojectSnapshot(selectedSample.value?.snapshotId ?? ""),
   onSuccess: async (result) => {
     if (!result) {
-      message.warning("当前 snapshot 不存在。");
+      message.warning("当前快照不存在。");
       return;
     }
-    message.success(`已重解析 ${result.snapshotId}`);
-    selectedSnapshotId.value = result.snapshotId;
+    message.success(`已重解析快照 ${result.snapshotId}`);
     await refreshHistoryData();
   },
   onError: (error) => {
@@ -233,7 +477,7 @@ const reprojectCurrentMutation = useMutation({
 const reprojectAllMutation = useMutation({
   mutationFn: () => backend.reprojectAllSnapshots(500),
   onSuccess: async (result) => {
-    message.success(`已重解析 ${result.reprojectedSnapshotCount}/${result.foundSnapshotCount} snapshots`);
+    message.success(`已重解析 ${result.reprojectedSnapshotCount}/${result.foundSnapshotCount} 个快照`);
     await refreshHistoryData();
   },
   onError: (error) => {
@@ -241,102 +485,23 @@ const reprojectAllMutation = useMutation({
   }
 });
 
-const snapshots = computed(() => snapshotsQuery.data.value ?? []);
-const collectionRuns = computed(() => collectionRunsQuery.data.value ?? []);
-const syncStatus = computed(() => syncStatusQuery.data.value ?? null);
-const snapshotDetail = computed(() => detailQuery.data.value ?? null);
-const detailError = computed(() => detailQuery.error.value ? formatError(detailQuery.error.value) : null);
-const pageError = computed(() => {
-  const error = snapshotsQuery.error.value ?? collectionRunsQuery.error.value ?? syncStatusQuery.error.value;
-  return error ? formatError(error) : null;
-});
-const historyBusy = computed(() =>
-  snapshotsQuery.isFetching.value
-  || collectionRunsQuery.isFetching.value
-  || syncStatusQuery.isFetching.value
-);
-const toolbarDescription = computed(() => {
-  if (historyBusy.value) return "正在读取 snapshots、collection runs 和 daily usage 同步状态";
-  if (pageError.value) return pageError.value;
-  return `${snapshots.value.length} snapshots · ${collectionRuns.value.length} collection runs`;
-});
-const nextBackfillLabel = computed(() => formatRange(syncStatus.value?.nextBackfillRange ?? null));
-
-const snapshotColumns: DataTableColumns<SnapshotSummary> = [
-  {
-    title: "collected",
-    key: "collectedAtMs",
-    minWidth: 150,
-    render(row) {
-      return h("div", { class: "table-primary" }, [
-        h("strong", formatDateTime(row.collectedAtMs)),
-        h("span", row.overallStatus)
-      ]);
-    }
-  },
-  {
-    title: "samples",
-    key: "endpointSampleCount",
-    width: 84,
-    align: "right",
-    render(row) {
-      return formatNumber(row.endpointSampleCount);
-    }
-  },
-  {
-    title: "auth",
-    key: "credentialStatus",
-    width: 92,
-    render(row) {
-      return h(NTag, { size: "small", type: row.credentialStatus === "valid" ? "success" : "warning" }, () => row.credentialStatus);
-    }
-  }
-];
-
-const runColumns: DataTableColumns<CollectionRunRecord> = [
-  {
-    title: "started",
-    key: "startedAtMs",
-    minWidth: 150,
-    render(row) {
-      return h("div", { class: "table-primary" }, [
-        h("strong", formatDateTime(row.startedAtMs)),
-        h("span", row.trigger)
-      ]);
-    }
-  },
-  {
-    title: "result",
-    key: "success",
-    width: 96,
-    render(row) {
-      const icon = row.success === false ? XCircle : CheckCircle2;
-      const type = row.success === false ? "error" : row.success === true ? "success" : "default";
-      return h(NTag, { size: "small", type }, {
-        icon: () => h(NIcon, null, { default: () => h(icon) }),
-        default: () => row.success === null ? "running" : row.success ? "ok" : "fail"
-      });
-    }
-  },
-  {
-    title: "duration",
-    key: "finishedAtMs",
-    width: 94,
-    render(row) {
-      return formatDurationMs(row.startedAtMs, row.finishedAtMs);
-    }
-  }
-];
-
 watch(
-  snapshots,
-  (rows) => {
-    if (!rows.length) {
-      selectedSnapshotId.value = null;
+  runGroups,
+  (groups) => {
+    if (!groups.length) {
+      selectedRunId.value = null;
+      selectedSampleId.value = null;
       return;
     }
-    if (!selectedSnapshotId.value || !rows.some((row) => row.id === selectedSnapshotId.value)) {
-      selectedSnapshotId.value = rows[0].id;
+
+    const currentGroup = groups.find((group) => group.id === selectedRunId.value) ?? groups[0];
+    selectedRunId.value = currentGroup.id;
+
+    const sampleStillVisible = currentGroup.samples.some((sample) =>
+      sample.id === selectedSampleId.value
+    );
+    if (!sampleStillVisible) {
+      selectedSampleId.value = preferredSample(currentGroup)?.id ?? null;
     }
   },
   { immediate: true }
@@ -351,25 +516,8 @@ watchEffect(() => {
     appStore.setStatus("正在读取历史", "info");
     return;
   }
-  appStore.setStatus(snapshots.value.length ? "历史已就绪" : "无历史快照", snapshots.value.length ? "success" : "warning");
+  appStore.setStatus(samples.value.length ? "历史已就绪" : "无历史采集", samples.value.length ? "success" : "warning");
 });
-
-function snapshotRowKey(row: SnapshotSummary): string {
-  return row.id;
-}
-
-function runRowKey(row: CollectionRunRecord): string {
-  return row.id;
-}
-
-function snapshotRowProps(row: SnapshotSummary) {
-  return {
-    class: row.id === selectedSnapshotId.value ? "selected-row" : "",
-    onClick: () => {
-      selectedSnapshotId.value = row.id;
-    }
-  };
-}
 
 async function refreshHistoryData(): Promise<void> {
   await Promise.all([
@@ -388,7 +536,7 @@ function runBackfill(): void {
 }
 
 function reprojectCurrent(): void {
-  if (!selectedSnapshotId.value) return;
+  if (!selectedSample.value) return;
   reprojectCurrentMutation.mutate();
 }
 
@@ -396,15 +544,292 @@ function reprojectRecent(): void {
   reprojectAllMutation.mutate();
 }
 
-function formatDateRange(firstDate: string | null, lastDate: string | null): string {
-  if (!firstDate && !lastDate) return "-";
-  if (firstDate === lastDate) return firstDate ?? "-";
-  return `${firstDate ?? "-"} - ${lastDate ?? "-"}`;
+function selectGroup(group: RunGroup): void {
+  selectedRunId.value = group.id;
+  selectedSampleId.value = preferredSample(group)?.id ?? null;
 }
 
-function formatRange(range: HistoryDateRange | null): string {
-  if (!range) return "-";
-  return `${range.startDate} - ${range.endDate} · ${formatNumber(range.dayCount)}d`;
+function selectSample(sample: EndpointSampleRecord): void {
+  const group = runGroups.value.find((candidate) =>
+    candidate.samples.some((groupSample) => groupSample.id === sample.id)
+  );
+  selectedRunId.value = group?.id ?? selectedRunId.value;
+  selectedSampleId.value = sample.id;
+}
+
+function preferredSample(group: RunGroup): EndpointSampleRecord | null {
+  return group.samples[0] ?? null;
+}
+
+function buildRunGroups(runs: CollectionRunRecord[], rows: EndpointSampleRecord[]): RunGroup[] {
+  const groups = new Map<string, EndpointSampleRecord[]>();
+  for (const row of rows) {
+    const group = groups.get(row.snapshotId) ?? [];
+    group.push(row);
+    groups.set(row.snapshotId, group);
+  }
+
+  const runGroups: RunGroup[] = [];
+  const seenSnapshots = new Set<string>();
+
+  for (const run of runs) {
+    const groupRows = run.snapshotId ? groups.get(run.snapshotId) ?? [] : [];
+    if (run.snapshotId) seenSnapshots.add(run.snapshotId);
+    const sortedRows = [...groupRows].sort((a, b) => endpointOrder(a.endpointKey) - endpointOrder(b.endpointKey));
+    runGroups.push({
+      id: run.id,
+      run,
+      snapshotId: run.snapshotId,
+      collectedAtMs: sortedRows.length ? Math.max(...sortedRows.map((sample) => sample.collectedAtMs)) : run.startedAtMs,
+      durationMs: run.finishedAtMs ? Math.max(0, run.finishedAtMs - run.startedAtMs) : maxSampleDuration(sortedRows),
+      samples: sortedRows,
+      success: sortedRows.filter((sample) => sample.ok).length,
+      failure: sortedRows.filter((sample) => !sample.ok).length
+    });
+  }
+
+  for (const [snapshotId, groupRows] of groups.entries()) {
+    if (seenSnapshots.has(snapshotId)) continue;
+    const sortedRows = [...groupRows].sort((a, b) => endpointOrder(a.endpointKey) - endpointOrder(b.endpointKey));
+    runGroups.push({
+      id: `snapshot:${snapshotId}`,
+      run: null,
+      snapshotId,
+      collectedAtMs: Math.max(...sortedRows.map((sample) => sample.collectedAtMs)),
+      durationMs: maxSampleDuration(sortedRows),
+      samples: sortedRows,
+      success: sortedRows.filter((sample) => sample.ok).length,
+      failure: sortedRows.filter((sample) => !sample.ok).length
+    });
+  }
+
+  return runGroups.sort((a, b) => b.collectedAtMs - a.collectedAtMs);
+}
+
+function maxSampleDuration(rows: EndpointSampleRecord[]): number {
+  return rows.length ? Math.max(...rows.map((sample) => sample.durationMs)) : 0;
+}
+
+function endpointOrder(key: string): number {
+  const index = ENDPOINT_ORDER.indexOf(key);
+  return index >= 0 ? index : ENDPOINT_ORDER.length;
+}
+
+function endpointLabel(key: string): string {
+  switch (key) {
+    case "wham_usage":
+      return "额度状态";
+    case "daily_workspace_usage":
+      return "每日用量";
+    case "rate_limit_reset_credits":
+      return "重置卡";
+    default:
+      return key;
+  }
+}
+
+function statusText(sample: EndpointSampleRecord): string {
+  if (!sample.ok) return sample.statusCode === null ? "请求失败" : `HTTP ${sample.statusCode}`;
+  return sample.statusCode === null ? "成功" : `HTTP ${sample.statusCode}`;
+}
+
+function runStatusText(group: RunGroup): string {
+  if (group.run?.success === null) return "运行中";
+  if (group.run?.success === false) return "采集失败";
+  if (!group.samples.length) return group.run ? "无请求" : "无采集";
+  if (group.failure > 0) return "部分失败";
+  return "成功";
+}
+
+function runStatusType(group: RunGroup): "default" | "error" | "info" | "success" | "warning" {
+  if (group.run?.success === null) return "info";
+  if (group.run?.success === false || group.failure > 0) return "error";
+  if (!group.samples.length) return "warning";
+  return "success";
+}
+
+function triggerLabel(trigger: string | null): string {
+  switch (trigger) {
+    case "manual":
+      return "手动采集";
+    case "manual_start":
+      return "手动启动";
+    case "startup":
+      return "启动采集";
+    case "scheduled":
+      return "定时采集";
+    case "history_backfill":
+      return "历史回填";
+    case null:
+      return "历史快照";
+    default:
+      return trigger;
+  }
+}
+
+function formatDuration(durationMs: number): string {
+  if (durationMs < 1000) return `${formatNumber(durationMs)} ms`;
+  return formatDurationSeconds(Math.round(durationMs / 1000));
+}
+
+function sampleSummary(sample: EndpointSampleRecord): string {
+  if (!sample.ok) return sample.error ?? "请求失败，未写入可解析响应。";
+
+  const raw = parseRawObject(sample.rawJson);
+  if (sample.endpointKey === "wham_usage") {
+    const primary = objectField(objectField(raw, "rate_limit"), "primary_window");
+    const secondary = objectField(objectField(raw, "rate_limit"), "secondary_window");
+    const primaryUsed = nullableNumberField(primary, "used_percent");
+    const secondaryUsed = nullableNumberField(secondary, "used_percent");
+    return `5小时 ${formatNullablePercent(primaryUsed)} · 7天 ${formatNullablePercent(secondaryUsed)}`;
+  }
+
+  if (sample.endpointKey === "daily_workspace_usage") {
+    const rows = arrayField(raw, "data");
+    const tokenTotal = rows.reduce((sum, row) => sum + numberField(objectField(row, "totals"), "text_total_tokens", 0), 0);
+    const turns = rows.reduce((sum, row) => sum + numberField(objectField(row, "totals"), "turns", 0), 0);
+    const dates = rows.map((row) => stringField(row, "date")).filter(Boolean);
+    const range = dates.length ? `${dates[0]} - ${dates[dates.length - 1]}` : "无日期";
+    return `${formatNumber(rows.length)} 天 · ${formatNumber(tokenTotal)} tokens · ${formatNumber(turns)} turns · ${range}`;
+  }
+
+  if (sample.endpointKey === "rate_limit_reset_credits") {
+    const available = numberField(raw, "available_count", 0);
+    const earned = numberField(raw, "total_earned_count", 0);
+    const credits = arrayField(raw, "credits");
+    return `可用 ${formatNumber(available)} · 累计 ${formatNumber(earned)} · 明细 ${formatNumber(credits.length)} 张`;
+  }
+
+  return `${formatRawSize(sample.rawJson)} · ${sample.parserName}@${sample.parserVersion}`;
+}
+
+function groupSummary(group: RunGroup): string {
+  if (!group.samples.length) return group.run?.error ?? "没有落库的 API 请求。";
+  const apiNames = group.samples.map((sample) => endpointLabel(sample.endpointKey)).join("、");
+  return `${apiNames} · 成功 ${formatNumber(group.success)} / 失败 ${formatNumber(group.failure)}`;
+}
+
+function rowsForSelectedSample<T extends { endpointSampleId: string }>(rows: T[]): T[] {
+  const sampleId = selectedSample.value?.id;
+  if (!sampleId) return [];
+  return rows.filter((row) => row.endpointSampleId === sampleId);
+}
+
+function buildSummaryMetrics(
+  sample: EndpointSampleRecord | null,
+  detail: SnapshotDetail | null,
+  usageWindows: UsageWindowRecord[],
+  dailyRows: DailyUsageRowRecord[],
+  clientRows: DailyClientRowRecord[],
+  modelRows: DailyModelRowRecord[],
+  resetCredits: ResetCreditSummary[],
+  warnings: ParserWarningRecord[]
+): SummaryMetric[] {
+  if (!sample) return [];
+
+  if (usageWindows.length) {
+    return usageWindows.map((row) => ({
+      label: row.windowKey === "primary" ? "5小时额度" : row.windowKey === "secondary" ? "7天额度" : row.windowKey,
+      value: formatNullablePercent(row.usedPercent),
+      detail: `${formatWindowSeconds(row.limitWindowSeconds)} · reset ${formatDateTime(row.resetAtMs)}`
+    }));
+  }
+
+  if (dailyRows.length) {
+    const tokenTotal = dailyRows.reduce((sum, row) => sum + row.textTotalTokens, 0);
+    const turns = dailyRows.reduce((sum, row) => sum + row.turns, 0);
+    const firstDate = dailyRows[0]?.usageDate ?? "-";
+    const lastDate = dailyRows[dailyRows.length - 1]?.usageDate ?? "-";
+    return [
+      { label: "日期范围", value: `${firstDate} - ${lastDate}`, detail: `${formatNumber(dailyRows.length)} 天` },
+      { label: "Token 总计", value: formatNumber(tokenTotal), detail: `${formatNumber(turns)} turns` },
+      { label: "Client / Model", value: `${formatNumber(clientRows.length)} / ${formatNumber(modelRows.length)}`, detail: "解析出的明细行" }
+    ];
+  }
+
+  if (resetCredits.length) {
+    const available = numberField(parseRawObject(sample.rawJson), "available_count", 0);
+    const earned = numberField(parseRawObject(sample.rawJson), "total_earned_count", 0);
+    return [
+      { label: "可用重置卡", value: formatNumber(available), detail: "available" },
+      { label: "累计获得", value: formatNumber(earned), detail: "total earned" },
+      { label: "明细数量", value: formatNumber(resetCredits.length), detail: "credits" }
+    ];
+  }
+
+  return [
+    { label: "响应大小", value: formatRawSize(sample.rawJson), detail: `${sample.parserName}@${sample.parserVersion}` },
+    { label: "解析警告", value: formatNumber(warnings.length), detail: detail ? detail.snapshot.overallStatus : "快照加载中" },
+    { label: "状态", value: sample.ok ? "成功" : "失败", detail: statusText(sample) }
+  ];
+}
+
+function parseResetCredits(rawJson: string | null): ResetCreditSummary[] {
+  const raw = parseRawObject(rawJson);
+  return arrayField(raw, "credits").map((item) => ({
+    title: stringField(item, "title") || "未命名重置卡",
+    status: localizeResetCreditStatus(stringField(item, "status")),
+    grantedAt: stringField(item, "granted_at") || null,
+    expiresAt: stringField(item, "expires_at") || null
+  }));
+}
+
+function localizeResetCreditStatus(status: string): string {
+  switch (status) {
+    case "available":
+      return "可用";
+    case "granted":
+      return "已发放";
+    case "expires":
+      return "过期";
+    default:
+      return status || "-";
+  }
+}
+
+function parseRawObject(rawJson: string | null): JsonRecord {
+  if (!rawJson) return {};
+  try {
+    const value = JSON.parse(rawJson);
+    return isRecord(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function objectField(value: unknown, key: string): JsonRecord {
+  if (key === "") return isRecord(value) ? value : {};
+  if (!isRecord(value)) return {};
+  const child = value[key];
+  return isRecord(child) ? child : {};
+}
+
+function arrayField(value: unknown, key: string): JsonRecord[] {
+  if (!isRecord(value)) return [];
+  const child = value[key];
+  return Array.isArray(child) ? child.filter(isRecord) : [];
+}
+
+function numberField(value: unknown, key: string, fallback = 0): number {
+  if (!isRecord(value)) return fallback;
+  const child = value[key];
+  return typeof child === "number" && Number.isFinite(child) ? child : fallback;
+}
+
+function nullableNumberField(value: unknown, key: string): number | null {
+  if (!isRecord(value)) return null;
+  const child = value[key];
+  return typeof child === "number" && Number.isFinite(child) ? child : null;
+}
+
+function stringField(value: unknown, key: string): string {
+  if (!isRecord(value)) return "";
+  const child = value[key];
+  return typeof child === "string" ? child : "";
+}
+
+function isRecord(value: unknown): value is JsonRecord {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 const MetricCell = defineComponent({
@@ -422,176 +847,148 @@ const MetricCell = defineComponent({
   }
 });
 
-const SnapshotDetailPanel = defineComponent({
+const UsageWindowTable = defineComponent({
   props: {
-    detail: {
-      type: Object as () => SnapshotDetail,
-      required: true
-    }
+    rows: { type: Array as () => UsageWindowRecord[], required: true }
   },
   setup(props) {
-    return () => {
-      const detail = props.detail;
-      return h("div", { class: "snapshot-detail-panel" }, [
-        h(NDescriptions, { column: 2, size: "small", class: "detail-list" }, () => [
-          description("collected_at", formatFullDateTime(detail.snapshot.collectedAtMs)),
-          description("account_id", detail.snapshot.accountId ?? "-"),
-          description("credential_status", detail.snapshot.credentialStatus),
-          description("overall_status", detail.snapshot.overallStatus),
-          description("endpoint_samples", formatNumber(detail.snapshot.endpointSampleCount)),
-          description("snapshot_id", detail.snapshot.id)
-        ]),
-        h("div", { class: "metric-grid" }, [
-          metric("usage_windows", formatNumber(detail.usageWindows.length), "quota rows"),
-          metric("daily_usage_rows", formatNumber(detail.dailyUsageRows.length), lastUsageDate(detail.dailyUsageRows)),
-          metric("daily_client_rows", formatNumber(detail.dailyClientRows.length), "client rows"),
-          metric("daily_model_rows", formatNumber(detail.dailyModelRows.length), "model rows"),
-          metric("parser_warnings", formatNumber(detail.parserWarnings.length), "warnings"),
-          metric("derived_metrics", formatNumber(detail.derivedMetricSnapshots.length), "metric snapshots")
-        ]),
-        h(NCollapse, { defaultExpandedNames: ["usage_windows", "endpoint_samples"] }, () => [
-          collapseItem("usage_windows", `${detail.usageWindows.length} rows`, usageWindowTable(detail.usageWindows)),
-          collapseItem("daily_usage_rows", `${detail.dailyUsageRows.length} rows`, dailyUsageTable(detail.dailyUsageRows)),
-          collapseItem("top_clients", `${detail.dailyClientRows.length} rows`, clientTable(detail.dailyClientRows)),
-          collapseItem("top_models", `${detail.dailyModelRows.length} rows`, modelTable(detail.dailyModelRows)),
-          collapseItem("parser_warnings", `${detail.parserWarnings.length} warnings`, parserWarnings(detail.parserWarnings)),
-          collapseItem("derived_metrics", `${detail.derivedMetricSnapshots.length} metrics`, derivedMetrics(detail.derivedMetricSnapshots)),
-          collapseItem("endpoint_samples", `${detail.endpointSamples.length} samples`, endpointSamples(detail.endpointSamples))
-        ])
-      ]);
-    };
+    return () => tableScroll([
+      h(NTable, { size: "small", singleLine: false }, () => [
+        h("thead", [h("tr", ["窗口", "已用", "周期", "重置时间", "倒计时"].map((title) => h("th", title)))]),
+        h("tbody", props.rows.map((row) => h("tr", [
+          h("td", row.windowKey === "primary" ? "5小时" : row.windowKey === "secondary" ? "7天" : row.windowKey),
+          h("td", formatNullablePercent(row.usedPercent)),
+          h("td", formatWindowSeconds(row.limitWindowSeconds)),
+          h("td", formatDateTime(row.resetAtMs)),
+          h("td", formatDurationSeconds(row.resetAfterSeconds))
+        ])))
+      ])
+    ]);
   }
 });
 
-function description(label: string, value: string) {
-  return h(NDescriptionsItem, { label }, () => value);
-}
+const DailyUsageTable = defineComponent({
+  props: {
+    rows: { type: Array as () => DailyUsageRowRecord[], required: true }
+  },
+  setup(props) {
+    return () => tableScroll([
+      h(NTable, { size: "small", singleLine: false }, () => [
+        h("thead", [h("tr", ["日期", "Tokens", "Input", "Cached", "Output", "Turns", "Threads"].map((title) => h("th", title)))]),
+        h("tbody", props.rows.slice(-14).map((row) => h("tr", [
+          h("td", row.usageDate),
+          h("td", formatNumber(row.textTotalTokens)),
+          h("td", formatNumber(row.uncachedTextInputTokens)),
+          h("td", formatNumber(row.cachedTextInputTokens)),
+          h("td", formatNumber(row.textOutputTokens)),
+          h("td", formatNumber(row.turns)),
+          h("td", formatNumber(row.threads))
+        ])))
+      ])
+    ]);
+  }
+});
 
-function metric(label: string, value: string, detail: string) {
-  return h(MetricCell, { label, value, detail });
-}
+const DailyClientTable = defineComponent({
+  props: {
+    rows: { type: Array as () => DailyClientRowRecord[], required: true }
+  },
+  setup(props) {
+    return () => h("div", { class: "mini-table-block" }, [
+      h("strong", "Client 明细"),
+      tableScroll([
+        h(NTable, { size: "small", singleLine: false }, () => [
+          h("thead", [h("tr", ["Client", "日期", "Tokens", "Turns"].map((title) => h("th", title)))]),
+          h("tbody", [...props.rows].sort((a, b) => b.textTotalTokens - a.textTotalTokens).slice(0, 10).map((row) => h("tr", [
+            h("td", row.clientId),
+            h("td", row.usageDate),
+            h("td", formatNumber(row.textTotalTokens)),
+            h("td", formatNumber(row.turns))
+          ])))
+        ])
+      ])
+    ]);
+  }
+});
 
-function collapseItem(name: string, title: string, content: unknown) {
-  return h(NCollapseItem, { name, title }, () => content);
-}
+const DailyModelTable = defineComponent({
+  props: {
+    rows: { type: Array as () => DailyModelRowRecord[], required: true }
+  },
+  setup(props) {
+    return () => h("div", { class: "mini-table-block" }, [
+      h("strong", "Model 明细"),
+      tableScroll([
+        h(NTable, { size: "small", singleLine: false }, () => [
+          h("thead", [h("tr", ["Model", "日期", "Turns", "Credits"].map((title) => h("th", title)))]),
+          h("tbody", [...props.rows].sort((a, b) => b.turns - a.turns).slice(0, 10).map((row) => h("tr", [
+            h("td", row.model),
+            h("td", row.usageDate),
+            h("td", formatNumber(row.turns)),
+            h("td", formatDecimal(row.credits))
+          ])))
+        ])
+      ])
+    ]);
+  }
+});
 
-function lastUsageDate(rows: DailyUsageRowRecord[]): string {
-  return rows.length ? rows[rows.length - 1].usageDate : "no rows";
-}
+const ResetCreditTable = defineComponent({
+  props: {
+    credits: { type: Array as () => ResetCreditSummary[], required: true }
+  },
+  setup(props) {
+    return () => tableScroll([
+      h(NTable, { size: "small", singleLine: false }, () => [
+        h("thead", [h("tr", ["名称", "状态", "发放时间", "过期时间"].map((title) => h("th", title)))]),
+        h("tbody", props.credits.map((credit) => h("tr", [
+          h("td", credit.title),
+          h("td", credit.status),
+          h("td", credit.grantedAt ?? "-"),
+          h("td", credit.expiresAt ?? "-")
+        ])))
+      ])
+    ]);
+  }
+});
 
-function usageWindowTable(rows: UsageWindowRecord[]) {
-  if (!rows.length) return h(NEmpty, { description: "没有 usage window 投影。" });
-  return h(NTable, { size: "small", singleLine: false }, () => [
-    h("thead", [h("tr", ["window", "used", "limit", "reset_at", "reset_after", "parser"].map((title) => h("th", title)))]),
-    h("tbody", rows.map((row) => h("tr", [
-      h("td", row.windowKey),
-      h("td", formatNullablePercent(row.usedPercent)),
-      h("td", formatWindowSeconds(row.limitWindowSeconds)),
-      h("td", formatDateTime(row.resetAtMs)),
-      h("td", formatDurationSeconds(row.resetAfterSeconds)),
-      h("td", `${row.endpointKey}@${row.parserVersion}`)
-    ])))
-  ]);
-}
-
-function dailyUsageTable(rows: DailyUsageRowRecord[]) {
-  if (!rows.length) return h(NEmpty, { description: "没有 daily usage 投影。" });
-  const visibleRows = rows.slice(-14);
-  return h(NTable, { size: "small", singleLine: false }, () => [
-    h("thead", [h("tr", ["date", "tokens", "input", "cached", "output", "turns", "credits"].map((title) => h("th", title)))]),
-    h("tbody", visibleRows.map((row) => h("tr", [
-      h("td", row.usageDate),
-      h("td", formatNumber(row.textTotalTokens)),
-      h("td", formatNumber(row.uncachedTextInputTokens)),
-      h("td", formatNumber(row.cachedTextInputTokens)),
-      h("td", formatNumber(row.textOutputTokens)),
-      h("td", formatNumber(row.turns)),
-      h("td", formatDecimal(row.credits))
-    ])))
-  ]);
-}
-
-function clientTable(rows: DailyClientRowRecord[]) {
-  if (!rows.length) return h(NEmpty, { description: "没有 client row 投影。" });
-  const visibleRows = [...rows].sort((a, b) => b.textTotalTokens - a.textTotalTokens).slice(0, 10);
-  return h(NTable, { size: "small", singleLine: false }, () => [
-    h("thead", [h("tr", ["client", "date", "tokens", "turns"].map((title) => h("th", title)))]),
-    h("tbody", visibleRows.map((row) => h("tr", [
-      h("td", row.clientId),
-      h("td", row.usageDate),
-      h("td", formatNumber(row.textTotalTokens)),
-      h("td", formatNumber(row.turns))
-    ])))
-  ]);
-}
-
-function modelTable(rows: DailyModelRowRecord[]) {
-  if (!rows.length) return h(NEmpty, { description: "没有 model row 投影。" });
-  const visibleRows = [...rows].sort((a, b) => b.turns - a.turns).slice(0, 10);
-  return h(NTable, { size: "small", singleLine: false }, () => [
-    h("thead", [h("tr", ["model", "date", "turns", "credits"].map((title) => h("th", title)))]),
-    h("tbody", visibleRows.map((row) => h("tr", [
-      h("td", row.model),
-      h("td", row.usageDate),
-      h("td", formatNumber(row.turns)),
-      h("td", formatDecimal(row.credits))
-    ])))
-  ]);
-}
-
-function parserWarnings(rows: ParserWarningRecord[]) {
-  if (!rows.length) return h(NAlert, { type: "success", showIcon: false }, () => "0 parser warnings");
-  return h("div", { class: "stack-list" }, rows.map((row) => h("article", { class: "warning-card", key: row.id }, [
-    h("strong", row.warningKey),
-    h("span", `${row.endpointKey} · ${row.parserName}@${row.parserVersion}`),
-    h("p", row.message),
-    h("em", row.jsonPath ?? "-")
-  ])));
-}
-
-function derivedMetrics(rows: DerivedMetricSnapshotRecord[]) {
-  if (!rows.length) return h(NEmpty, { description: "没有 derived metric snapshot。" });
-  return h("div", { class: "stack-list" }, rows.map((row) => h("article", { class: "metric-json-card", key: row.metricKey }, [
-    h("strong", row.metricKey),
-    h("span", `${row.formulaName}@${row.formulaVersion}`),
-    h("pre", formatRawJson(row.metricValueJson))
-  ])));
-}
-
-function endpointSamples(rows: EndpointSampleRecord[]) {
-  if (!rows.length) return h(NEmpty, { description: "这个 snapshot 没有 endpoint sample。" });
-  return h("div", { class: "stack-list" }, rows.map((row) => h("article", { class: ["sample-card", row.ok ? "ok" : "error"], key: row.id }, [
-    h("header", [
-      h("div", [
-        h("strong", row.endpointKey),
-        h("span", `${row.method} · ${row.url}`)
-      ]),
-      h(NTag, { type: row.ok ? "success" : "error", size: "small" }, () => row.statusCode === null ? "ERR" : String(row.statusCode))
-    ]),
-    h(NDescriptions, { column: 3, size: "small" }, () => [
-      description("duration_ms", formatNumber(row.durationMs)),
-      description("parser", `${row.parserName}@${row.parserVersion}`),
-      description("raw_size", formatRawSize(row.rawJson)),
-      description("schema_hash", row.schemaHash ?? "-"),
-      description("collected_at", formatFullDateTime(row.collectedAtMs)),
-      description("error", row.error ?? "-")
-    ]),
-    h(NCollapse, null, () => [
-      h(NCollapseItem, { name: "raw", title: "raw_json" }, () => h("pre", formatRawJson(row.rawJson)))
-    ])
-  ])));
+function tableScroll(children: VNode[]) {
+  return h("div", { class: "table-scroll" }, children);
 }
 </script>
 
 <style scoped>
+.history-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: calc(100dvh - 146px);
+  min-height: 0;
+  overflow: hidden;
+}
+
 .history-toolbar,
+.history-error,
 .surface-card {
   border: 1px solid rgba(152, 162, 179, 0.28);
+  min-width: 0;
+}
+
+.history-toolbar,
+.history-error {
+  flex: 0 0 auto;
+}
+
+.toolbar-row {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
 }
 
 .history-toolbar strong {
   display: block;
-  font-size: 0.96rem;
+  font-size: 0.98rem;
 }
 
 .history-toolbar p {
@@ -599,18 +996,84 @@ function endpointSamples(rows: EndpointSampleRecord[]) {
   margin-top: 3px;
 }
 
-.detail-card {
-  min-height: 640px;
+.history-workbench {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 16px;
+  grid-template-columns: minmax(320px, 390px) minmax(0, 1fr);
+  height: auto;
+  max-width: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
 }
 
-.metric-grid {
+.history-workbench > * {
+  min-width: 0;
+}
+
+.sample-browser,
+.run-card,
+.request-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.run-card {
+  height: auto;
+}
+
+.sample-browser :deep(.n-card-content),
+.run-card :deep(.n-card-content),
+.request-card :deep(.n-card-content),
+.request-card :deep(.n-collapse),
+.request-card :deep(.n-collapse-item),
+.request-card :deep(.n-collapse-item__content),
+.request-card :deep(.n-collapse-item__content-inner) {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.sample-browser :deep(.n-card-content),
+.run-card :deep(.n-card-content),
+.request-card :deep(.n-card-content) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.request-card :deep(.n-spin-container),
+.request-card :deep(.n-spin-content) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.detail-column {
+  display: grid;
+  gap: 16px;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.maintenance-grid {
   display: grid;
   gap: 10px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin-bottom: 14px;
 }
 
-.metric-cell {
+.metric-cell,
+.maintenance-id-cell {
   background: #f7f9fc;
   border: 1px solid rgba(152, 162, 179, 0.28);
   border-radius: 8px;
@@ -622,108 +1085,467 @@ function endpointSamples(rows: EndpointSampleRecord[]) {
 
 .metric-cell span,
 .metric-cell em,
-.table-primary span,
-.sample-card span,
-.warning-card span,
-.warning-card em,
-.metric-json-card span {
+.maintenance-id-cell span,
+.maintenance-id-cell em,
+.sample-row-time,
+.sample-row p,
+.run-request-main span,
+.run-request-meta em,
+.run-meta-strip em,
+.request-compact-head span,
+.request-fact-row em,
+.summary-list-row dt,
+.summary-list-row span,
+.section-title span,
+.warning-card span {
   color: #667085;
   font-size: 0.78rem;
   font-style: normal;
 }
 
 .metric-cell strong,
-.table-primary strong {
+.maintenance-id-cell strong,
+.endpoint-name,
+.run-meta-strip strong,
+.request-compact-head strong,
+.request-fact-row strong,
+.summary-list-row strong,
+.section-title strong,
+.warning-card strong,
+.mini-table-block > strong {
   color: #1f2937;
+}
+
+.sample-scroll {
+  flex: 1 1 auto;
+  height: auto;
+  max-height: none;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-gutter: stable;
+}
+
+.sample-row {
+  background: #ffffff;
+  border: 1px solid rgba(152, 162, 179, 0.28);
+  border-radius: 8px;
+  cursor: pointer;
+  display: grid;
+  gap: 7px;
+  margin-bottom: 10px;
+  padding: 12px;
+  text-align: left;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+  width: 100%;
+}
+
+.sample-row:hover {
+  border-color: rgba(37, 99, 235, 0.45);
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.07);
+}
+
+.sample-row.selected {
+  background: #f3f7ff;
+  border-color: rgba(37, 99, 235, 0.72);
+}
+
+.sample-row-main,
+.sample-row-time,
+.section-title {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.sample-row p,
+.warning-card p {
+  margin: 0;
+}
+
+.endpoint-name,
+.metric-cell strong,
+.run-request-main > span,
+.run-request-meta em,
+.metric-cell em,
+.run-request-row {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.detail-list {
-  margin-bottom: 14px;
+.maintenance-id-cell strong {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
 }
 
-.table-primary {
-  display: grid;
-  gap: 2px;
+.request-detail-scroll {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-gutter: stable;
 }
 
-:deep(.selected-row td) {
-  background: #eaf1ff !important;
-}
-
-:deep(.n-data-table-tr) {
-  cursor: pointer;
-}
-
-.snapshot-detail-panel {
-  display: grid;
-  gap: 14px;
-}
-
-.stack-list {
+.batch-section {
   display: grid;
   gap: 10px;
-}
-
-.sample-card,
-.warning-card,
-.metric-json-card {
-  border: 1px solid rgba(152, 162, 179, 0.28);
-  border-radius: 8px;
-  display: grid;
-  gap: 10px;
-  padding: 12px;
-}
-
-.sample-card.ok {
-  border-left: 4px solid #198038;
-}
-
-.sample-card.error,
-.warning-card {
-  border-left: 4px solid #da1e28;
-}
-
-.sample-card header {
-  align-items: flex-start;
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.sample-card header div,
-.warning-card,
-.metric-json-card {
+  max-width: 100%;
   min-width: 0;
 }
 
-.sample-card pre,
-.metric-json-card pre {
+.request-detail-section {
+  display: grid;
+  gap: 12px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.endpoint-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.run-meta-strip {
+  align-items: center;
+  background: #f7f9fc;
+  border: 1px solid rgba(152, 162, 179, 0.28);
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-width: 0;
+  padding: 8px 10px;
+}
+
+.run-meta-strip span {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.run-meta-strip em {
+  font-style: normal;
+}
+
+.run-request-list {
+  border: 1px solid rgba(152, 162, 179, 0.28);
+  border-radius: 8px;
+  display: grid;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.run-request-row {
+  background: #ffffff;
+  border: 0;
+  border-bottom: 1px solid rgba(152, 162, 179, 0.22);
+  cursor: pointer;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 10px 12px;
+  text-align: left;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+  width: 100%;
+}
+
+.run-request-row:last-child {
+  border-bottom: 0;
+}
+
+.run-request-row:hover {
+  background: #f8fbff;
+}
+
+.run-request-row.selected {
+  background: #f3f7ff;
+  box-shadow: inset 3px 0 0 #2563eb;
+}
+
+.run-request-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.run-request-title {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.run-request-title strong {
+  color: #1f2937;
+  font-weight: 700;
+}
+
+.run-request-title span {
+  background: #eef2f7;
+  border-radius: 999px;
+  color: #475467;
+  flex: 0 0 auto;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+  padding: 4px 6px;
+}
+
+.run-request-main > span,
+.run-request-meta em {
+  color: #667085;
+  font-size: 0.78rem;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.run-request-url {
+  direction: rtl;
+  max-width: 100%;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+
+.run-request-meta {
+  align-items: flex-end;
+  display: grid;
+  flex: 0 0 auto;
+  gap: 5px;
+  justify-items: end;
+}
+
+.maintenance-grid {
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+}
+
+.content-section {
+  display: grid;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.request-compact-head {
+  align-items: flex-start;
+  border-bottom: 1px solid rgba(152, 162, 179, 0.22);
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  min-width: 0;
+  padding-bottom: 8px;
+}
+
+.request-compact-head div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.request-compact-head span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.request-fact-row {
+  align-items: center;
+  background: #f7f9fc;
+  border: 1px solid rgba(152, 162, 179, 0.26);
+  border-radius: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-width: 0;
+  padding: 8px 10px;
+}
+
+.request-fact-row span {
+  align-items: baseline;
+  display: inline-flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.request-fact-row em {
+  flex: 0 0 auto;
+  font-style: normal;
+}
+
+.request-fact-row strong {
+  min-width: 0;
+}
+
+.summary-list {
+  border: 1px solid rgba(152, 162, 179, 0.26);
+  border-radius: 8px;
+  margin: 0;
+  overflow: hidden;
+}
+
+.summary-list-row {
+  align-items: center;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(110px, 0.34fr) minmax(0, 1fr);
+  min-width: 0;
+  padding: 8px 10px;
+}
+
+.summary-list-row + .summary-list-row {
+  border-top: 1px solid rgba(152, 162, 179, 0.18);
+}
+
+.summary-list-row:nth-child(even) {
+  background: #f8fafc;
+}
+
+.summary-list-row dt,
+.summary-list-row dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.summary-list-row dd {
+  align-items: baseline;
+  display: flex;
+  gap: 8px;
+}
+
+.summary-list-row strong,
+.summary-list-row span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.summary-list-row span {
+  white-space: nowrap;
+}
+
+.parsed-stack,
+.warning-list {
+  display: grid;
+  gap: 12px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.mini-table-block {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.table-scroll {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  width: 100%;
+}
+
+.table-scroll :deep(.n-table) {
+  min-width: max-content;
+}
+
+.table-scroll :deep(th),
+.table-scroll :deep(td) {
+  white-space: nowrap;
+}
+
+.warning-card {
+  border: 1px solid rgba(218, 30, 40, 0.24);
+  border-left: 4px solid #da1e28;
+  border-radius: 8px;
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+}
+
+.raw-json {
   background: #111827;
   border-radius: 8px;
   color: #eef2ff;
   margin: 0;
-  max-height: 360px;
+  max-height: 520px;
   overflow: auto;
   padding: 12px;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-.warning-card p {
-  margin: 0;
-}
+@media (max-width: 1100px) {
+  .history-page {
+    height: auto;
+    overflow: visible;
+  }
 
-@media (max-width: 980px) {
-  .metric-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .history-workbench {
+    grid-template-columns: 1fr;
+    height: auto;
+    overflow: visible;
+  }
+
+  .sample-browser,
+  .run-card,
+  .request-card {
+    height: auto;
+    min-height: auto;
+  }
+
+  .detail-column {
+    height: auto;
+    overflow: visible;
+  }
+
+  .sample-scroll {
+    max-height: 420px;
+  }
+
+  .request-detail-scroll {
+    max-height: none;
+    overflow: visible;
+    padding-right: 0;
   }
 }
 
-@media (max-width: 640px) {
-  .metric-grid {
+@media (max-width: 760px) {
+  .toolbar-row,
+  .section-title {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .maintenance-grid {
     grid-template-columns: 1fr;
+  }
+
+  .summary-list-row {
+    align-items: flex-start;
+    grid-template-columns: 1fr;
+  }
+
+  .request-compact-head,
+  .summary-list-row dd {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .request-fact-row span {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .request-compact-head span,
+  .summary-list-row span {
+    white-space: normal;
   }
 }
 </style>
