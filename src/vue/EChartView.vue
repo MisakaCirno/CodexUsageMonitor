@@ -1,11 +1,11 @@
 <template>
-  <div class="echart-shell">
-    <div ref="host" class="echart-host" role="img" :aria-label="chartLabel"></div>
+  <div class="echart-shell" :style="shellStyle">
+    <div ref="host" class="echart-host" role="img" :aria-label="chartLabel" :style="hostStyle"></div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { EChartsType } from "echarts/core";
 import type { EChartsOption } from "echarts/types/dist/shared";
 import { loadECharts } from "../charting";
@@ -13,15 +13,25 @@ import { loadECharts } from "../charting";
 const props = defineProps<{
   option: EChartsOption | null;
   chartLabel: string;
+  group?: string | null;
+  chartHeight?: number;
 }>();
 
 const emit = defineEmits<{
   dataZoom: [range: DataZoomRange];
+  chartClick: [point: ChartClickPoint];
 }>();
 
 type DataZoomRange = {
   startValue: number;
   endValue: number;
+};
+
+type ChartClickPoint = {
+  name: string | null;
+  seriesName: string | null;
+  dataIndex: number | null;
+  value: unknown;
 };
 
 type DataZoomState = {
@@ -40,6 +50,14 @@ const host = ref<HTMLElement | null>(null);
 let chart: EChartsType | null = null;
 let mountVersion = 0;
 let resizeObserver: ResizeObserver | null = null;
+
+const resolvedChartHeight = computed(() => Math.max(180, props.chartHeight ?? 320));
+const hostStyle = computed(() => ({
+  height: `${resolvedChartHeight.value}px`
+}));
+const shellStyle = computed(() => ({
+  minHeight: `${resolvedChartHeight.value + 20}px`
+}));
 
 watch(
   () => props.option,
@@ -83,8 +101,13 @@ async function mountChart(option: EChartsOption, version: number): Promise<void>
     const echartsCore = await loadECharts();
     if (version !== mountVersion || !element.isConnected) return;
     chart = echartsCore.init(element, undefined, { renderer: "canvas" });
+    if (props.group) {
+      (chart as EChartsType & { group?: string }).group = props.group;
+      echartsCore.connect(props.group);
+    }
     chart.setOption(option, true);
     chart.on("datazoom", emitDataZoomRange);
+    chart.on("click", emitChartClick);
     requestAnimationFrame(() => {
       if (version === mountVersion) chart?.resize();
     });
@@ -104,6 +127,22 @@ function disposeChart(): void {
 function emitDataZoomRange(): void {
   const range = currentDataZoomRange();
   if (range) emit("dataZoom", range);
+}
+
+function emitChartClick(params: unknown): void {
+  const point = params as {
+    name?: unknown;
+    seriesName?: unknown;
+    dataIndex?: unknown;
+    value?: unknown;
+  };
+
+  emit("chartClick", {
+    name: typeof point.name === "string" ? point.name : null,
+    seriesName: typeof point.seriesName === "string" ? point.seriesName : null,
+    dataIndex: finiteNumber(point.dataIndex),
+    value: point.value
+  });
 }
 
 function currentDataZoomRange(): DataZoomRange | null {

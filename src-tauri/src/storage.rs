@@ -371,7 +371,7 @@ pub struct SnapshotDetail {
 pub struct UsageReportQuery {
     pub from_date: Option<String>,
     pub to_date: Option<String>,
-    pub top_n: u32,
+    pub top_n: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -384,6 +384,8 @@ pub struct UsageReport {
     pub daily_totals: Vec<ReportDailyUsageTotal>,
     pub client_totals: Vec<ReportClientUsageTotal>,
     pub model_totals: Vec<ReportModelUsageTotal>,
+    pub daily_client_totals: Vec<ReportDailyClientUsageTotal>,
+    pub daily_model_totals: Vec<ReportDailyModelUsageTotal>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -391,7 +393,7 @@ pub struct UsageReport {
 pub struct UsageReportRange {
     pub from_date: Option<String>,
     pub to_date: Option<String>,
-    pub top_n: u32,
+    pub top_n: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -459,6 +461,32 @@ pub struct ReportModelUsageTotal {
     pub days: i64,
     pub first_date: String,
     pub last_date: String,
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportDailyClientUsageTotal {
+    pub usage_date: String,
+    pub client_id: String,
+    pub users: i64,
+    pub threads: i64,
+    pub turns: i64,
+    pub credits: f64,
+    pub uncached_text_input_tokens: i64,
+    pub cached_text_input_tokens: i64,
+    pub text_output_tokens: i64,
+    pub text_total_tokens: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportDailyModelUsageTotal {
+    pub usage_date: String,
+    pub model: String,
     pub users: i64,
     pub threads: i64,
     pub turns: i64,
@@ -1290,6 +1318,8 @@ pub fn get_usage_report(db_path: &Path, query: UsageReportQuery) -> Result<Usage
         daily_totals: query_report_daily_totals(&connection, &range)?,
         client_totals: query_report_client_totals(&connection, &range)?,
         model_totals: query_report_model_totals(&connection, &range)?,
+        daily_client_totals: query_report_daily_client_totals(&connection, &range)?,
+        daily_model_totals: query_report_daily_model_totals(&connection, &range)?,
         range,
     })
 }
@@ -1377,7 +1407,7 @@ fn normalize_report_query(query: UsageReportQuery) -> Result<UsageReportRange, S
     Ok(UsageReportRange {
         from_date,
         to_date,
-        top_n: query.top_n.clamp(1, 100),
+        top_n: query.top_n.map(|top_n| top_n.clamp(1, 100)),
     })
 }
 
@@ -1591,7 +1621,7 @@ fn query_report_client_totals(
             params![
                 range.from_date.as_deref(),
                 range.to_date.as_deref(),
-                i64::from(range.top_n)
+                report_limit(range.top_n)
             ],
             report_client_usage_total_from_row,
         )
@@ -1645,13 +1675,109 @@ fn query_report_model_totals(
             params![
                 range.from_date.as_deref(),
                 range.to_date.as_deref(),
-                i64::from(range.top_n)
+                report_limit(range.top_n)
             ],
             report_model_usage_total_from_row,
         )
         .map_err(|error| format!("Failed to query model report rows: {error}"))?;
 
     collect_rows(rows, "model report rows")
+}
+
+fn query_report_daily_client_totals(
+    connection: &Connection,
+    range: &UsageReportRange,
+) -> Result<Vec<ReportDailyClientUsageTotal>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            WITH ranked_clients AS (
+              SELECT
+                c.*,
+                s.collected_at_ms AS source_collected_at_ms,
+                ROW_NUMBER() OVER (
+                  PARTITION BY c.usage_date, c.client_id
+                  ORDER BY s.collected_at_ms DESC, c.snapshot_id DESC
+                ) AS row_rank
+              FROM daily_client_rows c
+              JOIN snapshots s ON s.id = c.snapshot_id
+              WHERE (?1 IS NULL OR c.usage_date >= ?1)
+                AND (?2 IS NULL OR c.usage_date <= ?2)
+            )
+            SELECT
+              usage_date,
+              client_id,
+              users,
+              threads,
+              turns,
+              credits,
+              uncached_text_input_tokens,
+              cached_text_input_tokens,
+              text_output_tokens,
+              text_total_tokens
+            FROM ranked_clients
+            WHERE row_rank = 1
+            ORDER BY usage_date ASC, text_total_tokens DESC, turns DESC, client_id ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare daily client report query: {error}"))?;
+
+    let rows = statement
+        .query_map(
+            params![range.from_date.as_deref(), range.to_date.as_deref()],
+            report_daily_client_usage_total_from_row,
+        )
+        .map_err(|error| format!("Failed to query daily client report rows: {error}"))?;
+
+    collect_rows(rows, "daily client report rows")
+}
+
+fn query_report_daily_model_totals(
+    connection: &Connection,
+    range: &UsageReportRange,
+) -> Result<Vec<ReportDailyModelUsageTotal>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            WITH ranked_models AS (
+              SELECT
+                m.*,
+                s.collected_at_ms AS source_collected_at_ms,
+                ROW_NUMBER() OVER (
+                  PARTITION BY m.usage_date, m.model
+                  ORDER BY s.collected_at_ms DESC, m.snapshot_id DESC
+                ) AS row_rank
+              FROM daily_model_rows m
+              JOIN snapshots s ON s.id = m.snapshot_id
+              WHERE (?1 IS NULL OR m.usage_date >= ?1)
+                AND (?2 IS NULL OR m.usage_date <= ?2)
+            )
+            SELECT
+              usage_date,
+              model,
+              users,
+              threads,
+              turns,
+              credits
+            FROM ranked_models
+            WHERE row_rank = 1
+            ORDER BY usage_date ASC, turns DESC, credits DESC, model ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare daily model report query: {error}"))?;
+
+    let rows = statement
+        .query_map(
+            params![range.from_date.as_deref(), range.to_date.as_deref()],
+            report_daily_model_usage_total_from_row,
+        )
+        .map_err(|error| format!("Failed to query daily model report rows: {error}"))?;
+
+    collect_rows(rows, "daily model report rows")
+}
+
+fn report_limit(top_n: Option<u32>) -> i64 {
+    top_n.map(i64::from).unwrap_or(-1)
 }
 
 fn query_endpoint_samples(
@@ -2121,6 +2247,36 @@ fn report_model_usage_total_from_row(row: &Row<'_>) -> rusqlite::Result<ReportMo
         threads: row.get(5)?,
         turns: row.get(6)?,
         credits: row.get(7)?,
+    })
+}
+
+fn report_daily_client_usage_total_from_row(
+    row: &Row<'_>,
+) -> rusqlite::Result<ReportDailyClientUsageTotal> {
+    Ok(ReportDailyClientUsageTotal {
+        usage_date: row.get(0)?,
+        client_id: row.get(1)?,
+        users: row.get(2)?,
+        threads: row.get(3)?,
+        turns: row.get(4)?,
+        credits: row.get(5)?,
+        uncached_text_input_tokens: row.get(6)?,
+        cached_text_input_tokens: row.get(7)?,
+        text_output_tokens: row.get(8)?,
+        text_total_tokens: row.get(9)?,
+    })
+}
+
+fn report_daily_model_usage_total_from_row(
+    row: &Row<'_>,
+) -> rusqlite::Result<ReportDailyModelUsageTotal> {
+    Ok(ReportDailyModelUsageTotal {
+        usage_date: row.get(0)?,
+        model: row.get(1)?,
+        users: row.get(2)?,
+        threads: row.get(3)?,
+        turns: row.get(4)?,
+        credits: row.get(5)?,
     })
 }
 
@@ -2609,7 +2765,7 @@ mod tests {
             UsageReportQuery {
                 from_date: Some("2026-06-16".to_string()),
                 to_date: Some("2026-06-17".to_string()),
-                top_n: 10,
+                top_n: Some(10),
             },
         )
         .expect("usage report");
@@ -2638,12 +2794,43 @@ mod tests {
         assert_eq!(report.client_totals[1].text_total_tokens, 250);
         assert_eq!(report.model_totals[0].model, "gpt-b");
         assert_eq!(report.model_totals[0].turns, 3);
+        assert_eq!(report.daily_client_totals.len(), 2);
+        assert_eq!(report.daily_client_totals[0].usage_date, "2026-06-16");
+        assert_eq!(report.daily_client_totals[0].client_id, "codex");
+        assert_eq!(report.daily_client_totals[0].text_total_tokens, 250);
+        assert_eq!(report.daily_model_totals.len(), 2);
+        assert_eq!(report.daily_model_totals[1].usage_date, "2026-06-17");
+        assert_eq!(report.daily_model_totals[1].model, "gpt-b");
         assert_eq!(report.latest_usage_windows.len(), 2);
         assert_eq!(
             report.latest_usage_windows[0].source_snapshot_id,
             "snapshot-report-2"
         );
         assert_eq!(report.latest_usage_windows[0].used_percent, Some(40.0));
+
+        let limited_report = get_usage_report(
+            &db_path,
+            UsageReportQuery {
+                from_date: Some("2026-06-16".to_string()),
+                to_date: Some("2026-06-17".to_string()),
+                top_n: Some(1),
+            },
+        )
+        .expect("limited usage report");
+        assert_eq!(limited_report.client_totals.len(), 1);
+        assert_eq!(limited_report.model_totals.len(), 1);
+
+        let unbounded_report = get_usage_report(
+            &db_path,
+            UsageReportQuery {
+                from_date: Some("2026-06-16".to_string()),
+                to_date: Some("2026-06-17".to_string()),
+                top_n: None,
+            },
+        )
+        .expect("unbounded usage report");
+        assert_eq!(unbounded_report.client_totals.len(), 2);
+        assert_eq!(unbounded_report.model_totals.len(), 2);
 
         let _ = fs::remove_file(db_path);
     }
@@ -2658,7 +2845,7 @@ mod tests {
             UsageReportQuery {
                 from_date: Some("..\\escape".to_string()),
                 to_date: None,
-                top_n: 10,
+                top_n: Some(10),
             },
         )
         .expect_err("invalid report date should fail");

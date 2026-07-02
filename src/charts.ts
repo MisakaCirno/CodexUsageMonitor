@@ -20,6 +20,34 @@ export type DailyChartRow = {
   totalTokens: number;
 };
 
+export type DailyActivityChartRow = {
+  date: string;
+  turns: number;
+  threads: number;
+};
+
+export type DailyCategoryChartRow = {
+  date: string;
+  category: string;
+  value: number;
+};
+
+export type DailyCategoryChartOptions = {
+  dates: string[];
+  valueLabel: string;
+  visibleWindowDays?: number;
+  layout?: DailyChartLayoutOptions;
+};
+
+export type DailyChartLayoutOptions = {
+  gridTop?: number;
+  gridRight?: number;
+  gridBottom?: number;
+  gridLeft?: number;
+  sliderBottom?: number;
+  sliderHeight?: number;
+};
+
 export type UsageWindowChartRow = {
   sourceCollectedAtMs: number;
   sourceSnapshotId: string;
@@ -116,11 +144,27 @@ const FIVE_HOUR_SEGMENT_COLORS = [
   "#198038",
   "#6929c4"
 ] as const;
+const CATEGORY_SERIES_COLORS = [
+  "#2563eb",
+  "#059669",
+  "#f97316",
+  "#7c3aed",
+  "#0ea5e9",
+  "#dc2626",
+  "#64748b",
+  "#ca8a04",
+  "#0891b2",
+  "#be185d"
+] as const;
 const DEFAULT_QUOTA_WINDOW_CHART_DISPLAY: QuotaWindowChartDisplayOptions = {
   showPrimaryPoints: true,
   showSecondaryPoints: true
 };
-export function dailyTokenChartOption(rows: DailyChartRow[], visibleWindowDays?: number): EChartsOption {
+export function dailyTokenChartOption(
+  rows: DailyChartRow[],
+  visibleWindowDays?: number,
+  layout?: DailyChartLayoutOptions
+): EChartsOption {
   const visibleDays = Math.max(1, visibleWindowDays ?? rows.length);
   const needsZoom = rows.length > visibleDays;
   const visibleStart = rows[Math.max(0, rows.length - visibleDays)]?.date;
@@ -131,10 +175,10 @@ export function dailyTokenChartOption(rows: DailyChartRow[], visibleWindowDays?:
     color: [CHART_COLORS.uncached, CHART_COLORS.cached, CHART_COLORS.output],
     animationDuration: 220,
     grid: {
-      top: 42,
-      right: 18,
-      bottom: needsZoom ? 58 : 30,
-      left: 58,
+      top: layout?.gridTop ?? 42,
+      right: layout?.gridRight ?? 18,
+      bottom: layout?.gridBottom ?? (needsZoom ? 58 : 30),
+      left: layout?.gridLeft ?? 58,
       outerBoundsMode: "same",
       outerBoundsContain: "axisLabel"
     },
@@ -187,8 +231,8 @@ export function dailyTokenChartOption(rows: DailyChartRow[], visibleWindowDays?:
           {
             type: "slider",
             xAxisIndex: 0,
-            height: 18,
-            bottom: 10,
+            height: layout?.sliderHeight ?? 18,
+            bottom: layout?.sliderBottom ?? 10,
             borderColor: "transparent",
             fillerColor: "rgba(15, 98, 254, 0.12)",
             handleStyle: { color: CHART_COLORS.uncached },
@@ -203,6 +247,249 @@ export function dailyTokenChartOption(rows: DailyChartRow[], visibleWindowDays?:
       dailyBarSeries("缓存输入", rows.map((row) => row.cachedInputTokens)),
       dailyBarSeries("输出", rows.map((row) => row.outputTokens))
     ]
+  };
+}
+
+export function dailyActivityChartOption(
+  rows: DailyActivityChartRow[],
+  visibleWindowDays?: number,
+  layout?: DailyChartLayoutOptions
+): EChartsOption {
+  const visibleDays = Math.max(1, visibleWindowDays ?? rows.length);
+  const needsZoom = rows.length > visibleDays;
+  const visibleStart = rows[Math.max(0, rows.length - visibleDays)]?.date;
+  const visibleEnd = lastItem(rows)?.date;
+
+  return {
+    aria: { enabled: true },
+    color: [CHART_COLORS.accent, CHART_COLORS.primaryWindow],
+    animationDuration: 220,
+    grid: {
+      top: layout?.gridTop ?? 42,
+      right: layout?.gridRight ?? 48,
+      bottom: layout?.gridBottom ?? (needsZoom ? 58 : 30),
+      left: layout?.gridLeft ?? 58,
+      outerBoundsMode: "same",
+      outerBoundsContain: "axisLabel"
+    },
+    legend: {
+      top: 0,
+      left: 0,
+      itemWidth: 10,
+      itemHeight: 10,
+      textStyle: chartTextStyle()
+    },
+    tooltip: {
+      trigger: "axis",
+      confine: true,
+      backgroundColor: CHART_COLORS.tooltipBg,
+      borderWidth: 0,
+      textStyle: { color: "#f9fafb" },
+      axisPointer: {
+        type: "shadow",
+        shadowStyle: { color: "rgba(255, 131, 43, 0.1)" }
+      },
+      formatter: (params: unknown) => dailyActivityTooltip(params)
+    },
+    xAxis: {
+      type: "category",
+      data: rows.map((row) => row.date),
+      axisLabel: {
+        color: CHART_COLORS.muted,
+        formatter: (value: string) => value.slice(5)
+      },
+      axisLine: { lineStyle: { color: CHART_COLORS.axis } },
+      axisTick: { show: false }
+    },
+    yAxis: [
+      {
+        type: "value",
+        name: "Turns",
+        axisLabel: {
+          color: CHART_COLORS.muted,
+          formatter: (value: number) => formatCompact(value)
+        },
+        nameTextStyle: chartTextStyle(11),
+        splitLine: { lineStyle: { color: CHART_COLORS.grid, type: "dashed" } }
+      },
+      {
+        type: "value",
+        name: "Threads",
+        axisLabel: {
+          color: CHART_COLORS.muted,
+          formatter: (value: number) => formatCompact(value)
+        },
+        nameTextStyle: chartTextStyle(11),
+        splitLine: { show: false }
+      }
+    ],
+    dataZoom: needsZoom
+      ? [
+          {
+            type: "inside",
+            xAxisIndex: 0,
+            filterMode: "none",
+            startValue: visibleStart,
+            endValue: visibleEnd
+          },
+          {
+            type: "slider",
+            xAxisIndex: 0,
+            height: layout?.sliderHeight ?? 18,
+            bottom: layout?.sliderBottom ?? 10,
+            borderColor: "transparent",
+            fillerColor: "rgba(255, 131, 43, 0.12)",
+            handleStyle: { color: CHART_COLORS.accent },
+            startValue: visibleStart,
+            endValue: visibleEnd,
+            textStyle: chartTextStyle(11)
+          }
+        ]
+      : undefined,
+    series: [
+      {
+        name: "Turns",
+        type: "bar",
+        data: rows.map((row) => row.turns),
+        barMaxWidth: 24,
+        emphasis: {
+          focus: "series",
+          itemStyle: {
+            shadowBlur: 10,
+            shadowColor: "rgba(15, 23, 42, 0.16)"
+          }
+        }
+      },
+      {
+        name: "Threads",
+        type: "line",
+        yAxisIndex: 1,
+        smooth: false,
+        showSymbol: rows.length <= 60,
+        symbolSize: 6,
+        data: rows.map((row) => row.threads),
+        lineStyle: {
+          width: 2.5,
+          color: CHART_COLORS.primaryWindow
+        },
+        itemStyle: { color: CHART_COLORS.primaryWindow },
+        emphasis: {
+          focus: "series",
+          scale: 1.3
+        }
+      }
+    ]
+  };
+}
+
+export function dailyCategoryLineChartOption(
+  rows: DailyCategoryChartRow[],
+  options: DailyCategoryChartOptions
+): EChartsOption {
+  const layout = options.layout;
+  const dates = options.dates.length ? options.dates : uniqueSorted(rows.map((row) => row.date));
+  const visibleDays = Math.max(1, options.visibleWindowDays ?? dates.length);
+  const needsZoom = dates.length > visibleDays;
+  const visibleStart = dates[Math.max(0, dates.length - visibleDays)];
+  const visibleEnd = lastItem(dates);
+  const categories = categoryTotals(rows)
+    .sort((left, right) => right.total - left.total || left.category.localeCompare(right.category))
+    .map((item) => item.category);
+  const valueMap = new Map(rows.map((row) => [`${row.date}\u0000${row.category}`, row.value]));
+
+  return {
+    aria: { enabled: true },
+    color: CATEGORY_SERIES_COLORS as unknown as string[],
+    animationDuration: 220,
+    grid: {
+      top: layout?.gridTop ?? 58,
+      right: layout?.gridRight ?? 18,
+      bottom: layout?.gridBottom ?? (needsZoom ? 58 : 30),
+      left: layout?.gridLeft ?? 58,
+      outerBoundsMode: "same",
+      outerBoundsContain: "axisLabel"
+    },
+    legend: {
+      type: "scroll",
+      top: 0,
+      left: 0,
+      right: 0,
+      itemWidth: 10,
+      itemHeight: 10,
+      textStyle: chartTextStyle(),
+      pageIconColor: CHART_COLORS.primaryWindow,
+      pageIconInactiveColor: CHART_COLORS.axis,
+      pageTextStyle: chartTextStyle(11)
+    },
+    tooltip: {
+      trigger: "axis",
+      confine: true,
+      backgroundColor: CHART_COLORS.tooltipBg,
+      borderWidth: 0,
+      textStyle: { color: "#f9fafb" },
+      axisPointer: {
+        type: "shadow",
+        shadowStyle: { color: "rgba(15, 98, 254, 0.08)" }
+      },
+      formatter: (params: unknown) => dailyCategoryTooltip(params, options.valueLabel)
+    },
+    xAxis: {
+      type: "category",
+      data: dates,
+      axisLabel: {
+        color: CHART_COLORS.muted,
+        formatter: (value: string) => value.slice(5)
+      },
+      axisLine: { lineStyle: { color: CHART_COLORS.axis } },
+      axisTick: { show: false }
+    },
+    yAxis: {
+      type: "value",
+      axisLabel: {
+        color: CHART_COLORS.muted,
+        formatter: (value: number) => formatCompact(value)
+      },
+      splitLine: { lineStyle: { color: CHART_COLORS.grid, type: "dashed" } }
+    },
+    dataZoom: needsZoom
+      ? [
+          {
+            type: "inside",
+            xAxisIndex: 0,
+            filterMode: "none",
+            startValue: visibleStart,
+            endValue: visibleEnd
+          },
+          {
+            type: "slider",
+            xAxisIndex: 0,
+            height: layout?.sliderHeight ?? 18,
+            bottom: layout?.sliderBottom ?? 10,
+            borderColor: "transparent",
+            fillerColor: "rgba(15, 98, 254, 0.12)",
+            handleStyle: { color: CHART_COLORS.primaryWindow },
+            startValue: visibleStart,
+            endValue: visibleEnd,
+            textStyle: chartTextStyle(11)
+          }
+        ]
+      : undefined,
+    series: categories.map((category) => ({
+      name: category,
+      type: "line",
+      smooth: false,
+      showSymbol: dates.length <= 60,
+      symbolSize: 6,
+      connectNulls: false,
+      data: dates.map((date) => valueMap.get(`${date}\u0000${category}`) ?? null),
+      lineStyle: {
+        width: 2.4
+      },
+      emphasis: {
+        focus: "series",
+        scale: 1.25
+      }
+    }))
   };
 }
 
@@ -730,6 +1017,19 @@ function primaryWindowSegments(rows: UsageWindowChartRow[]): PrimaryWindowSegmen
   return segments;
 }
 
+function uniqueSorted(values: string[]): string[] {
+  return [...new Set(values)].sort((left, right) => left.localeCompare(right));
+}
+
+function categoryTotals(rows: DailyCategoryChartRow[]): { category: string; total: number }[] {
+  const totals = new Map<string, number>();
+  rows.forEach((row) => {
+    totals.set(row.category, (totals.get(row.category) ?? 0) + row.value);
+  });
+
+  return [...totals.entries()].map(([category, total]) => ({ category, total }));
+}
+
 function chartTextStyle(fontSize = 12): { color: string; fontSize: number; fontFamily: string } {
   return {
     color: CHART_COLORS.muted,
@@ -775,6 +1075,33 @@ function dailyTokenTooltip(params: unknown, rows: DailyChartRow[]): string {
   const total = row ? `<br/><span>总量: <strong>${escapeHtml(formatNumber(row.totalTokens))}</strong></span>` : "";
 
   return `<strong>${escapeHtml(date || "-")}</strong><br/>${lines}${total}`;
+}
+
+function dailyActivityTooltip(params: unknown): string {
+  const items = tooltipItems(params);
+  const first = items[0];
+  const date = String(first?.axisValue ?? first?.name ?? "");
+  const lines = items
+    .map((item) => `${item.marker ?? ""}${escapeHtml(item.seriesName ?? "-")}: <strong>${escapeHtml(formatNumber(tooltipNumber(item.value)))}</strong>`)
+    .join("<br/>");
+
+  return `<strong>${escapeHtml(date || "-")}</strong><br/>${lines}`;
+}
+
+function dailyCategoryTooltip(params: unknown, valueLabel: string): string {
+  const items = tooltipItems(params)
+    .map((item) => ({ item, value: tooltipNumber(item.value) }))
+    .filter(({ value }) => value > 0);
+  const first = items[0]?.item ?? tooltipItems(params)[0];
+  const date = String(first?.axisValue ?? first?.name ?? "");
+  if (!items.length) {
+    return `<strong>${escapeHtml(date || "-")}</strong><br/>没有 ${escapeHtml(valueLabel)} 数据`;
+  }
+  const lines = items
+    .map(({ item, value }) => `${item.marker ?? ""}${escapeHtml(item.seriesName ?? "-")}: <strong>${escapeHtml(formatNumber(value))}</strong>`)
+    .join("<br/>");
+
+  return `<strong>${escapeHtml(date || "-")}</strong><br/>${lines}`;
 }
 
 function quotaWindowTooltip(params: unknown): string {

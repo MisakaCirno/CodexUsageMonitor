@@ -285,7 +285,7 @@ fn get_usage_report(
         storage::UsageReportQuery {
             from_date,
             to_date,
-            top_n: top_n.unwrap_or(10),
+            top_n,
         },
     )
 }
@@ -303,7 +303,7 @@ fn get_usage_trends(
         storage::UsageReportQuery {
             from_date,
             to_date,
-            top_n: 1,
+            top_n: Some(1),
         },
     )?;
     Ok(trends::build_usage_trends(
@@ -355,7 +355,7 @@ fn export_usage_report(
         storage::UsageReportQuery {
             from_date,
             to_date,
-            top_n: top_n.unwrap_or(10),
+            top_n,
         },
     )?;
     let usage_trends =
@@ -379,7 +379,7 @@ fn save_usage_report_export(
         storage::UsageReportQuery {
             from_date,
             to_date,
-            top_n: top_n.unwrap_or(10),
+            top_n,
         },
     )?;
     let usage_trends =

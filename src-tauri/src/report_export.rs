@@ -986,7 +986,7 @@ mod tests {
             range: UsageReportRange {
                 from_date: Some("2026-06-01".to_string()),
                 to_date: Some("2026-06-17".to_string()),
-                top_n: 10,
+                top_n: Some(10),
             },
             snapshot_stats: ReportSnapshotStats {
                 total_snapshots: 2,
@@ -1045,6 +1045,8 @@ mod tests {
                 turns: 3,
                 credits: 4.5,
             }],
+            daily_client_totals: Vec::new(),
+            daily_model_totals: Vec::new(),
         }
     }
 

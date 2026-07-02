@@ -445,6 +445,8 @@ export type UsageReport = {
   dailyTotals: ReportDailyUsageTotal[];
   clientTotals: ReportClientUsageTotal[];
   modelTotals: ReportModelUsageTotal[];
+  dailyClientTotals: ReportDailyClientUsageTotal[];
+  dailyModelTotals: ReportDailyModelUsageTotal[];
 };
 
 export type UsageTrends = {
@@ -510,7 +512,7 @@ export type UsageReportExportFormat = "markdown" | "csv";
 export type UsageReportRange = {
   fromDate: string | null;
   toDate: string | null;
-  topN: number;
+  topN: number | null;
 };
 
 export type ReportSnapshotStats = {
@@ -568,6 +570,28 @@ export type ReportModelUsageTotal = {
   days: number;
   firstDate: string;
   lastDate: string;
+  users: number;
+  threads: number;
+  turns: number;
+  credits: number;
+};
+
+export type ReportDailyClientUsageTotal = {
+  usageDate: string;
+  clientId: string;
+  users: number;
+  threads: number;
+  turns: number;
+  credits: number;
+  uncachedTextInputTokens: number;
+  cachedTextInputTokens: number;
+  textOutputTokens: number;
+  textTotalTokens: number;
+};
+
+export type ReportDailyModelUsageTotal = {
+  usageDate: string;
+  model: string;
   users: number;
   threads: number;
   turns: number;

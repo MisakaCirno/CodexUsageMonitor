@@ -31,7 +31,7 @@ type UsageWindowHistoryArgs = {
 type UsageReportArgs = {
   fromDate: string | null;
   toDate: string | null;
-  topN: number;
+  topN: number | null;
 };
 
 export function refreshDashboard(): Promise<DashboardResult> {

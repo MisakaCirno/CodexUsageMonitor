@@ -1,7 +1,7 @@
 type ReportRangeLike = {
   fromDate: string | null;
   toDate: string | null;
-  topN: number;
+  topN: number | null;
 };
 
 export function clampPercent(value: number | null | undefined): number | null {
@@ -90,7 +90,8 @@ export function formatNullableDateRange(firstDate: string | null, lastDate: stri
 export function formatReportRange(range: ReportRangeLike): string {
   const from = range.fromDate ?? "begin";
   const to = range.toDate ?? "latest";
-  return `${from} - ${to} · top ${range.topN}`;
+  const rankLimit = range.topN === null ? "all ranks" : `top ${range.topN}`;
+  return `${from} - ${to} · ${rankLimit}`;
 }
 
 export function formatNullablePercent(value: number | null): string {
