@@ -12,6 +12,7 @@ export type QuotaWindowDisplay = {
   label: string;
   shortLabel: string;
   remainingLabel: string;
+  remainingPercent: number | null;
   usedLabel: string;
   windowSize: string;
   resetAt: string;
@@ -33,5 +34,6 @@ export type ResetCreditDisplay = {
   status: string;
   grantedAt: string;
   expiresAt: string;
+  remainingLabel: string;
   available: boolean;
 };

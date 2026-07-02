@@ -15,25 +15,37 @@
       />
 
       <article
-        v-if="subscriptionBanner"
-        class="grid gap-2 rounded-lg border bg-white px-4 py-3 text-sm shadow-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
-        :class="subscriptionBannerToneClass"
+        v-if="props.result"
+        class="overflow-hidden rounded-lg border bg-white text-sm shadow-sm"
+        :class="subscriptionBanner ? subscriptionBannerToneClass : 'border-dashed border-slate-300 bg-white/70'"
       >
-        <div class="min-w-0">
-          <span class="text-xs font-medium text-slate-400">订阅计划</span>
-          <strong class="mt-0.5 block truncate text-base font-semibold text-slate-950">{{ subscriptionBanner.plan }}</strong>
+        <div class="grid gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+          <div class="min-w-0">
+            <span class="text-xs font-medium text-slate-400">订阅计划</span>
+            <strong v-if="subscriptionBanner" class="mt-0.5 block truncate text-base font-semibold text-slate-950">{{ subscriptionBanner.plan }}</strong>
+            <span v-if="subscriptionBanner" class="mt-1 block truncate text-xs text-slate-500">
+              <span class="font-medium text-slate-700">{{ subscriptionBanner.remainingLabel }}</span>
+              <span class="ml-2">{{ subscriptionBanner.dateLabel }}</span>
+            </span>
+            <span v-else class="mt-0.5 block text-sm text-slate-500">
+              <span class="font-medium text-slate-700">未设置订阅计划</span>
+              <span class="ml-2">可在设置页补充套餐等级和续费/到期日期。</span>
+            </span>
+          </div>
+          <button
+            v-if="resetCreditRows.length"
+            type="button"
+            class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+            :aria-expanded="!resetCreditListCollapsed"
+            @click="resetCreditListCollapsed = !resetCreditListCollapsed"
+          >
+            <span>重置卡 {{ resetCreditRows.length }}</span>
+            <span class="text-slate-400">{{ resetCreditListCollapsed ? "展开" : "折叠" }}</span>
+          </button>
         </div>
-        <div class="min-w-0 text-left sm:text-right">
-          <span class="block font-medium text-slate-700">{{ subscriptionBanner.remainingLabel }}</span>
-          <span class="block truncate text-xs text-slate-500">{{ subscriptionBanner.dateLabel }}</span>
+        <div v-if="resetCreditRows.length && !resetCreditListCollapsed" class="border-t border-slate-200">
+          <reset-credit-list :credits="resetCreditRows" />
         </div>
-      </article>
-      <article
-        v-else-if="props.result"
-        class="rounded-lg border border-dashed border-slate-300 bg-white/70 px-4 py-3 text-sm text-slate-500"
-      >
-        <span class="font-medium text-slate-700">未设置订阅计划</span>
-        <span class="ml-2">可在设置页补充套餐等级和续费/到期日期。</span>
       </article>
 
       <div
@@ -285,6 +297,7 @@
         等待实时数据返回。
       </div>
     </section>
+
   </div>
 </template>
 
@@ -305,6 +318,7 @@ import type {
   ApiEquivalentCostEstimate,
   AppSettings,
   DashboardResult,
+  ParsedResetCredit,
   PriceProfileSetting,
   QuotaWindow,
   SettingsState,
@@ -312,9 +326,12 @@ import type {
   UsageReport
 } from "../types";
 import QuotaWindowPanel from "./overview/QuotaWindowPanel.vue";
+import ResetCreditList from "./overview/ResetCreditList.vue";
 import SectionHeader from "./overview/SectionHeader.vue";
+import { usePersistentBoolean } from "./persistentUiState";
 import type {
   QuotaWindowDisplay,
+  ResetCreditDisplay,
   Tone
 } from "./overview/types";
 
@@ -380,7 +397,8 @@ const emit = defineEmits<{
   savePriceSettings: [settings: AppSettings];
 }>();
 
-const priceSettingsCollapsed = ref(true);
+const priceSettingsCollapsed = usePersistentBoolean("codex-usage-monitor:overview:price-settings-collapsed", true);
+const resetCreditListCollapsed = usePersistentBoolean("codex-usage-monitor:overview:reset-credit-list-collapsed", false);
 const priceDraft = ref<AppSettings | null>(null);
 
 watch(
@@ -439,6 +457,7 @@ const quotaWindows = computed<QuotaWindowDisplay[]>(() => orderedQuotaWindows(qu
       label: window.label,
       shortLabel: quotaShortLabel(window),
       remainingLabel: formatNullablePercent(remaining),
+      remainingPercent: remaining,
       usedLabel: formatNullablePercent(window.usedPercent),
       windowSize: formatWindowSeconds(window.windowSeconds),
       resetAt: formatDateTime(window.resetAtMs),
@@ -562,6 +581,21 @@ const consumptionRows = computed<ConsumptionRow[]>(() => {
       note: "日报近似"
     }
   ];
+});
+
+const resetCreditRows = computed<ResetCreditDisplay[]>(() => {
+  const parsed = props.result?.resetCredits.parsedResponse;
+  if (!props.result?.resetCredits.ok || !parsed || parsed.kind !== "rate_limit_reset_credits") return [];
+  if (safeCount(parsed.availableCount) <= 0) return [];
+  return [...parsed.credits].sort(compareResetCredits).map((credit) => ({
+    key: `${credit.title}:${credit.status}:${credit.expiresAt ?? ""}`,
+    title: credit.title || "重置卡",
+    status: resetCreditStatusLabel(credit.status),
+    grantedAt: resetCreditDateLabel(credit.grantedAtMs, credit.grantedAt),
+    expiresAt: resetCreditDateLabel(credit.expiresAtMs, credit.expiresAt),
+    remainingLabel: resetCreditRemainingLabel(credit.expiresAtMs, credit.status),
+    available: credit.status.toLowerCase() === "available"
+  }));
 });
 
 function tokenCompositionSegments(totals: Totals): TokenCompositionSegment[] {
@@ -776,6 +810,40 @@ function newPriceProfileId(): string {
 
 function cloneSettings(settings: AppSettings): AppSettings {
   return JSON.parse(JSON.stringify(settings)) as AppSettings;
+}
+
+function compareResetCredits(left: ParsedResetCredit, right: ParsedResetCredit): number {
+  const leftExpiry = left.expiresAtMs ?? Number.MAX_SAFE_INTEGER;
+  const rightExpiry = right.expiresAtMs ?? Number.MAX_SAFE_INTEGER;
+  if (leftExpiry !== rightExpiry) return leftExpiry - rightExpiry;
+  return left.title.localeCompare(right.title, "zh-CN");
+}
+
+function safeCount(value: number | null | undefined): number {
+  return Number.isFinite(value) ? Math.max(0, Number(value)) : 0;
+}
+
+function resetCreditDateLabel(valueMs: number | null, fallback: string | null): string {
+  return valueMs ? formatDateTime(valueMs) : fallback || "-";
+}
+
+function resetCreditStatusLabel(status: string): string {
+  const normalized = status.trim().toLowerCase();
+  const labels: Record<string, string> = {
+    available: "可用",
+    used: "已使用",
+    expired: "已过期"
+  };
+  return (labels[normalized] ?? status) || "-";
+}
+
+function resetCreditRemainingLabel(expiresAtMs: number | null, status: string): string {
+  if (status.trim().toLowerCase() !== "available") return resetCreditStatusLabel(status);
+  if (!expiresAtMs || !Number.isFinite(expiresAtMs)) return "剩余未知";
+  const remainingSeconds = Math.ceil((expiresAtMs - Date.now()) / 1000);
+  if (remainingSeconds <= 0) return "已过期";
+  if (remainingSeconds < 60) return "剩余不足 1 分钟";
+  return `剩余 ${formatDurationSeconds(remainingSeconds)}`;
 }
 
 function daysUntilDateString(date: string): number | null {
