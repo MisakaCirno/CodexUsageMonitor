@@ -5,33 +5,119 @@
       {{ error }}
     </n-alert>
 
-    <n-grid v-else cols="1 xl:2" responsive="screen" :x-gap="12" :y-gap="12">
-      <n-grid-item>
-        <n-card title="设置" :bordered="false" class="settings-card">
+    <n-empty v-else-if="!draft" description="尚未加载设置。" />
+
+    <template v-else>
+      <div class="settings-shell">
+        <div class="settings-page-toolbar">
+          <div>
+            <h2>设置</h2>
+            <span class="status-text">{{ status }}</span>
+          </div>
+          <n-space align="center">
+            <n-button type="primary" :loading="busy" @click="emitSave">保存设置</n-button>
+            <n-button secondary :disabled="busy" @click="$emit('reset')">重置</n-button>
+          </n-space>
+        </div>
+
+        <n-card title="路径" :bordered="false" class="settings-card">
+          <div class="settings-row-grid">
+            <article class="settings-row settings-row--wide settings-row--textarea">
+              <span class="settings-label">设置文件</span>
+              <div class="settings-value">
+                <n-input
+                  :value="state?.settingsPath ?? '-'"
+                  type="textarea"
+                  readonly
+                  :autosize="{ minRows: 1, maxRows: 3 }"
+                />
+              </div>
+            </article>
+            <article class="settings-row settings-row--wide settings-row--textarea">
+              <span class="settings-label">数据库</span>
+              <div class="settings-value">
+                <n-input
+                  :value="state?.effectiveDatabasePath ?? '-'"
+                  type="textarea"
+                  readonly
+                  :autosize="{ minRows: 1, maxRows: 3 }"
+                />
+              </div>
+            </article>
+          </div>
+        </n-card>
+
+        <n-card title="通用" :bordered="false" class="settings-card">
+          <div class="settings-row-grid">
+            <article class="settings-row">
+              <span class="settings-label">语言</span>
+              <div class="settings-value">
+                <n-select v-model:value="draft.locale" :options="localeOptions" />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">开机自启</span>
+              <div class="settings-value settings-value--switch">
+                <n-switch v-model:value="draft.launchOnStartup" />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">启动隐藏</span>
+              <div class="settings-value settings-value--switch">
+                <n-switch v-model:value="draft.startMinimizedToTray" />
+              </div>
+            </article>
+          </div>
+        </n-card>
+
+        <n-card title="采集计划" :bordered="false" class="settings-card">
           <template #header-extra>
-            <n-space align="center">
-              <span class="status-text">{{ status }}</span>
-              <n-button type="primary" :loading="busy" @click="emitSave">保存设置</n-button>
-              <n-button secondary :disabled="busy" @click="$emit('reset')">重置</n-button>
+            <n-space>
+              <n-button size="small" type="primary" :loading="schedulerBusy" @click="$emit('startScheduler')">启动</n-button>
+              <n-button size="small" secondary :disabled="schedulerBusy" @click="$emit('stopScheduler')">停止</n-button>
+              <n-button size="small" secondary :loading="schedulerBusy" @click="$emit('runScheduler')">立即采集</n-button>
             </n-space>
           </template>
 
-          <n-empty v-if="!draft" description="尚未加载设置。" />
-          <n-form v-else label-placement="top" class="settings-form-vue">
-            <n-grid cols="1 m:2" responsive="screen" :x-gap="12" :y-gap="10">
-              <n-form-item-gi label="语言">
-                <n-select v-model:value="draft.locale" :options="localeOptions" />
-              </n-form-item-gi>
-              <n-form-item-gi label="Codex auth path override">
-                <n-input v-model:value="draft.codexAuthPathOverride" clearable placeholder="留空使用默认 auth.json" />
-              </n-form-item-gi>
-              <n-form-item-gi label="Database path override">
-                <n-input v-model:value="draft.databasePathOverride" clearable placeholder="留空使用默认 SQLite 路径" />
-              </n-form-item-gi>
-              <n-form-item-gi label="ChatGPT 套餐">
+          <div class="settings-row-grid">
+            <article class="settings-row">
+              <span class="settings-label">定时采集</span>
+              <div class="settings-value settings-value--switch">
+                <n-switch v-model:value="draft.autoRefreshEnabled" />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">启动采集</span>
+              <div class="settings-value settings-value--switch">
+                <n-switch v-model:value="draft.collectOnStartup" />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">间隔分钟</span>
+              <div class="settings-value">
+                <n-input-number v-model:value="draft.autoRefreshIntervalMinutes" :min="1" :max="1440" />
+              </div>
+            </article>
+          </div>
+
+          <scheduler-status :status="schedulerStatus" :run-result="schedulerRunResult" />
+        </n-card>
+
+        <n-card title="订阅计划" :bordered="false" class="settings-card">
+          <template #header-extra>
+            <n-button size="small" secondary @click="openSubscriptionPasteDialog">粘贴识别</n-button>
+          </template>
+
+          <div class="settings-row-grid">
+            <article class="settings-row">
+              <span class="settings-label">ChatGPT 套餐</span>
+              <div class="settings-value">
                 <n-input v-model:value="draft.manualSubscription.chatgptPlan" clearable placeholder="ChatGPT Pro 20x" />
-              </n-form-item-gi>
-              <n-form-item-gi label="续订/到期日期">
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">续订/到期</span>
+              <div class="settings-value">
                 <n-date-picker
                   v-model:formatted-value="manualSubscriptionDate"
                   type="date"
@@ -39,84 +125,124 @@
                   clearable
                   class="full-width-control"
                 />
-              </n-form-item-gi>
-              <n-form-item-gi label="粘贴识别文本" span="1 m:2">
-                <n-input
-                  v-model:value="draft.manualSubscription.rawText"
-                  type="textarea"
-                  :autosize="{ minRows: 3, maxRows: 6 }"
-                  placeholder="ChatGPT Pro 20x&#10;&#10;你的套餐将于 2026年7月7日 自动续订"
-                  @input="applySubscriptionPasteDraft"
-                />
-              </n-form-item-gi>
-            </n-grid>
-
-            <n-divider />
-
-            <n-grid cols="1 s:2 m:4" responsive="screen" :x-gap="12" :y-gap="10">
-              <n-form-item-gi label="开机自启"><n-switch v-model:value="draft.launchOnStartup" /></n-form-item-gi>
-              <n-form-item-gi label="启动时隐藏到托盘"><n-switch v-model:value="draft.startMinimizedToTray" /></n-form-item-gi>
-              <n-form-item-gi label="自动定时采集"><n-switch v-model:value="draft.autoRefreshEnabled" /></n-form-item-gi>
-              <n-form-item-gi label="启动时采集一次"><n-switch v-model:value="draft.collectOnStartup" /></n-form-item-gi>
-              <n-form-item-gi label="保存 raw response"><n-switch v-model:value="draft.saveRawResponses" /></n-form-item-gi>
-              <n-form-item-gi label="周额度估算"><n-switch v-model:value="draft.weeklyQuota.enabled" /></n-form-item-gi>
-              <n-form-item-gi label="阈值提醒"><n-switch v-model:value="draft.usageAlerts.enabled" /></n-form-item-gi>
-              <n-form-item-gi label="估算不可用提醒"><n-switch v-model:value="draft.usageAlerts.estimateUnavailableWarning" /></n-form-item-gi>
-            </n-grid>
-
-            <n-divider />
-
-            <n-grid cols="1 m:3" responsive="screen" :x-gap="12" :y-gap="10">
-              <n-form-item-gi label="刷新间隔（分钟）">
-                <n-input-number v-model:value="draft.autoRefreshIntervalMinutes" :min="1" :max="1440" />
-              </n-form-item-gi>
-              <n-form-item-gi label="历史保留天数">
-                <n-input-number v-model:value="draft.historyRetentionDays" :min="1" :max="3650" clearable />
-              </n-form-item-gi>
-              <n-form-item-gi label="周额度最小观测 tokens">
-                <n-input-number v-model:value="draft.weeklyQuota.minObservedTokens" :min="1" />
-              </n-form-item-gi>
-              <n-form-item-gi label="周额度 fallback tokens">
-                <n-input-number v-model:value="draft.weeklyQuota.fallbackTotalTokens" :min="1" clearable placeholder="留空不使用 fallback" />
-              </n-form-item-gi>
-              <n-form-item-gi label="5 小时低余量阈值 %">
-                <n-input-number v-model:value="draft.usageAlerts.primaryRemainingPercentWarning" :min="0" :max="100" :step="0.1" />
-              </n-form-item-gi>
-              <n-form-item-gi label="每周低余量阈值 %">
-                <n-input-number v-model:value="draft.usageAlerts.secondaryRemainingPercentWarning" :min="0" :max="100" :step="0.1" />
-              </n-form-item-gi>
-            </n-grid>
-          </n-form>
+              </div>
+            </article>
+          </div>
         </n-card>
-      </n-grid-item>
 
-      <n-grid-item>
-        <n-space vertical :size="12">
-          <n-card title="调度器" :bordered="false" class="settings-card">
-            <template #header-extra>
-              <n-space>
-                <n-button size="small" type="primary" :loading="schedulerBusy" @click="$emit('startScheduler')">启动</n-button>
-                <n-button size="small" secondary :disabled="schedulerBusy" @click="$emit('stopScheduler')">停止</n-button>
-                <n-button size="small" secondary :loading="schedulerBusy" @click="$emit('runScheduler')">立即采集</n-button>
-              </n-space>
-            </template>
-            <scheduler-status :status="schedulerStatus" :run-result="schedulerRunResult" />
-          </n-card>
+        <n-card title="提醒与估算" :bordered="false" class="settings-card">
+          <div class="settings-row-grid">
+            <article class="settings-row">
+              <span class="settings-label">周额度估算</span>
+              <div class="settings-value settings-value--switch">
+                <n-switch v-model:value="draft.weeklyQuota.enabled" />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">阈值提醒</span>
+              <div class="settings-value settings-value--switch">
+                <n-switch v-model:value="draft.usageAlerts.enabled" />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">不可用提醒</span>
+              <div class="settings-value settings-value--switch">
+                <n-switch v-model:value="draft.usageAlerts.estimateUnavailableWarning" />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">最小观测</span>
+              <div class="settings-value">
+                <n-input-number v-model:value="draft.weeklyQuota.minObservedTokens" :min="1" />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">Fallback</span>
+              <div class="settings-value">
+                <n-input-number v-model:value="draft.weeklyQuota.fallbackTotalTokens" :min="1" clearable placeholder="留空不使用 fallback" />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">5 小时阈值</span>
+              <div class="settings-value">
+                <n-input-number v-model:value="draft.usageAlerts.primaryRemainingPercentWarning" :min="0" :max="100" :step="0.1" />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">7 天阈值</span>
+              <div class="settings-value">
+                <n-input-number v-model:value="draft.usageAlerts.secondaryRemainingPercentWarning" :min="0" :max="100" :step="0.1" />
+              </div>
+            </article>
+          </div>
+        </n-card>
 
-          <n-card title="通知中心" :bordered="false" class="settings-card">
-            <notification-status :status="notificationStatus" />
-          </n-card>
+        <n-card title="数据与路径" :bordered="false" class="settings-card">
+          <div class="settings-row-grid">
+            <article class="settings-row">
+              <span class="settings-label">保留天数</span>
+              <div class="settings-value">
+                <n-input-number v-model:value="draft.historyRetentionDays" :min="1" :max="3650" clearable />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">保存原始响应</span>
+              <div class="settings-value settings-value--switch">
+                <n-switch v-model:value="draft.saveRawResponses" />
+              </div>
+            </article>
+            <article class="settings-row settings-row--wide">
+              <span class="settings-label">Auth 路径</span>
+              <div class="settings-value">
+                <n-input v-model:value="draft.codexAuthPathOverride" clearable placeholder="留空使用默认 auth.json" />
+              </div>
+            </article>
+            <article class="settings-row settings-row--wide">
+              <span class="settings-label">数据库路径</span>
+              <div class="settings-value">
+                <n-input v-model:value="draft.databasePathOverride" clearable placeholder="留空使用默认 SQLite 路径" />
+              </div>
+            </article>
+          </div>
+        </n-card>
 
-          <n-card title="路径与价格" :bordered="false" class="settings-card">
-            <settings-detail
-              :state="state"
-              :storage-status="storageStatus"
-              :storage-error="storageError"
-            />
-          </n-card>
-        </n-space>
-      </n-grid-item>
-    </n-grid>
+        <n-card title="高级信息" :bordered="false" class="settings-card">
+          <n-collapse>
+            <n-collapse-item title="诊断信息" name="diagnostics">
+              <settings-diagnostics
+                :state="state"
+                :storage-status="storageStatus"
+                :storage-error="storageError"
+              />
+            </n-collapse-item>
+            <n-collapse-item title="通知记录" name="notifications">
+              <notification-status :status="notificationStatus" />
+            </n-collapse-item>
+          </n-collapse>
+        </n-card>
+
+        <n-modal
+          v-model:show="subscriptionPasteModalVisible"
+          preset="card"
+          title="识别订阅文本"
+          class="subscription-paste-modal"
+          style="width: min(560px, 92vw)"
+        >
+          <n-input
+            v-model:value="subscriptionPasteText"
+            type="textarea"
+            :autosize="{ minRows: 8, maxRows: 14 }"
+            placeholder="ChatGPT Pro 20x&#10;&#10;你的套餐将于 2026年7月7日 自动续订"
+          />
+          <template #footer>
+            <n-space justify="end">
+              <n-button secondary @click="subscriptionPasteModalVisible = false">取消</n-button>
+              <n-button type="primary" @click="applySubscriptionPasteText">识别并填入</n-button>
+            </n-space>
+          </template>
+        </n-modal>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -126,17 +252,13 @@ import {
   NAlert,
   NButton,
   NCard,
+  NCollapse,
+  NCollapseItem,
   NDatePicker,
-  NDescriptions,
-  NDescriptionsItem,
-  NDivider,
   NEmpty,
-  NForm,
-  NFormItemGi,
-  NGrid,
-  NGridItem,
   NInput,
   NInputNumber,
+  NModal,
   NSelect,
   NSpace,
   NSwitch,
@@ -144,11 +266,8 @@ import {
 } from "naive-ui";
 import {
   formatBytes,
-  formatCompact,
-  formatCurrency,
   formatDurationSeconds,
   formatFullDateTime,
-  formatNullablePercent,
   formatNumber
 } from "../formatters";
 import type {
@@ -182,6 +301,8 @@ const emit = defineEmits<{
 }>();
 
 const draft = ref<AppSettings | null>(null);
+const subscriptionPasteModalVisible = ref(false);
+const subscriptionPasteText = ref("");
 
 const localeOptions = [
   { label: "中文", value: "zh-CN" },
@@ -215,14 +336,26 @@ function cloneSettings(settings: AppSettings): AppSettings {
   return JSON.parse(JSON.stringify(settings)) as AppSettings;
 }
 
-function applySubscriptionPasteDraft(text: string): void {
+function openSubscriptionPasteDialog(): void {
+  subscriptionPasteText.value = draft.value?.manualSubscription.rawText ?? "";
+  subscriptionPasteModalVisible.value = true;
+}
+
+function applySubscriptionPasteText(): void {
+  if (!draft.value) return;
+  draft.value.manualSubscription.rawText = subscriptionPasteText.value;
+  applySubscriptionPasteDraft(subscriptionPasteText.value, true);
+  subscriptionPasteModalVisible.value = false;
+}
+
+function applySubscriptionPasteDraft(text: string, overwrite = false): void {
   if (!draft.value) return;
   const parsed = parseSubscriptionPasteDraft(text);
   if (!parsed) return;
-  if (!draft.value.manualSubscription.chatgptPlan.trim() && parsed.chatgptPlan) {
+  if ((overwrite || !draft.value.manualSubscription.chatgptPlan.trim()) && parsed.chatgptPlan) {
     draft.value.manualSubscription.chatgptPlan = parsed.chatgptPlan;
   }
-  if (!draft.value.manualSubscription.renewalOrExpirationDate.trim() && parsed.renewalOrExpirationDate) {
+  if ((overwrite || !draft.value.manualSubscription.renewalOrExpirationDate.trim()) && parsed.renewalOrExpirationDate) {
     draft.value.manualSubscription.renewalOrExpirationDate = parsed.renewalOrExpirationDate;
   }
 }
@@ -267,26 +400,32 @@ const SchedulerStatus = defineComponent({
     return () => {
       const status = componentProps.status;
       if (!status) return h(NEmpty, { description: "调度器状态未加载。" });
-      return h("div", { class: "stacked-detail" }, [
-        h("div", { class: "status-grid-vue" }, [
-          metric("enabled", status.enabled ? "1" : "0", status.enabled ? "running interval" : "stopped"),
-          metric("running", status.running ? "1" : "0", status.running ? "collection in progress" : "idle"),
-          metric("interval", String(status.intervalMinutes || 0), "minutes"),
-          metric("run_count", String(status.runCount), `generation ${status.generation}`)
+      const statusDetail = status.running
+        ? "正在采集"
+        : status.enabled
+          ? "等待下次采集"
+          : "已停止";
+      const lastResult = status.lastSuccess === null
+        ? "-"
+        : status.lastSuccess
+          ? "成功"
+          : "失败";
+
+      return h("div", { class: "stacked-detail scheduler-detail" }, [
+        h("table", { class: "scheduler-status-table" }, [
+          h("tbody", [
+            statusLine("计划状态", status.enabled ? "已启用" : "已停止", statusDetail),
+            statusLine("下次采集", formatFullDateTime(status.nextRunAtMs), `${formatNumber(status.intervalMinutes || 0)} 分钟间隔`),
+            statusLine("上次完成", formatFullDateTime(status.lastFinishedAtMs), lastResult),
+            statusLine("连续失败", formatNumber(status.consecutiveFailureCount), status.lastError ?? "无错误")
+          ])
         ]),
-        h(NDescriptions, { column: 2, size: "small", class: "compact-descriptions" }, () => [
-          description("next_run_at", formatFullDateTime(status.nextRunAtMs)),
-          description("last_started_at", formatFullDateTime(status.lastStartedAtMs)),
-          description("last_finished_at", formatFullDateTime(status.lastFinishedAtMs)),
-          description("last_snapshot_id", status.lastSnapshotId ?? "-"),
-          description("last_success", status.lastSuccess === null ? "-" : String(status.lastSuccess)),
-          description("last_error", status.lastError ?? "-"),
-          description("consecutive_failures", formatNumber(status.consecutiveFailureCount)),
-          description("recovered_unfinished_runs", formatNumber(status.recoveredUnfinishedRunCount))
-        ]),
+        status.lastError
+          ? h(NAlert, { type: "warning", showIcon: false }, () => status.lastError)
+          : null,
         componentProps.runResult
           ? h(NAlert, { type: componentProps.runResult.success ? "success" : "error", showIcon: false }, () =>
-            `run_now: ${componentProps.runResult?.success ? "success" : "failed"} · ${componentProps.runResult?.snapshotId ?? componentProps.runResult?.error ?? "-"}`
+            `立即采集：${componentProps.runResult?.success ? "成功" : "失败"} · ${componentProps.runResult?.snapshotId ?? componentProps.runResult?.error ?? "-"}`
           )
           : null
       ]);
@@ -302,28 +441,40 @@ const NotificationStatus = defineComponent({
     return () => {
       const status = componentProps.status;
       if (!status) return h(NEmpty, { description: "通知状态未加载。" });
-      return h("div", { class: "stacked-detail" }, [
-        h("div", { class: "status-grid-vue" }, [
-          metric("recent", String(status.recentNotifications.length), "notifications"),
-          metric("cooldown", formatDurationSeconds(status.cooldownMs / 1000), "per key"),
-          metric("suppressed", String(status.suppressedByCooldownCount), "cooldown hits")
+      return h("div", { class: "advanced-stack" }, [
+        h("section", { class: "advanced-section" }, [
+          h("h4", "通知概览"),
+          h("div", { class: "advanced-info-grid" }, [
+            infoRow("最近通知", `${formatNumber(status.recentNotifications.length)} 条`),
+            infoRow("冷却时间", formatDurationSeconds(status.cooldownMs / 1000), "同类提醒"),
+            infoRow("已抑制", `${formatNumber(status.suppressedByCooldownCount)} 次`, "冷却命中")
+          ])
         ]),
         status.recentNotifications.length
-          ? h("div", { class: "notification-list-vue" }, status.recentNotifications.slice(0, 6).map((record) =>
-            h("article", { class: "notification-card-vue", key: record.id }, [
-              h("strong", record.title),
-              h("span", `${record.severity} · ${record.source} · ${formatFullDateTime(record.createdAtMs)}`),
-              h("p", record.body),
-              h("code", record.key)
-            ])
-          ))
+          ? h("section", { class: "advanced-section" }, [
+            h("h4", "最近记录"),
+            h("div", { class: "notification-record-list" }, status.recentNotifications.slice(0, 6).map((record) =>
+              h("article", { class: "notification-record", key: record.id }, [
+                h("div", { class: "notification-record-main" }, [
+                  h("strong", record.title),
+                  h("span", formatFullDateTime(record.createdAtMs))
+                ]),
+                h("p", record.body),
+                h("div", { class: "notification-record-meta" }, [
+                  h("span", `级别：${formatNotificationSeverity(record.severity)}`),
+                  h("span", `来源：${record.source}`),
+                  h("code", record.key)
+                ])
+              ])
+            ))
+          ])
           : h(NEmpty, { description: "还没有本地通知记录。" })
       ]);
     };
   }
 });
 
-const SettingsDetail = defineComponent({
+const SettingsDiagnostics = defineComponent({
   props: {
     state: Object as () => SettingsState | null,
     storageStatus: Object as () => StorageMaintenanceStatus | null,
@@ -337,83 +488,191 @@ const SettingsDetail = defineComponent({
       const state = componentProps.state;
       if (!state) return h(NEmpty, { description: "设置详情未加载。" });
       const storageStatus = componentProps.storageStatus;
-      return h("div", { class: "stacked-detail" }, [
-        h(NDescriptions, { column: 1, size: "small" }, () => [
-          description("portable_mode", state.portableMode ? "enabled" : "disabled"),
-          description("portable_data_dir", state.portableDataDir ?? "-"),
-          description("settings_path", state.settingsPath),
-          description("effective_codex_auth_path", state.effectiveCodexAuthPath),
-          description("effective_database_path", state.effectiveDatabasePath),
-          description("weekly_quota", `${state.settings.weeklyQuota.enabled ? "enabled" : "disabled"} · min ${formatCompact(state.settings.weeklyQuota.minObservedTokens)} · fallback ${state.settings.weeklyQuota.fallbackTotalTokens === null ? "-" : formatCompact(state.settings.weeklyQuota.fallbackTotalTokens)}`),
-          description("usage_alerts", `${state.settings.usageAlerts.enabled ? "enabled" : "disabled"} · primary ${formatNullablePercent(state.settings.usageAlerts.primaryRemainingPercentWarning)} · secondary ${formatNullablePercent(state.settings.usageAlerts.secondaryRemainingPercentWarning)}`),
-          description("subscription", state.manualSubscription
-            ? `${state.manualSubscription.chatgptPlan} · ${state.manualSubscription.renewalOrExpirationDate} · ${state.manualSubscription.statusLabel}`
-            : "not configured")
-        ]),
-        h(NTable, { size: "small", singleLine: false }, () => [
-          h("thead", [h("tr", [h("th", "profile"), h("th", "id"), h("th", "input/M"), h("th", "cached/M"), h("th", "output/M")])]),
-          h("tbody", state.settings.priceProfiles.map((profile) =>
-            h("tr", { key: profile.id }, [
-              h("td", `${profile.label}${profile.id === state.settings.activePriceProfileId ? " · active" : ""}`),
-              h("td", profile.id),
-              h("td", formatCurrency(profile.inputPerMillion)),
-              h("td", formatCurrency(profile.cachedInputPerMillion)),
-              h("td", formatCurrency(profile.outputPerMillion))
-            ])
-          ))
+      return h("div", { class: "advanced-stack" }, [
+        h("section", { class: "advanced-section" }, [
+          h("h4", "路径与模式"),
+          h("div", { class: "advanced-info-list" }, [
+            infoRow("便携模式", state.portableMode ? "已启用" : "未启用"),
+            infoRow("便携数据目录", state.portableDataDir ?? "-"),
+            infoRow("设置文件", state.settingsPath),
+            infoRow("Codex 认证文件", state.effectiveCodexAuthPath),
+            infoRow("数据库路径", state.effectiveDatabasePath)
+          ])
         ]),
         storageStatus
-          ? h("div", { class: "stacked-detail" }, [
-            h("div", { class: "status-grid-vue" }, [
-              metric("file_size", formatBytes(storageStatus.fileSizeBytes), storageStatus.existedBeforeOpen ? "existing database" : "created on inspection"),
-              metric("schema", String(storageStatus.schemaVersion), `latest ${storageStatus.latestSchemaVersion}`),
-              metric("raw_responses", String(storageStatus.rawResponseCount), `${formatNumber(storageStatus.rawResponseChars)} chars`),
-              metric("latest_snapshot", formatFullDateTime(storageStatus.latestSnapshotCollectedAtMs), "collected_at")
+          ? [
+            h("section", { class: "advanced-section" }, [
+              h("h4", "存储概览"),
+              h("div", { class: "advanced-info-grid" }, [
+                infoRow("数据库大小", formatBytes(storageStatus.fileSizeBytes), storageStatus.existedBeforeOpen ? "已有数据库" : "检查时创建"),
+                infoRow("Schema", String(storageStatus.schemaVersion), `最新 ${storageStatus.latestSchemaVersion}`),
+                infoRow("Raw 响应", `${formatNumber(storageStatus.rawResponseCount)} 条`, `${formatNumber(storageStatus.rawResponseChars)} 字符`),
+                infoRow("最近快照", formatFullDateTime(storageStatus.latestSnapshotCollectedAtMs), "采集时间")
+              ])
             ]),
-            h(NDescriptions, { column: 1, size: "small" }, () => [
-              description("database_path", storageStatus.databasePath)
-            ]),
-            h(NTable, { size: "small", singleLine: false }, () => [
-              h("thead", [h("tr", [h("th", "table"), h("th", "rows")])]),
-              h("tbody", storageStatus.tableCounts.map((count) =>
-                h("tr", { key: count.tableName }, [h("td", count.tableName), h("td", formatNumber(count.rowCount))])
-              ))
+            h("section", { class: "advanced-section" }, [
+              h("h4", "数据表"),
+              h(NTable, { size: "small", singleLine: false, class: "advanced-table" }, () => [
+                h("thead", [h("tr", [h("th", "表名"), h("th", "行数")])]),
+                h("tbody", storageStatus.tableCounts.map((count) =>
+                  h("tr", { key: count.tableName }, [h("td", count.tableName), h("td", formatNumber(count.rowCount))])
+                ))
+              ])
             ])
-          ])
-          : h(NAlert, { type: "warning", showIcon: false }, () => componentProps.storageError ?? "Storage diagnostics are unavailable.")
+          ]
+          : h(NAlert, { type: "warning", showIcon: false }, () => componentProps.storageError ?? "存储诊断暂不可用。")
       ]);
     };
   }
 });
 
-function metric(label: string, value: string, detail: string) {
-  return h("article", { class: "metric-vue" }, [
+function infoRow(label: string, value: string, detail?: string) {
+  return h("div", { class: "advanced-info-row" }, [
     h("span", label),
     h("strong", value),
-    h("em", detail)
+    detail ? h("em", detail) : null
   ]);
 }
 
-function description(label: string, value: string) {
-  return h(NDescriptionsItem, { label }, () => value);
+function formatNotificationSeverity(severity: string): string {
+  switch (severity.toLowerCase()) {
+    case "success":
+      return "成功";
+    case "warning":
+      return "警告";
+    case "error":
+      return "错误";
+    case "info":
+      return "信息";
+    default:
+      return severity || "-";
+  }
+}
+
+function statusLine(label: string, value: string, detail: string) {
+  return h("tr", [
+    h("th", label),
+    h("td", { class: "scheduler-status-main" }, value),
+    h("td", { class: "scheduler-status-detail" }, detail)
+  ]);
 }
 </script>
 
 <style scoped>
 .vue-settings {
   display: grid;
+  gap: 8px;
+  justify-items: center;
+}
+
+.settings-shell {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  width: min(100%, 1160px);
+}
+
+.settings-page-toolbar {
+  align-items: center;
+  display: flex;
   gap: 12px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.settings-page-toolbar h2 {
+  color: #111827;
+  font-size: 1rem;
+  line-height: 1.2;
+  margin: 0 0 2px;
 }
 
 .settings-card {
   background: rgba(255, 255, 255, 0.96);
   border: 1px solid #d8dee8;
   border-radius: 8px;
-  box-shadow: 0 10px 28px rgba(31, 44, 71, 0.08);
+  box-shadow: 0 6px 18px rgba(31, 44, 71, 0.05);
+  width: 100%;
 }
 
-.settings-form-vue :deep(.n-input-number) {
+.settings-card :deep(.n-card-header) {
+  align-items: center;
+  padding: 10px 14px 6px;
+}
+
+.settings-card :deep(.n-card__content) {
+  padding: 6px 14px 12px;
+}
+
+.settings-row-grid {
+  display: grid;
+  gap: 0;
+  grid-template-columns: 1fr;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.settings-row {
+  align-items: center;
+  display: grid;
+  gap: 14px;
+  grid-template-columns: 150px minmax(0, 1fr);
+  min-height: 38px;
+  min-width: 0;
+  padding: 5px 0;
+}
+
+.settings-row + .settings-row {
+  margin-top: 2px;
+}
+
+.settings-row--wide {
+  grid-column: auto;
+}
+
+.settings-row--textarea {
+  align-items: start;
+}
+
+.settings-row--textarea .settings-label {
+  padding-top: 6px;
+}
+
+.settings-label {
+  color: #52607a;
+  font-size: 0.84rem;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-value {
+  align-items: center;
+  display: flex;
+  justify-content: flex-start;
+  max-width: 460px;
+  min-width: 0;
+}
+
+.settings-value--switch {
+  justify-content: flex-start;
+}
+
+.settings-row--wide .settings-value {
+  max-width: none;
+}
+
+.settings-value :deep(.n-input),
+.settings-value :deep(.n-input-number),
+.settings-value :deep(.n-select),
+.settings-value :deep(.n-date-picker) {
   width: 100%;
+}
+
+.settings-value--switch :deep(.n-switch) {
+  flex: 0 0 auto;
 }
 
 .full-width-control {
@@ -427,67 +686,219 @@ function description(label: string, value: string) {
 
 .stacked-detail {
   display: grid;
-  gap: 12px;
+  gap: 8px;
 }
 
-.status-grid-vue {
-  display: grid;
-  gap: 10px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.scheduler-detail {
+  margin-top: 6px;
 }
 
-.metric-vue {
-  background: #f7f9fc;
-  border: 1px solid #d8dee8;
-  border-radius: 8px;
-  display: grid;
-  gap: 5px;
-  min-width: 0;
-  padding: 10px;
+:deep(.scheduler-status-table) {
+  border-collapse: collapse;
+  max-width: 760px;
+  table-layout: fixed;
+  width: 100%;
 }
 
-.metric-vue span,
-.metric-vue em,
-.notification-card-vue span {
+:deep(.scheduler-status-table th),
+:deep(.scheduler-status-table td) {
+  border-bottom: 1px solid #edf1f6;
+  padding: 5px 12px 5px 0;
+  text-align: left;
+  vertical-align: top;
+}
+
+:deep(.scheduler-status-table tr:last-child th),
+:deep(.scheduler-status-table tr:last-child td) {
+  border-bottom: 0;
+}
+
+:deep(.scheduler-status-table th) {
   color: #697586;
-  font-size: 0.78rem;
-  font-style: normal;
+  font-size: 0.8rem;
+  font-weight: 600;
+  width: 92px;
 }
 
-.metric-vue strong {
+:deep(.scheduler-status-main) {
   color: #111827;
-  font-size: 1rem;
+  font-size: 0.88rem;
+  font-weight: 700;
+  width: 190px;
+}
+
+:deep(.scheduler-status-detail) {
+  color: #697586;
+  font-size: 0.8rem;
+  word-break: break-word;
+}
+
+:deep(.advanced-stack) {
+  display: grid;
+  gap: 14px;
+}
+
+:deep(.advanced-section) {
+  display: grid;
+  gap: 8px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.notification-list-vue {
-  display: grid;
-  gap: 10px;
-}
-
-.notification-card-vue {
-  background: #fff8e1;
-  border: 1px solid #f1c21b;
-  border-radius: 8px;
-  display: grid;
-  gap: 5px;
-  padding: 10px;
-}
-
-.notification-card-vue p {
+:deep(.advanced-section h4) {
+  color: #334155;
+  font-size: 0.84rem;
+  font-weight: 700;
+  line-height: 1.2;
   margin: 0;
 }
 
-.notification-card-vue code {
+:deep(.advanced-info-list) {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+:deep(.advanced-info-grid) {
+  display: grid;
+  gap: 8px 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
+}
+
+:deep(.advanced-info-row) {
+  align-items: baseline;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 132px minmax(0, 1fr);
+  min-width: 0;
+  padding: 2px 0;
+}
+
+:deep(.advanced-info-grid .advanced-info-row) {
+  grid-template-columns: 92px minmax(0, 1fr);
+}
+
+:deep(.advanced-info-row span) {
+  color: #697586;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+:deep(.advanced-info-row strong) {
+  color: #111827;
+  font-size: 0.86rem;
+  font-weight: 700;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:deep(.advanced-info-row em) {
+  color: #697586;
+  font-size: 0.78rem;
+  font-style: normal;
+  grid-column: 2;
+}
+
+:deep(.advanced-table) {
+  max-width: 560px;
+}
+
+:deep(.advanced-table th) {
+  color: #697586;
+  font-weight: 600;
+}
+
+:deep(.advanced-table td) {
+  color: #111827;
+}
+
+:deep(.notification-record-list) {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+:deep(.notification-record) {
+  border: 1px solid #e3e8ef;
+  border-radius: 8px;
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 9px 10px;
+}
+
+:deep(.notification-record-main) {
+  align-items: baseline;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+:deep(.notification-record-main strong) {
+  color: #111827;
+  font-size: 0.9rem;
+  min-width: 0;
+}
+
+:deep(.notification-record-main span),
+:deep(.notification-record-meta),
+:deep(.notification-record-meta span) {
   color: #697586;
   font-size: 0.78rem;
 }
 
+:deep(.notification-record p) {
+  color: #334155;
+  font-size: 0.84rem;
+  margin: 0;
+}
+
+:deep(.notification-record-meta) {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+:deep(.notification-record-meta code) {
+  color: #697586;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 760px) {
-  .status-grid-vue {
+  .settings-page-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .settings-row-grid {
     grid-template-columns: 1fr;
+  }
+
+  .settings-row {
+    grid-template-columns: 96px minmax(0, 1fr);
+    padding: 7px 10px;
+  }
+
+  :deep(.scheduler-status-table) {
+    table-layout: auto;
+  }
+
+  :deep(.scheduler-status-table th),
+  :deep(.scheduler-status-main) {
+    width: auto;
+  }
+
+  :deep(.advanced-info-grid) {
+    grid-template-columns: 1fr;
+  }
+
+  :deep(.advanced-info-row),
+  :deep(.advanced-info-grid .advanced-info-row) {
+    grid-template-columns: 96px minmax(0, 1fr);
   }
 }
 </style>
