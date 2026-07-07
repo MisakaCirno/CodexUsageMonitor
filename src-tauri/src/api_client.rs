@@ -25,7 +25,15 @@ pub(crate) struct CodexUsageResult {
     error: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EndpointResultSource {
+    Live,
+    Cache,
+    Empty,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct EndpointResult {
     pub key: String,
@@ -41,6 +49,8 @@ pub(crate) struct EndpointResult {
     pub parsed_response: Option<ParsedEndpointData>,
     pub parser_warnings: Vec<ParserWarning>,
     pub error: Option<String>,
+    pub source: EndpointResultSource,
+    pub cached_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -119,6 +129,8 @@ pub(crate) fn empty_endpoint_result(
         parsed_response: None,
         parser_warnings: Vec::new(),
         error,
+        source: EndpointResultSource::Empty,
+        cached_at_ms: None,
     }
 }
 
@@ -257,6 +269,8 @@ pub(crate) async fn query_json_endpoint_with_url(
                 parsed_response: None,
                 parser_warnings: Vec::new(),
                 error: Some(format!("Network error: {error}")),
+                source: EndpointResultSource::Live,
+                cached_at_ms: None,
             };
         }
     };
@@ -279,6 +293,8 @@ pub(crate) async fn query_json_endpoint_with_url(
                 parsed_response: None,
                 parser_warnings: Vec::new(),
                 error: Some(format!("Failed to parse JSON: {error}")),
+                source: EndpointResultSource::Live,
+                cached_at_ms: None,
             };
         }
     };
@@ -307,6 +323,8 @@ pub(crate) async fn query_json_endpoint_with_url(
         } else {
             Some(format!("HTTP {status}"))
         },
+        source: EndpointResultSource::Live,
+        cached_at_ms: None,
     }
 }
 

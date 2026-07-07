@@ -4,6 +4,7 @@ use crate::storage::DailyUsageHistoryBounds;
 
 pub(crate) const DAILY_WORKSPACE_MAX_RANGE_DAYS: i64 = 364;
 pub(crate) const DAILY_WORKSPACE_INCREMENTAL_REFRESH_DAYS: i64 = 5;
+pub(crate) const DAILY_WORKSPACE_CACHE_TTL_MS: i64 = 8 * 60 * 60 * 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DailyWorkspaceUsageRangeMode {

@@ -46,7 +46,10 @@
 
           <main class="min-w-0 flex-1">
             <header class="sticky top-0 z-10 border-b border-[var(--color-border)] bg-[var(--color-bg)]/86 px-4 py-4 backdrop-blur lg:px-6">
-              <div class="mx-auto flex max-w-7xl items-center justify-between gap-4">
+              <div
+                class="mx-auto flex items-center justify-between gap-4"
+                :class="isFullWidthPage ? 'max-w-none' : 'max-w-7xl'"
+              >
                 <div class="min-w-0">
                   <p class="text-xs font-semibold uppercase text-slate-500">Portable Desktop Tool</p>
                   <h1 class="mt-1 truncate text-xl font-semibold text-slate-950">{{ pageTitle }}</h1>
@@ -71,7 +74,10 @@
               </div>
             </header>
 
-            <section class="mx-auto max-w-7xl px-4 py-4 lg:px-6">
+            <section
+              class="mx-auto px-4 py-4 lg:px-6"
+              :class="isFullWidthPage ? 'max-w-none' : 'max-w-7xl'"
+            >
               <div
                 v-if="routeRenderError"
                 class="rounded-lg border border-red-100 bg-red-50 p-4 text-sm text-red-700"
@@ -106,6 +112,7 @@ import {
   Database,
   History,
   LayoutDashboard,
+  MessagesSquare,
   RefreshCw,
   Settings
 } from "lucide-vue-next";
@@ -129,6 +136,7 @@ const iconByRouteName = {
   overview: LayoutDashboard,
   report: BarChart3,
   history: History,
+  codexSessions: MessagesSquare,
   settings: Settings
 } as const;
 
@@ -146,6 +154,7 @@ const navItems = computed(() => routes
 const selectedMenuKey = computed(() => String(route.name ?? "overview"));
 const pageTitle = computed(() => String(route.meta.label ?? "Codex Usage Monitor"));
 const pageDescription = computed(() => String(route.meta.description ?? "用量监测与本地分析"));
+const isFullWidthPage = computed(() => route.meta.contentWidth === "full");
 const routeViewKey = computed(() => `${route.fullPath}:${routeViewVersion.value}`);
 const statusBadgeClass = computed(() => {
   if (appStore.statusTone === "success") return "border-blue-100 bg-blue-50 text-blue-700";

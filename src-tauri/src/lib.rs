@@ -1,4 +1,5 @@
 mod api_client;
+mod codex_sessions;
 mod collection_plan;
 mod credentials;
 mod endpoints;
@@ -18,14 +19,17 @@ mod subscription;
 mod tray;
 mod trends;
 
-use api_client::{CodexUsageResult, EndpointResult};
+use api_client::{CodexUsageResult, EndpointResult, EndpointResultSource};
 use credentials::{CodexCredentials, CredentialStatus};
 use endpoints::{core_endpoints, DAILY_WORKSPACE_USAGE, RATE_LIMIT_RESET_CREDITS, WHAM_USAGE};
 use metrics::{
     DerivedDashboardMetrics, MetricConfig, PriceProfileConfig, UsageAlertConfig, WeeklyQuotaConfig,
 };
 use serde::Serialize;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::BTreeMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tauri::Manager;
 
 #[derive(Debug, Serialize)]
@@ -111,6 +115,10 @@ pub fn run() {
             get_usage_window_history,
             get_history_sync_status,
             run_history_backfill,
+            list_codex_threads,
+            enrich_codex_threads,
+            get_codex_thread_detail,
+            get_codex_thread_timeline,
             export_usage_report,
             save_usage_report_export
         ])
@@ -134,6 +142,45 @@ fn storage_maintenance_status(
     let app_settings = settings::load_settings(&app)?;
     let db_path = settings::resolve_database_path(&app, &app_settings)?;
     storage::maintenance_status(&db_path)
+}
+
+#[tauri::command]
+fn list_codex_threads(
+    limit: Option<u32>,
+    include_archived: bool,
+) -> Result<codex_sessions::CodexThreadListResult, String> {
+    codex_sessions::list_threads(limit, include_archived)
+}
+
+#[tauri::command]
+fn enrich_codex_threads(
+    app: tauri::AppHandle,
+    thread_ids: Vec<String>,
+) -> Result<Vec<codex_sessions::CodexThreadSummary>, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    codex_sessions::enrich_threads(thread_ids, Some(&db_path))
+}
+
+#[tauri::command]
+fn get_codex_thread_detail(
+    app: tauri::AppHandle,
+    thread_id: String,
+    max_messages: Option<u32>,
+    max_calls: Option<u32>,
+) -> Result<codex_sessions::CodexThreadDetail, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    codex_sessions::thread_detail(&thread_id, max_messages, max_calls, Some(&db_path))
+}
+
+#[tauri::command]
+fn get_codex_thread_timeline(
+    thread_id: String,
+    offset: Option<u32>,
+    limit: Option<u32>,
+) -> Result<codex_sessions::CodexThreadTimelinePage, String> {
+    codex_sessions::thread_timeline(&thread_id, offset, limit)
 }
 
 #[tauri::command]
@@ -516,14 +563,20 @@ pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardR
             ("end_date", daily_workspace_range.end_date.as_str()),
         ],
     );
-    let daily_workspace = api_client::query_json_endpoint_with_url(
-        &client,
-        &endpoints[1],
-        &daily_workspace_url,
-        token,
-        credentials.account_id.as_deref(),
-    )
-    .await;
+    let daily_workspace =
+        match cached_daily_workspace_result(app, &app_settings, &daily_workspace_url, now_ms()) {
+            Ok(Some(result)) => result,
+            Ok(None) | Err(_) => {
+                api_client::query_json_endpoint_with_url(
+                    &client,
+                    &endpoints[1],
+                    &daily_workspace_url,
+                    token,
+                    credentials.account_id.as_deref(),
+                )
+                .await
+            }
+        };
     let mut reset_credits = api_client::query_json_endpoint(
         &client,
         &RATE_LIMIT_RESET_CREDITS,
@@ -556,6 +609,170 @@ pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardR
         reset_credits,
         None,
     )
+}
+
+fn cached_daily_workspace_result(
+    app: &tauri::AppHandle,
+    app_settings: &settings::AppSettings,
+    request_url: &str,
+    now_ms: i64,
+) -> Result<Option<EndpointResult>, String> {
+    let db_path = settings::resolve_database_path(app, app_settings)?;
+    let Some(sample) =
+        storage::latest_endpoint_sample_for_url(&db_path, DAILY_WORKSPACE_USAGE.key, request_url)?
+    else {
+        return Ok(None);
+    };
+
+    if !daily_workspace_cache_is_fresh(sample.collected_at_ms, now_ms) {
+        return Ok(None);
+    }
+
+    let Some(detail) = storage::get_snapshot_detail(&db_path, &sample.snapshot_id)? else {
+        return Ok(None);
+    };
+
+    Ok(Some(cached_daily_workspace_endpoint_result(sample, detail)))
+}
+
+fn daily_workspace_cache_is_fresh(cached_at_ms: i64, now_ms: i64) -> bool {
+    now_ms.saturating_sub(cached_at_ms) <= collection_plan::DAILY_WORKSPACE_CACHE_TTL_MS
+}
+
+fn cached_daily_workspace_endpoint_result(
+    sample: storage::EndpointSampleRecord,
+    detail: storage::SnapshotDetail,
+) -> EndpointResult {
+    let cached_at_ms = sample.collected_at_ms;
+    let raw_response = sample
+        .raw_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok());
+    let parsed_response = Some(parsers::ParsedEndpointData::DailyWorkspaceUsage {
+        rows: cached_daily_workspace_rows(&sample.id, &detail),
+    });
+    let parser_warnings = detail
+        .parser_warnings
+        .into_iter()
+        .filter(|warning| warning.endpoint_sample_id == sample.id)
+        .map(|warning| parsers::ParserWarning {
+            parser_name: warning.parser_name,
+            parser_version: warning.parser_version,
+            warning_key: warning.warning_key,
+            message: warning.message,
+            json_path: warning.json_path,
+        })
+        .collect();
+
+    EndpointResult {
+        key: DAILY_WORKSPACE_USAGE.key.to_string(),
+        endpoint: sample.url,
+        method: sample.method,
+        parser_name: sample.parser_name,
+        parser_version: sample.parser_version,
+        purpose: DAILY_WORKSPACE_USAGE.purpose.to_string(),
+        ok: true,
+        status: sample.status_code,
+        duration_ms: 0,
+        raw_response,
+        parsed_response,
+        parser_warnings,
+        error: None,
+        source: EndpointResultSource::Cache,
+        cached_at_ms: Some(cached_at_ms),
+    }
+}
+
+fn cached_daily_workspace_rows(
+    sample_id: &str,
+    detail: &storage::SnapshotDetail,
+) -> Vec<parsers::DailyUsageRow> {
+    let mut clients_by_date = BTreeMap::<String, Vec<parsers::DailyClientUsage>>::new();
+    for client in detail
+        .daily_client_rows
+        .iter()
+        .filter(|row| row.endpoint_sample_id == sample_id)
+    {
+        clients_by_date
+            .entry(client.usage_date.clone())
+            .or_default()
+            .push(parsers::DailyClientUsage {
+                client_id: client.client_id.clone(),
+                totals: daily_usage_totals(
+                    client.users,
+                    client.threads,
+                    client.turns,
+                    client.credits,
+                    client.uncached_text_input_tokens,
+                    client.cached_text_input_tokens,
+                    client.text_output_tokens,
+                    client.text_total_tokens,
+                ),
+            });
+    }
+
+    let mut models_by_date = BTreeMap::<String, Vec<parsers::DailyModelUsage>>::new();
+    for model in detail
+        .daily_model_rows
+        .iter()
+        .filter(|row| row.endpoint_sample_id == sample_id)
+    {
+        models_by_date
+            .entry(model.usage_date.clone())
+            .or_default()
+            .push(parsers::DailyModelUsage {
+                model: model.model.clone(),
+                totals: parsers::DailyModelTotals {
+                    users: model.users,
+                    threads: model.threads,
+                    turns: model.turns,
+                    credits: model.credits,
+                },
+            });
+    }
+
+    detail
+        .daily_usage_rows
+        .iter()
+        .filter(|row| row.endpoint_sample_id == sample_id)
+        .map(|row| parsers::DailyUsageRow {
+            date: row.usage_date.clone(),
+            totals: daily_usage_totals(
+                row.users,
+                row.threads,
+                row.turns,
+                row.credits,
+                row.uncached_text_input_tokens,
+                row.cached_text_input_tokens,
+                row.text_output_tokens,
+                row.text_total_tokens,
+            ),
+            clients: clients_by_date.remove(&row.usage_date).unwrap_or_default(),
+            models: models_by_date.remove(&row.usage_date).unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn daily_usage_totals(
+    users: i64,
+    threads: i64,
+    turns: i64,
+    credits: f64,
+    uncached_text_input_tokens: i64,
+    cached_text_input_tokens: i64,
+    text_output_tokens: i64,
+    text_total_tokens: i64,
+) -> parsers::DailyUsageTotals {
+    parsers::DailyUsageTotals {
+        users,
+        threads,
+        turns,
+        credits,
+        uncached_text_input_tokens,
+        cached_text_input_tokens,
+        text_output_tokens,
+        text_total_tokens,
+    }
 }
 
 #[tauri::command]
@@ -803,31 +1020,37 @@ fn persist_dashboard_snapshot(
         }
     };
 
-    let [usage_sample, daily_workspace_sample] = samples.as_slice() else {
-        result.storage_error = Some(format!(
-            "Expected 2 endpoint samples, got {}.",
-            samples.len()
-        ));
+    let Some(usage_sample) = samples
+        .iter()
+        .find(|sample| sample.endpoint_key == result.usage.key)
+    else {
+        result.storage_error = Some("Expected wham_usage endpoint sample.".to_string());
         return;
     };
+
+    let mut projection_sources = vec![projector::EndpointProjectionSource {
+        endpoint_sample_id: &usage_sample.id,
+        parser_version: result.usage.parser_version,
+        parsed_response: result.usage.parsed_response.as_ref(),
+        parser_warnings: &result.usage.parser_warnings,
+    }];
+
+    if let Some(daily_workspace_sample) = samples
+        .iter()
+        .find(|sample| sample.endpoint_key == result.daily_workspace.key)
+    {
+        projection_sources.push(projector::EndpointProjectionSource {
+            endpoint_sample_id: &daily_workspace_sample.id,
+            parser_version: result.daily_workspace.parser_version,
+            parsed_response: result.daily_workspace.parsed_response.as_ref(),
+            parser_warnings: &result.daily_workspace.parser_warnings,
+        });
+    }
 
     let projection = match projector::project_snapshot(
         &snapshot_id,
         result.queried_at,
-        &[
-            projector::EndpointProjectionSource {
-                endpoint_sample_id: &usage_sample.id,
-                parser_version: result.usage.parser_version,
-                parsed_response: result.usage.parsed_response.as_ref(),
-                parser_warnings: &result.usage.parser_warnings,
-            },
-            projector::EndpointProjectionSource {
-                endpoint_sample_id: &daily_workspace_sample.id,
-                parser_version: result.daily_workspace.parser_version,
-                parsed_response: result.daily_workspace.parsed_response.as_ref(),
-                parser_warnings: &result.daily_workspace.parser_warnings,
-            },
-        ],
+        &projection_sources,
         &result.derived_metrics,
     ) {
         Ok(projection) => projection,
@@ -857,20 +1080,23 @@ fn endpoint_samples_for_snapshot(
     result: &CodexDashboardResult,
     save_raw_responses: bool,
 ) -> Result<Vec<storage::NewEndpointSample>, String> {
-    Ok(vec![
-        endpoint_sample_for_result(
-            snapshot_id,
-            collected_at_ms,
-            &result.usage,
-            save_raw_responses,
-        )?,
-        endpoint_sample_for_result(
+    let mut samples = vec![endpoint_sample_for_result(
+        snapshot_id,
+        collected_at_ms,
+        &result.usage,
+        save_raw_responses,
+    )?];
+
+    if result.daily_workspace.source != EndpointResultSource::Cache {
+        samples.push(endpoint_sample_for_result(
             snapshot_id,
             collected_at_ms,
             &result.daily_workspace,
             save_raw_responses,
-        )?,
-    ])
+        )?);
+    }
+
+    Ok(samples)
 }
 
 pub(crate) fn endpoint_sample_for_result(
@@ -974,4 +1200,130 @@ pub(crate) fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_workspace_cache_freshness_uses_eight_hour_ttl() {
+        let now = 1_800_000_000_000;
+
+        assert!(daily_workspace_cache_is_fresh(now, now));
+        assert!(daily_workspace_cache_is_fresh(
+            now - collection_plan::DAILY_WORKSPACE_CACHE_TTL_MS,
+            now
+        ));
+        assert!(!daily_workspace_cache_is_fresh(
+            now - collection_plan::DAILY_WORKSPACE_CACHE_TTL_MS - 1,
+            now
+        ));
+    }
+
+    #[test]
+    fn cached_daily_workspace_result_rehydrates_projected_rows() {
+        let cached_at_ms = 1_800_000_000_000;
+        let sample = storage::EndpointSampleRecord {
+            id: "sample-daily".to_string(),
+            snapshot_id: "snapshot-daily".to_string(),
+            endpoint_key: DAILY_WORKSPACE_USAGE.key.to_string(),
+            method: "GET".to_string(),
+            url: "https://example.test/daily".to_string(),
+            status_code: Some(200),
+            duration_ms: 345,
+            ok: true,
+            raw_json: Some(r#"{"rows":[]}"#.to_string()),
+            error: None,
+            parser_name: "daily_workspace_usage".to_string(),
+            parser_version: 2,
+            schema_hash: None,
+            collected_at_ms: cached_at_ms,
+        };
+        let detail = storage::SnapshotDetail {
+            snapshot: storage::SnapshotSummary {
+                id: "snapshot-daily".to_string(),
+                collected_at_ms: cached_at_ms,
+                account_id: Some("account".to_string()),
+                credential_status: "valid".to_string(),
+                overall_status: "success".to_string(),
+                created_at_ms: cached_at_ms,
+                endpoint_sample_count: 1,
+            },
+            endpoint_samples: vec![sample.clone()],
+            usage_windows: Vec::new(),
+            daily_usage_rows: vec![storage::DailyUsageRowRecord {
+                snapshot_id: "snapshot-daily".to_string(),
+                endpoint_sample_id: "sample-daily".to_string(),
+                endpoint_key: DAILY_WORKSPACE_USAGE.key.to_string(),
+                usage_date: "2026-07-02".to_string(),
+                users: 1,
+                threads: 2,
+                turns: 3,
+                credits: 4.0,
+                uncached_text_input_tokens: 5,
+                cached_text_input_tokens: 6,
+                text_output_tokens: 7,
+                text_total_tokens: 18,
+                parser_version: 2,
+            }],
+            daily_client_rows: vec![storage::DailyClientRowRecord {
+                snapshot_id: "snapshot-daily".to_string(),
+                endpoint_sample_id: "sample-daily".to_string(),
+                endpoint_key: DAILY_WORKSPACE_USAGE.key.to_string(),
+                usage_date: "2026-07-02".to_string(),
+                client_id: "codex".to_string(),
+                users: 1,
+                threads: 2,
+                turns: 3,
+                credits: 4.0,
+                uncached_text_input_tokens: 5,
+                cached_text_input_tokens: 6,
+                text_output_tokens: 7,
+                text_total_tokens: 18,
+                parser_version: 2,
+            }],
+            daily_model_rows: vec![storage::DailyModelRowRecord {
+                snapshot_id: "snapshot-daily".to_string(),
+                endpoint_sample_id: "sample-daily".to_string(),
+                endpoint_key: DAILY_WORKSPACE_USAGE.key.to_string(),
+                usage_date: "2026-07-02".to_string(),
+                model: "gpt-5.5".to_string(),
+                users: 1,
+                threads: 2,
+                turns: 3,
+                credits: 4.0,
+                parser_version: 2,
+            }],
+            parser_warnings: vec![storage::ParserWarningRecord {
+                id: "warning-daily".to_string(),
+                endpoint_sample_id: "sample-daily".to_string(),
+                endpoint_key: DAILY_WORKSPACE_USAGE.key.to_string(),
+                parser_name: "daily_workspace_usage".to_string(),
+                parser_version: 2,
+                warning_key: "shape".to_string(),
+                message: "shape drift".to_string(),
+                json_path: Some("$.rows".to_string()),
+                created_at_ms: cached_at_ms,
+            }],
+            derived_metric_snapshots: Vec::new(),
+        };
+
+        let result = cached_daily_workspace_endpoint_result(sample, detail);
+
+        assert_eq!(result.source, EndpointResultSource::Cache);
+        assert_eq!(result.cached_at_ms, Some(cached_at_ms));
+        assert_eq!(result.duration_ms, 0);
+        assert_eq!(result.parser_warnings.len(), 1);
+        let Some(parsers::ParsedEndpointData::DailyWorkspaceUsage { rows }) =
+            result.parsed_response
+        else {
+            panic!("expected cached daily workspace rows");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].date, "2026-07-02");
+        assert_eq!(rows[0].totals.text_total_tokens, 18);
+        assert_eq!(rows[0].clients[0].client_id, "codex");
+        assert_eq!(rows[0].models[0].model, "gpt-5.5");
+    }
 }

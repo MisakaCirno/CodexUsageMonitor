@@ -33,6 +33,16 @@ export const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: "/codex-sessions",
+    name: "codexSessions",
+    component: () => import("../views/CodexSessionsView.vue"),
+    meta: {
+      label: "本地对话",
+      description: "Codex 会话、token 与工具/API 调用",
+      contentWidth: "full"
+    }
+  },
+  {
     path: "/settings",
     name: "settings",
     component: () => import("../views/SettingsView.vue"),

@@ -355,9 +355,9 @@ const endpointSummaries = computed<EndpointSummary[]>(() => {
   return [dashboard.usage, dashboard.dailyWorkspace, dashboard.resetCredits].map((endpoint) => ({
     key: endpoint.key,
     ok: endpoint.ok,
-    status: endpoint.ok ? String(endpoint.status ?? "OK") : String(endpoint.status ?? "ERR"),
+    status: endpointStatusLabel(endpoint),
     purpose: endpoint.purpose || endpoint.endpoint,
-    durationLabel: `${endpoint.durationMs} ms`,
+    durationLabel: endpointDurationLabel(endpoint),
     parserLabel: endpointParserLabel(endpoint),
     detail: endpointDetail(endpoint)
   }));
@@ -630,8 +630,24 @@ function endpointParserLabel(endpoint: DashboardResult["usage"]): string {
   return `${endpoint.parserName}@${endpoint.parserVersion}${warnings}`;
 }
 
+function endpointStatusLabel(endpoint: DashboardResult["usage"]): string {
+  if (endpoint.source === "cache") return "缓存";
+  if (endpoint.source === "empty") return endpoint.ok ? "OK" : "未请求";
+  return endpoint.ok ? String(endpoint.status ?? "OK") : String(endpoint.status ?? "ERR");
+}
+
+function endpointDurationLabel(endpoint: DashboardResult["usage"]): string {
+  if (endpoint.source === "cache") return "缓存";
+  if (endpoint.source === "empty") return "-";
+  return `${endpoint.durationMs} ms`;
+}
+
 function endpointDetail(endpoint: DashboardResult["usage"]): string {
   if (!endpoint.ok) return endpoint.error ?? "请求失败";
+  if (endpoint.source === "cache") {
+    const cachedAt = endpoint.cachedAtMs ? formatDateTime(endpoint.cachedAtMs) : "未知时间";
+    return `缓存于 ${cachedAt} · ${endpoint.method} ${endpoint.endpoint}`;
+  }
   return `${endpoint.method} ${endpoint.endpoint}`;
 }
 

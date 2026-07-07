@@ -1,13 +1,13 @@
 use rusqlite::Connection;
 
-pub const LATEST_SCHEMA_VERSION: u16 = 4;
+pub const LATEST_SCHEMA_VERSION: u16 = 5;
 
 struct Migration {
     version: u16,
     sql: &'static str,
 }
 
-const MIGRATIONS: [Migration; 4] = [
+const MIGRATIONS: [Migration; 5] = [
     Migration {
         version: 1,
         sql: r#"
@@ -178,6 +178,27 @@ CREATE INDEX IF NOT EXISTS idx_collection_runs_trigger_started_at
 -- settings only, but it still accepts databases already stamped as v4.
 "#,
     },
+    Migration {
+        version: 5,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS codex_thread_rollup_cache (
+  thread_id TEXT PRIMARY KEY,
+  rollout_path TEXT NOT NULL,
+  file_size_bytes INTEGER NOT NULL,
+  modified_at_ms INTEGER NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  reasoning_output_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  token_event_count INTEGER NOT NULL DEFAULT 0,
+  parsed_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_codex_thread_rollup_cache_rollout
+  ON codex_thread_rollup_cache (rollout_path, file_size_bytes, modified_at_ms);
+"#,
+    },
 ];
 
 pub fn migrate(connection: &Connection) -> Result<(), String> {
@@ -239,6 +260,7 @@ mod tests {
         assert!(table_exists(&connection, "usage_windows"));
         assert!(table_exists(&connection, "derived_metric_snapshots"));
         assert!(table_exists(&connection, "collection_runs"));
+        assert!(table_exists(&connection, "codex_thread_rollup_cache"));
     }
 
     #[test]
@@ -256,6 +278,7 @@ mod tests {
         assert!(table_exists(&connection, "usage_windows"));
         assert!(table_exists(&connection, "parser_warnings"));
         assert!(table_exists(&connection, "collection_runs"));
+        assert!(table_exists(&connection, "codex_thread_rollup_cache"));
     }
 
     #[test]
@@ -280,6 +303,7 @@ mod tests {
 
         assert_eq!(user_version(&connection), Ok(LATEST_SCHEMA_VERSION));
         assert!(table_exists(&connection, "snapshots"));
+        assert!(table_exists(&connection, "codex_thread_rollup_cache"));
     }
 
     fn table_exists(connection: &Connection, table_name: &str) -> bool {

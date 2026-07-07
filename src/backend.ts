@@ -2,6 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
   CollectionRunRecord,
+  CodexThreadDetail,
+  CodexThreadListResult,
+  CodexThreadSummary,
+  CodexThreadTimelinePage,
   DashboardResult,
   EndpointSampleRecord,
   HistoryBackfillResult,
@@ -122,4 +126,39 @@ export function getStorageMaintenanceStatus(): Promise<StorageMaintenanceStatus>
 
 export function getNotificationStatus(): Promise<NotificationStatus> {
   return invoke<NotificationStatus>("notification_status");
+}
+
+export function listCodexThreads(
+  limit: number,
+  includeArchived: boolean
+): Promise<CodexThreadListResult> {
+  return invoke<CodexThreadListResult>("list_codex_threads", { limit, includeArchived });
+}
+
+export function enrichCodexThreads(threadIds: string[]): Promise<CodexThreadSummary[]> {
+  return invoke<CodexThreadSummary[]>("enrich_codex_threads", { threadIds });
+}
+
+export function getCodexThreadDetail(
+  threadId: string,
+  maxMessages: number,
+  maxCalls: number
+): Promise<CodexThreadDetail> {
+  return invoke<CodexThreadDetail>("get_codex_thread_detail", {
+    threadId,
+    maxMessages,
+    maxCalls
+  });
+}
+
+export function getCodexThreadTimeline(
+  threadId: string,
+  offset: number,
+  limit: number
+): Promise<CodexThreadTimelinePage> {
+  return invoke<CodexThreadTimelinePage>("get_codex_thread_timeline", {
+    threadId,
+    offset,
+    limit
+  });
 }

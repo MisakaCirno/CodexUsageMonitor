@@ -14,6 +14,8 @@ export type EndpointResult = {
   parsedResponse: ParsedEndpointData | null;
   parserWarnings: ParserWarning[];
   error: string | null;
+  source: "live" | "cache" | "empty";
+  cachedAtMs: number | null;
 };
 
 export type ParserWarning = {
@@ -720,6 +722,137 @@ export type StorageMaintenanceStatus = {
   rawResponseChars: number;
   latestSnapshotCollectedAtMs: number | null;
   latestCollectionRunStartedAtMs: number | null;
+};
+
+export type CodexThreadListResult = {
+  codexHome: string;
+  stateDatabasePath: string;
+  totalThreads: number;
+  archivedThreads: number;
+  mainThreads: number;
+  subagentThreads: number;
+  otherThreads: number;
+  totalTokens: number;
+  returnedThreads: number;
+  threads: CodexThreadSummary[];
+};
+
+export type CodexThreadSummary = {
+  id: string;
+  title: string;
+  preview: string;
+  cwd: string;
+  rolloutPath: string;
+  source: string;
+  threadSource: string;
+  threadKind: "main" | "subagent" | "other" | string;
+  parentThreadId: string | null;
+  agentNickname: string | null;
+  agentRole: string | null;
+  modelProvider: string;
+  model: string | null;
+  reasoningEffort: string | null;
+  tokensUsed: number;
+  hasUserEvent: boolean;
+  archived: boolean;
+  createdAtMs: number | null;
+  updatedAtMs: number | null;
+  recencyAtMs: number | null;
+  rolloutFileSizeBytes: number | null;
+  tokenUsage: CodexTokenUsage | null;
+  tokenEventCount: number;
+};
+
+export type CodexThreadDetail = {
+  thread: CodexThreadSummary;
+  messages: CodexConversationMessage[];
+  calls: CodexToolCall[];
+  callSummaries: CodexToolCallSummary[];
+  modelSummaries: CodexModelUsageSummary[];
+  tokenAggregation: CodexTokenAggregation;
+  latestTotalTokenUsage: CodexTokenUsage | null;
+  latestLastTokenUsage: CodexTokenUsage | null;
+  tokenEventCount: number;
+  omittedMessageCount: number;
+  omittedCallCount: number;
+  parseWarningCount: number;
+  parseWarnings: string[];
+};
+
+export type CodexConversationMessage = {
+  role: "user" | "assistant" | string;
+  phase: string | null;
+  timestampMs: number | null;
+  text: string;
+  charCount: number;
+  truncated: boolean;
+};
+
+export type CodexConversationTimelineItem = {
+  itemType: "message" | "toolCall" | string;
+  timestampMs: number | null;
+  message: CodexConversationMessage | null;
+  call: CodexToolCall | null;
+};
+
+export type CodexThreadTimelinePage = {
+  items: CodexConversationTimelineItem[];
+  offset: number;
+  nextOffset: number;
+  limit: number;
+  hasMore: boolean;
+  returnedItems: number;
+  scannedItemCount: number;
+  parseWarningCount: number;
+  parseWarnings: string[];
+};
+
+export type CodexToolCall = {
+  name: string;
+  namespace: string | null;
+  callId: string | null;
+  kind: string;
+  timestampMs: number | null;
+  argumentsPreview: string;
+};
+
+export type CodexToolCallSummary = {
+  name: string;
+  namespace: string | null;
+  count: number;
+  latestAtMs: number | null;
+  sampleArgumentsPreview: string;
+};
+
+export type CodexModelUsageSummary = {
+  model: string;
+  reasoningEffort: string | null;
+  eventCount: number;
+  tokenUsage: CodexTokenUsage;
+  firstEventAtMs: number | null;
+  latestEventAtMs: number | null;
+  isFallbackModel: boolean;
+};
+
+export type CodexTokenAggregation = {
+  usage: CodexTokenUsage | null;
+  latestTotalUsage: CodexTokenUsage | null;
+  latestLastUsage: CodexTokenUsage | null;
+  eventCount: number;
+  lastUsageEventCount: number;
+  derivedUsageEventCount: number;
+  missingUsageEventCount: number;
+  firstEventAtMs: number | null;
+  latestEventAtMs: number | null;
+  modelContextWindow: number | null;
+};
+
+export type CodexTokenUsage = {
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  reasoningOutputTokens: number;
+  totalTokens: number;
 };
 
 export type LocaleCode = "zh-CN" | "en-US";

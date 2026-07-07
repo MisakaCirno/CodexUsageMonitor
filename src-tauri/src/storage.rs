@@ -16,7 +16,7 @@ pub const DEFAULT_DATABASE_FILE_NAME: &str = "codex-usage-monitor.sqlite3";
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 
-const PLANNED_TABLES: [&str; 9] = [
+const PLANNED_TABLES: [&str; 10] = [
     "snapshots",
     "endpoint_samples",
     "collection_runs",
@@ -26,6 +26,7 @@ const PLANNED_TABLES: [&str; 9] = [
     "daily_model_rows",
     "parser_warnings",
     "derived_metric_snapshots",
+    "codex_thread_rollup_cache",
 ];
 
 #[derive(Debug, Serialize)]
@@ -183,6 +184,21 @@ pub struct NewDerivedMetricSnapshot {
     pub formula_name: String,
     pub formula_version: u16,
     pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodexThreadRollupCacheEntry {
+    pub thread_id: String,
+    pub rollout_path: String,
+    pub file_size_bytes: i64,
+    pub modified_at_ms: i64,
+    pub input_tokens: i64,
+    pub cached_input_tokens: i64,
+    pub output_tokens: i64,
+    pub reasoning_output_tokens: i64,
+    pub total_tokens: i64,
+    pub token_event_count: i64,
+    pub parsed_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -794,6 +810,94 @@ pub fn prune_old_snapshots(
     })
 }
 
+pub fn list_codex_thread_rollup_cache(
+    db_path: &Path,
+) -> Result<Vec<CodexThreadRollupCacheEntry>, String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT
+              thread_id,
+              rollout_path,
+              file_size_bytes,
+              modified_at_ms,
+              input_tokens,
+              cached_input_tokens,
+              output_tokens,
+              reasoning_output_tokens,
+              total_tokens,
+              token_event_count,
+              parsed_at_ms
+            FROM codex_thread_rollup_cache
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare Codex thread rollup cache query: {error}"))?;
+    let rows = statement
+        .query_map([], codex_thread_rollup_cache_from_row)
+        .map_err(|error| format!("Failed to query Codex thread rollup cache: {error}"))?;
+
+    collect_rows(rows, "Codex thread rollup cache")
+}
+
+pub fn upsert_codex_thread_rollup_cache(
+    db_path: &Path,
+    entry: &CodexThreadRollupCacheEntry,
+) -> Result<(), String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+    connection
+        .execute(
+            r#"
+            INSERT INTO codex_thread_rollup_cache (
+              thread_id,
+              rollout_path,
+              file_size_bytes,
+              modified_at_ms,
+              input_tokens,
+              cached_input_tokens,
+              output_tokens,
+              reasoning_output_tokens,
+              total_tokens,
+              token_event_count,
+              parsed_at_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            ON CONFLICT(thread_id) DO UPDATE SET
+              rollout_path = excluded.rollout_path,
+              file_size_bytes = excluded.file_size_bytes,
+              modified_at_ms = excluded.modified_at_ms,
+              input_tokens = excluded.input_tokens,
+              cached_input_tokens = excluded.cached_input_tokens,
+              output_tokens = excluded.output_tokens,
+              reasoning_output_tokens = excluded.reasoning_output_tokens,
+              total_tokens = excluded.total_tokens,
+              token_event_count = excluded.token_event_count,
+              parsed_at_ms = excluded.parsed_at_ms
+            "#,
+            params![
+                &entry.thread_id,
+                &entry.rollout_path,
+                entry.file_size_bytes,
+                entry.modified_at_ms,
+                entry.input_tokens,
+                entry.cached_input_tokens,
+                entry.output_tokens,
+                entry.reasoning_output_tokens,
+                entry.total_tokens,
+                entry.token_event_count,
+                entry.parsed_at_ms,
+            ],
+        )
+        .map(|_| ())
+        .map_err(|error| {
+            format!(
+                "Failed to upsert Codex thread rollup cache for '{}': {error}",
+                entry.thread_id
+            )
+        })
+}
+
 pub fn daily_usage_history_bounds(db_path: &Path) -> Result<DailyUsageHistoryBounds, String> {
     let connection = open_database(db_path)?;
     initialize_schema(&connection)?;
@@ -1259,6 +1363,46 @@ pub fn list_endpoint_samples(
         .map_err(|error| format!("Failed to query endpoint sample list: {error}"))?;
 
     collect_rows(rows, "endpoint sample list")
+}
+
+pub fn latest_endpoint_sample_for_url(
+    db_path: &Path,
+    endpoint_key: &str,
+    url: &str,
+) -> Result<Option<EndpointSampleRecord>, String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+
+    connection
+        .query_row(
+            r#"
+            SELECT
+              id,
+              snapshot_id,
+              endpoint_key,
+              method,
+              url,
+              status_code,
+              duration_ms,
+              ok,
+              raw_json,
+              error,
+              parser_name,
+              parser_version,
+              schema_hash,
+              collected_at_ms
+            FROM endpoint_samples
+            WHERE endpoint_key = ?1
+              AND url = ?2
+              AND ok = 1
+            ORDER BY collected_at_ms DESC, id DESC
+            LIMIT 1
+            "#,
+            params![endpoint_key, url],
+            endpoint_sample_from_row,
+        )
+        .optional()
+        .map_err(|error| format!("Failed to query latest endpoint sample: {error}"))
 }
 
 pub fn get_snapshot_detail(
@@ -2190,6 +2334,24 @@ fn derived_metric_snapshot_from_row(
     })
 }
 
+fn codex_thread_rollup_cache_from_row(
+    row: &Row<'_>,
+) -> rusqlite::Result<CodexThreadRollupCacheEntry> {
+    Ok(CodexThreadRollupCacheEntry {
+        thread_id: row.get(0)?,
+        rollout_path: row.get(1)?,
+        file_size_bytes: row.get(2)?,
+        modified_at_ms: row.get(3)?,
+        input_tokens: row.get(4)?,
+        cached_input_tokens: row.get(5)?,
+        output_tokens: row.get(6)?,
+        reasoning_output_tokens: row.get(7)?,
+        total_tokens: row.get(8)?,
+        token_event_count: row.get(9)?,
+        parsed_at_ms: row.get(10)?,
+    })
+}
+
 fn report_usage_window_from_row(row: &Row<'_>) -> rusqlite::Result<ReportUsageWindow> {
     Ok(ReportUsageWindow {
         source_snapshot_id: row.get(0)?,
@@ -2305,12 +2467,13 @@ mod tests {
     fn foundation_status_tracks_raw_response_storage_tables() {
         let status = foundation_status();
 
-        assert_eq!(status.schema_version, 4);
+        assert_eq!(status.schema_version, 5);
         assert_eq!(status.raw_response_format_version, 1);
         assert!(status.planned_tables.contains(&"snapshots"));
         assert!(status.planned_tables.contains(&"endpoint_samples"));
         assert!(status.planned_tables.contains(&"collection_runs"));
         assert!(status.planned_tables.contains(&"parser_warnings"));
+        assert!(status.planned_tables.contains(&"codex_thread_rollup_cache"));
     }
 
     #[test]
@@ -2401,6 +2564,40 @@ mod tests {
         assert_eq!(row_count_for(&status, "snapshots"), 1);
         assert_eq!(row_count_for(&status, "endpoint_samples"), 1);
         assert_eq!(row_count_for(&status, "collection_runs"), 1);
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn upserts_and_lists_codex_thread_rollup_cache() {
+        let db_path = temp_database_path("codex-thread-rollup-cache-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+        let first = CodexThreadRollupCacheEntry {
+            thread_id: "thread-cache".to_string(),
+            rollout_path: "C:/codex/rollout.jsonl".to_string(),
+            file_size_bytes: 100,
+            modified_at_ms: 1_800_000_000_000,
+            input_tokens: 10,
+            cached_input_tokens: 4,
+            output_tokens: 3,
+            reasoning_output_tokens: 1,
+            total_tokens: 13,
+            token_event_count: 2,
+            parsed_at_ms: 1_800_000_000_100,
+        };
+        let second = CodexThreadRollupCacheEntry {
+            total_tokens: 21,
+            output_tokens: 11,
+            token_event_count: 3,
+            parsed_at_ms: 1_800_000_000_200,
+            ..first.clone()
+        };
+
+        upsert_codex_thread_rollup_cache(&db_path, &first).expect("insert cache");
+        upsert_codex_thread_rollup_cache(&db_path, &second).expect("update cache");
+
+        let entries = list_codex_thread_rollup_cache(&db_path).expect("list cache");
+        assert_eq!(entries, vec![second]);
 
         let _ = fs::remove_file(db_path);
     }
