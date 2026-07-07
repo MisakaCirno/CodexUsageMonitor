@@ -70,12 +70,15 @@ export type QuotaWindowCombinedChartRows = {
   secondaryRows: UsageWindowChartRow[];
 };
 
+export type QuotaWindowChartValueMode = "used" | "remaining";
+
 export type QuotaWindowChartDisplayOptions = {
   showPrimaryPoints: boolean;
   showSecondaryPoints: boolean;
+  valueMode: QuotaWindowChartValueMode;
 };
 
-type QuotaWindowPointValue = [number, number | null, string, number | null, number | null];
+type QuotaWindowPointValue = [number, number | null, string, number | null, number | null, number | null];
 type QuotaWindowPointData = QuotaWindowPointValue | {
   value: QuotaWindowPointValue;
   symbol: string;
@@ -93,7 +96,7 @@ type QuotaWindowRange = {
   max: number;
 };
 
-type PrimaryWindowSegment = {
+type QuotaWindowSegment = {
   resetAtMs: number;
   rows: UsageWindowChartRow[];
 };
@@ -158,7 +161,8 @@ const CATEGORY_SERIES_COLORS = [
 ] as const;
 const DEFAULT_QUOTA_WINDOW_CHART_DISPLAY: QuotaWindowChartDisplayOptions = {
   showPrimaryPoints: true,
-  showSecondaryPoints: true
+  showSecondaryPoints: true,
+  valueMode: "remaining"
 };
 export function dailyTokenChartOption(
   rows: DailyChartRow[],
@@ -500,12 +504,6 @@ export function quotaWindowCombinedChartOption(
   const denseSecondary = rows.secondaryRows.length > 240;
   const densePrimary = rows.primaryRows.length > 720;
   const resetBoundaries = fiveHourResetBoundaries(rows.primaryRows, rows.domain);
-  const secondaryPointKeys = sampledPointKeys(
-    rows.secondaryRows,
-    display.showSecondaryPoints,
-    MAX_SECONDARY_VISIBLE_POINTS,
-    HIDE_SECONDARY_POINTS_ABOVE
-  );
 
   return {
     aria: { enabled: true },
@@ -535,7 +533,7 @@ export function quotaWindowCombinedChartOption(
         type: "line",
         lineStyle: { color: CHART_COLORS.accent, width: 1.5 }
       },
-      formatter: (params: unknown) => quotaWindowTooltip(params)
+      formatter: (params: unknown) => quotaWindowTooltip(params, display.valueMode)
     },
     xAxis: {
       type: "time",
@@ -593,57 +591,14 @@ export function quotaWindowCombinedChartOption(
       }
     ],
     series: [
-      {
-        name: "7天额度",
-        type: "line",
-        smooth: false,
-        showSymbol: true,
-        symbol: "rect",
-        symbolSize: denseSecondary ? 3 : 5,
-        z: 1,
-        lineStyle: {
-          width: QUOTA_LINE_WIDTH,
-          type: "solid",
-          color: CHART_COLORS.secondaryWindow,
-          opacity: QUOTA_SECONDARY_LINE_OPACITY
-        },
-        itemStyle: { color: CHART_COLORS.secondaryWindow, opacity: QUOTA_SECONDARY_LINE_OPACITY },
-        emphasis: {
-          focus: "series",
-          scale: 1.35,
-          lineStyle: {
-            width: QUOTA_EMPHASIS_LINE_WIDTH,
-            opacity: 0.78
-          },
-          itemStyle: {
-            borderColor: "#ffffff",
-            borderWidth: 2,
-            shadowBlur: 10,
-            shadowColor: `${CHART_COLORS.secondaryWindow}55`
-          }
-        },
-        markLine: resetBoundaries.length > 0
-          ? {
-              silent: true,
-              symbol: "none",
-              label: { show: false },
-              lineStyle: {
-                color: "rgba(102, 112, 133, 0.24)",
-                type: "dashed",
-                width: 1
-              },
-              data: resetBoundaries.map((value) => ({ xAxis: value }))
-            }
-          : undefined,
-        data: rows.secondaryRows.map((row) => quotaWindowPointValue(row, {
-          visible: isSampledPoint(row, secondaryPointKeys),
-          symbol: "rect",
-          symbolSize: denseSecondary ? 5 : 7,
-          color: CHART_COLORS.secondaryWindow,
-          opacity: QUOTA_SECONDARY_LINE_OPACITY
-        }))
-      },
-      ...primaryWindowLineSeries(rows.primaryRows, densePrimary, display.showPrimaryPoints)
+      ...secondaryWindowLineSeries(
+        rows.secondaryRows,
+        denseSecondary,
+        display.showSecondaryPoints,
+        display.valueMode,
+        resetBoundaries
+      ),
+      ...primaryWindowLineSeries(rows.primaryRows, densePrimary, display.showPrimaryPoints, display.valueMode)
     ]
   };
 }
@@ -832,19 +787,21 @@ function windowDurationMs(row: UsageWindowChartRow, fallbackMs: number): number 
   return fallbackMs;
 }
 
-function quotaWindowPointValue(row: UsageWindowChartRow, point?: {
+function quotaWindowPointValue(row: UsageWindowChartRow, valueMode: QuotaWindowChartValueMode, point?: {
   visible: boolean;
   symbol: string;
   symbolSize: number;
   color?: string;
   opacity?: number;
 }): QuotaWindowPointData {
+  const usedPercent = clampPercent(row.usedPercent);
   const value: QuotaWindowPointValue = [
     row.sourceCollectedAtMs,
-    clampPercent(row.usedPercent) ?? 0,
+    quotaWindowDisplayValue(usedPercent, valueMode),
     row.sourceSnapshotId,
     row.resetAtMs,
-    row.limitWindowSeconds
+    row.limitWindowSeconds,
+    usedPercent
   ];
 
   if (!point) return value;
@@ -864,19 +821,50 @@ function quotaWindowPointValue(row: UsageWindowChartRow, point?: {
   };
 }
 
+function quotaWindowDisplayValue(
+  usedPercent: number | null,
+  valueMode: QuotaWindowChartValueMode
+): number | null {
+  if (usedPercent === null) return null;
+  return valueMode === "remaining" ? Math.max(0, 100 - usedPercent) : usedPercent;
+}
+
 function primaryWindowSegmentResetAtMs(row: UsageWindowChartRow): number {
+  return windowSegmentResetAtMs(row, FIVE_HOUR_WINDOW_MS);
+}
+
+function secondaryWindowSegmentResetAtMs(row: UsageWindowChartRow): number {
+  return windowSegmentResetAtMs(row, SEVEN_DAY_WINDOW_MS);
+}
+
+function windowSegmentResetAtMs(row: UsageWindowChartRow, fallbackMs: number): number {
   if (row.resetAtMs !== null && Number.isFinite(row.resetAtMs)) {
     return row.resetAtMs;
   }
 
-  const windowMs = windowDurationMs(row, FIVE_HOUR_WINDOW_MS);
+  const windowMs = windowDurationMs(row, fallbackMs);
   return Math.floor(row.sourceCollectedAtMs / windowMs + 1) * windowMs;
+}
+
+function secondaryWindowLineSeries(
+  rows: UsageWindowChartRow[],
+  dense: boolean,
+  showPoints: boolean,
+  valueMode: QuotaWindowChartValueMode,
+  resetBoundaries: number[]
+): Record<string, unknown>[] {
+  const pointKeys = sampledPointKeys(rows, showPoints, MAX_SECONDARY_VISIBLE_POINTS, HIDE_SECONDARY_POINTS_ABOVE);
+
+  return secondaryWindowSegments(rows).map((segment, index) =>
+    sevenDayWindowSeries(segment.rows, dense, pointKeys, valueMode, index === 0 ? resetBoundaries : [])
+  );
 }
 
 function primaryWindowLineSeries(
   rows: UsageWindowChartRow[],
   dense: boolean,
-  showPoints: boolean
+  showPoints: boolean,
+  valueMode: QuotaWindowChartValueMode
 ): Record<string, unknown>[] {
   const idleRows = rows.filter(isIdleFiveHourWindow);
   const activeRows = rows.filter((row) => !isIdleFiveHourWindow(row));
@@ -885,19 +873,79 @@ function primaryWindowLineSeries(
   const activeSeries = primaryWindowSegments(activeRows).map((segment, index) => {
     const color = fiveHourSegmentColor(index);
 
-    return fiveHourWindowSeries(segment.rows, color, dense, activePointKeys);
+    return fiveHourWindowSeries(segment.rows, color, dense, activePointKeys, valueMode);
   });
 
   return idleRows.length && idlePointKeys
-    ? [...activeSeries, idleFiveHourWindowSeries(idleRows.filter((row) => isSampledPoint(row, idlePointKeys)), dense)]
+    ? [...activeSeries, idleFiveHourWindowSeries(idleRows.filter((row) => isSampledPoint(row, idlePointKeys)), dense, valueMode)]
     : activeSeries;
+}
+
+function sevenDayWindowSeries(
+  rows: UsageWindowChartRow[],
+  dense: boolean,
+  pointKeys: Set<string> | null,
+  valueMode: QuotaWindowChartValueMode,
+  resetBoundaries: number[]
+): Record<string, unknown> {
+  return {
+    name: "7天额度",
+    type: "line",
+    smooth: false,
+    showSymbol: true,
+    symbol: "rect",
+    symbolSize: dense ? 3 : 5,
+    z: 1,
+    lineStyle: {
+      width: QUOTA_LINE_WIDTH,
+      type: "solid",
+      color: CHART_COLORS.secondaryWindow,
+      opacity: QUOTA_SECONDARY_LINE_OPACITY
+    },
+    itemStyle: { color: CHART_COLORS.secondaryWindow, opacity: QUOTA_SECONDARY_LINE_OPACITY },
+    emphasis: {
+      focus: "series",
+      scale: 1.35,
+      lineStyle: {
+        width: QUOTA_EMPHASIS_LINE_WIDTH,
+        opacity: 0.78
+      },
+      itemStyle: {
+        borderColor: "#ffffff",
+        borderWidth: 2,
+        shadowBlur: 10,
+        shadowColor: `${CHART_COLORS.secondaryWindow}55`
+      }
+    },
+    markLine: resetBoundaries.length > 0
+      ? {
+          silent: true,
+          symbol: "none",
+          label: { show: false },
+          lineStyle: {
+            color: "rgba(102, 112, 133, 0.24)",
+            type: "dashed",
+            width: 1
+          },
+          data: resetBoundaries.map((value) => ({ xAxis: value }))
+        }
+      : undefined,
+    data: rows.map((row) => quotaWindowPointValue(row, valueMode, {
+      visible: isSampledPoint(row, pointKeys),
+      symbol: "rect",
+      symbolSize: dense ? 5 : 7,
+      color: CHART_COLORS.secondaryWindow,
+      opacity: QUOTA_SECONDARY_LINE_OPACITY
+    }))
+  };
 }
 
 function fiveHourWindowSeries(
   rows: UsageWindowChartRow[],
   color: string,
   dense: boolean,
-  pointKeys: Set<string> | null
+  pointKeys: Set<string> | null,
+  valueMode: QuotaWindowChartValueMode
 ): Record<string, unknown> {
   return {
     name: "5小时额度",
@@ -932,7 +980,7 @@ function fiveHourWindowSeries(
         shadowColor: `${color}55`
       }
     },
-    data: rows.map((row) => quotaWindowPointValue(row, {
+    data: rows.map((row) => quotaWindowPointValue(row, valueMode, {
       visible: isSampledPoint(row, pointKeys),
       symbol: "circle",
       symbolSize: dense ? 4 : 7,
@@ -941,7 +989,11 @@ function fiveHourWindowSeries(
   };
 }
 
-function idleFiveHourWindowSeries(rows: UsageWindowChartRow[], dense: boolean): Record<string, unknown> {
+function idleFiveHourWindowSeries(
+  rows: UsageWindowChartRow[],
+  dense: boolean,
+  valueMode: QuotaWindowChartValueMode
+): Record<string, unknown> {
   return {
     name: "空闲点",
     type: "scatter",
@@ -965,7 +1017,7 @@ function idleFiveHourWindowSeries(rows: UsageWindowChartRow[], dense: boolean): 
         shadowColor: "rgba(100, 116, 139, 0.35)"
       }
     },
-    data: rows.map((row) => quotaWindowPointValue(row))
+    data: rows.map((row) => quotaWindowPointValue(row, valueMode))
   };
 }
 
@@ -1000,11 +1052,22 @@ function fiveHourSegmentColor(index: number): string {
   return colors[index % colors.length] ?? CHART_COLORS.primaryWindow;
 }
 
-function primaryWindowSegments(rows: UsageWindowChartRow[]): PrimaryWindowSegment[] {
-  const segments: PrimaryWindowSegment[] = [];
+function primaryWindowSegments(rows: UsageWindowChartRow[]): QuotaWindowSegment[] {
+  return quotaWindowSegments(rows, primaryWindowSegmentResetAtMs);
+}
+
+function secondaryWindowSegments(rows: UsageWindowChartRow[]): QuotaWindowSegment[] {
+  return quotaWindowSegments(rows, secondaryWindowSegmentResetAtMs);
+}
+
+function quotaWindowSegments(
+  rows: UsageWindowChartRow[],
+  resetAt: (row: UsageWindowChartRow) => number
+): QuotaWindowSegment[] {
+  const segments: QuotaWindowSegment[] = [];
 
   rows.forEach((row) => {
-    const resetAtMs = primaryWindowSegmentResetAtMs(row);
+    const resetAtMs = resetAt(row);
     const current = segments[segments.length - 1];
     if (current && Math.abs(resetAtMs - current.resetAtMs) <= FIVE_HOUR_SEGMENT_RESET_TOLERANCE_MS) {
       current.rows.push(row);
@@ -1104,7 +1167,7 @@ function dailyCategoryTooltip(params: unknown, valueLabel: string): string {
   return `<strong>${escapeHtml(date || "-")}</strong><br/>${lines}`;
 }
 
-function quotaWindowTooltip(params: unknown): string {
+function quotaWindowTooltip(params: unknown, valueMode: QuotaWindowChartValueMode): string {
   const items = tooltipItems(params).filter((item) => {
     const data = tooltipDataValue(item.data);
     return data[1] !== null && data[1] !== undefined;
@@ -1114,14 +1177,21 @@ function quotaWindowTooltip(params: unknown): string {
   const lines = items.map((item) => {
     const data = tooltipDataValue(item.data);
     const collectedAt = Number(data[0] ?? item.axisValue ?? 0);
-    const used = data[1] === null || data[1] === undefined ? null : Number(data[1]);
+    const displayed = data[1] === null || data[1] === undefined ? null : Number(data[1]);
+    const used = data[5] === null || data[5] === undefined ? displayed : Number(data[5]);
+    const remaining = quotaWindowDisplayValue(used, "remaining");
     const resetAtMs = data[3] === null || data[3] === undefined ? null : Number(data[3]);
     const limitSeconds = data[4] === null || data[4] === undefined ? null : Number(data[4]);
     const resetLabel = formatResetLabel(resetAtMs, isIdleFiveHourWindowValue(used, resetAtMs, collectedAt, limitSeconds));
+    const primaryValue = valueMode === "remaining" ? remaining : used;
+    const secondaryValue = valueMode === "remaining" ? used : remaining;
+    const primaryLabel = valueMode === "remaining" ? "剩余" : "已用";
+    const secondaryLabel = valueMode === "remaining" ? "已用" : "剩余";
 
     return [
       `${item.marker ?? ""}<strong>${escapeHtml(item.seriesName ?? "-")}</strong>`,
-      `used_percent: <strong>${escapeHtml(formatNullablePercent(used))}</strong>`,
+      `${primaryLabel}: <strong>${escapeHtml(formatNullablePercent(primaryValue))}</strong>`,
+      `${secondaryLabel}: <strong>${escapeHtml(formatNullablePercent(secondaryValue))}</strong>`,
       `采集: <strong>${escapeHtml(formatFullDateTime(collectedAt))}</strong>`,
       `reset: <strong>${escapeHtml(resetLabel)}</strong>`,
       `窗口: <strong>${escapeHtml(formatWindowSeconds(limitSeconds))}</strong>`

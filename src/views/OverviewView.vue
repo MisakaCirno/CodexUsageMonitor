@@ -150,6 +150,24 @@
               </button>
             </div>
             <div class="flex flex-wrap items-center justify-end gap-2 text-xs text-slate-600">
+              <div class="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-white p-0.5 font-medium" aria-label="额度图表指标">
+                <button
+                  type="button"
+                  class="inline-flex h-6 items-center rounded-md px-2 transition"
+                  :class="quotaHistoryValueMode === 'used' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-500 hover:text-slate-950'"
+                  @click="quotaHistoryValueMode = 'used'"
+                >
+                  已用
+                </button>
+                <button
+                  type="button"
+                  class="inline-flex h-6 items-center rounded-md px-2 transition"
+                  :class="quotaHistoryValueMode === 'remaining' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-500 hover:text-slate-950'"
+                  @click="quotaHistoryValueMode = 'remaining'"
+                >
+                  剩余
+                </button>
+              </div>
               <span class="text-slate-400">采样点</span>
               <label class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 font-medium">
                 <input
@@ -188,7 +206,7 @@
             v-else
             :key="quotaHistoryChartKey"
             :option="quotaHistoryOption"
-            chart-label="默认聚焦当前 5h、可拖拽查看完整 7d 的 used_percent 折线图"
+            :chart-label="quotaHistoryChartAriaLabel"
             @data-zoom="handleQuotaHistoryDataZoom"
           />
         </section>
@@ -208,6 +226,7 @@ import {
   quotaWindowCombinedChartOption,
   quotaWindowCombinedChartRows,
   type QuotaWindowChartDisplayOptions,
+  type QuotaWindowChartValueMode,
   type QuotaWindowCombinedChartRows,
   type TimeDomain,
   type UsageWindowChartRow
@@ -254,6 +273,7 @@ const endpointListCollapsed = usePersistentBoolean("codex-usage-monitor:overview
 const quotaHistoryChartFocus = ref<QuotaHistoryChartFocus>("current-window");
 const quotaHistoryChartPreset = ref<QuotaHistoryChartFocus | null>("current-window");
 const quotaHistoryChartResetRevision = ref(0);
+const quotaHistoryValueMode = ref<QuotaWindowChartValueMode>("remaining");
 const showPrimaryQuotaPoints = ref(true);
 const showSecondaryQuotaPoints = ref(true);
 
@@ -407,7 +427,8 @@ const quotaHistoryOption = computed(() => quotaHistoryFocusedChartRows.value
   : null);
 const quotaHistoryChartDisplay = computed<QuotaWindowChartDisplayOptions>(() => ({
   showPrimaryPoints: showPrimaryQuotaPoints.value,
-  showSecondaryPoints: showSecondaryQuotaPoints.value
+  showSecondaryPoints: showSecondaryQuotaPoints.value,
+  valueMode: quotaHistoryValueMode.value
 }));
 const quotaHistoryChartKey = computed(() => {
   const rows = quotaHistoryFocusedChartRows.value;
@@ -419,11 +440,15 @@ const quotaHistoryChartKey = computed(() => {
     rows.domain.startValue,
     rows.domain.endValue,
     quotaHistoryChartFocus.value,
+    quotaHistoryValueMode.value,
     showPrimaryQuotaPoints.value,
     showSecondaryQuotaPoints.value,
     quotaHistoryChartResetRevision.value
   ].join(":");
 });
+const quotaHistoryChartAriaLabel = computed(() =>
+  `默认聚焦当前 5h、可拖拽查看完整 7d 的${quotaHistoryValueMode.value === "remaining" ? "剩余百分比" : "已用百分比"}折线图`
+);
 const quotaWindowRange = computed(() => {
   const rows = quotaHistoryChartRows.value;
   return rows ? `${formatDateTime(rows.domain.min)} - ${formatDateTime(rows.domain.max)}` : "";
