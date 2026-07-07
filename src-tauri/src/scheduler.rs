@@ -4,10 +4,11 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use crate::{notifications, settings, storage, tray};
 
+const COLLECTION_RUN_FINISHED_EVENT: &str = "codex-usage://collection-run-finished";
 const RUN_TRIGGER_MANUAL: &str = "manual";
 const RUN_TRIGGER_MANUAL_START: &str = "manual_start";
 const RUN_TRIGGER_STARTUP: &str = "startup";
@@ -69,6 +70,13 @@ pub struct SchedulerRunResult {
     pub success: bool,
     pub snapshot_id: Option<String>,
     pub error: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CollectionRunFinishedEvent<'a> {
+    run: &'a SchedulerRunResult,
+    dashboard: &'a crate::CodexDashboardResult,
 }
 
 pub fn status(state: &SchedulerState) -> SchedulerStatus {
@@ -260,13 +268,27 @@ async fn run_collection_once(
         error.clone(),
     );
 
-    Ok(SchedulerRunResult {
+    let result = SchedulerRunResult {
         started_at_ms,
         finished_at_ms,
         success,
         snapshot_id,
         error,
-    })
+    };
+    emit_collection_run_finished(&app, &result, &dashboard);
+
+    Ok(result)
+}
+
+fn emit_collection_run_finished(
+    app: &tauri::AppHandle,
+    run: &SchedulerRunResult,
+    dashboard: &crate::CodexDashboardResult,
+) {
+    let _ = app.emit(
+        COLLECTION_RUN_FINISHED_EVENT,
+        CollectionRunFinishedEvent { run, dashboard },
+    );
 }
 
 fn record_consecutive_failure_notification(

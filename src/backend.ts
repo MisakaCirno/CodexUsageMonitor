@@ -26,6 +26,8 @@ import type {
   UsageTrends
 } from "./types";
 
+export const COLLECTION_RUN_FINISHED_EVENT = "codex-usage://collection-run-finished";
+
 type UsageWindowHistoryArgs = {
   limit: number;
   fromMs?: number;

@@ -104,8 +104,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onErrorCaptured, ref, watch } from "vue";
+import { computed, onErrorCaptured, onMounted, onUnmounted, ref, watch } from "vue";
 import { RouterView, useRoute, useRouter } from "vue-router";
+import { listen } from "@tauri-apps/api/event";
 import { useQueryClient } from "@tanstack/vue-query";
 import {
   BarChart3,
@@ -124,6 +125,8 @@ import {
 import { naiveThemeOverrides } from "./vue/theme";
 import { routes } from "./router";
 import { useAppStore } from "./stores/app";
+import { COLLECTION_RUN_FINISHED_EVENT } from "./backend";
+import type { CollectionRunFinishedEvent } from "./types";
 
 const route = useRoute();
 const router = useRouter();
@@ -131,6 +134,7 @@ const queryClient = useQueryClient();
 const appStore = useAppStore();
 const routeRenderError = ref<string | null>(null);
 const routeViewVersion = ref(0);
+let unlistenCollectionRunFinished: (() => void) | null = null;
 
 const iconByRouteName = {
   overview: LayoutDashboard,
@@ -177,6 +181,21 @@ onErrorCaptured((error) => {
   return false;
 });
 
+onMounted(() => {
+  void listen<CollectionRunFinishedEvent>(COLLECTION_RUN_FINISHED_EVENT, (event) => {
+    handleCollectionRunFinished(event.payload);
+  }).then((unlisten) => {
+    unlistenCollectionRunFinished = unlisten;
+  }).catch((error: unknown) => {
+    console.error("Failed to listen for collection run events", error);
+  });
+});
+
+onUnmounted(() => {
+  unlistenCollectionRunFinished?.();
+  unlistenCollectionRunFinished = null;
+});
+
 function handleMenuUpdate(key: string): void {
   if (key === route.name) return;
   routeRenderError.value = null;
@@ -194,6 +213,20 @@ function recoverRouteView(): void {
   routeRenderError.value = null;
   routeViewVersion.value += 1;
   void queryClient.invalidateQueries();
+}
+
+function handleCollectionRunFinished(event: CollectionRunFinishedEvent): void {
+  queryClient.setQueryData(["dashboard"], event.dashboard);
+  const refreshes = [
+    queryClient.invalidateQueries({ queryKey: ["overview"] }),
+    queryClient.invalidateQueries({ queryKey: ["report"] }),
+    queryClient.invalidateQueries({ queryKey: ["history"] }),
+    queryClient.invalidateQueries({ queryKey: ["scheduler-status"] }),
+    queryClient.invalidateQueries({ queryKey: ["storage-maintenance-status"] }),
+    queryClient.invalidateQueries({ queryKey: ["notification-status"] })
+  ];
+  void Promise.all(refreshes);
+  appStore.setStatus(event.run.success ? "后台采集完成" : "后台采集失败", event.run.success ? "success" : "warning");
 }
 
 function formatUnknownError(error: unknown): string {

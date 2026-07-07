@@ -99,7 +99,6 @@ const runSchedulerMutation = useMutation({
     schedulerRunResult.value = result;
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["scheduler-status"] }),
-      queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
       queryClient.invalidateQueries({ queryKey: ["storage-maintenance-status"] }),
       queryClient.invalidateQueries({ queryKey: ["notification-status"] })
     ]);

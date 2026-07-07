@@ -690,6 +690,11 @@ export type SchedulerRunResult = {
   error: string | null;
 };
 
+export type CollectionRunFinishedEvent = {
+  run: SchedulerRunResult;
+  dashboard: DashboardResult;
+};
+
 export type NotificationStatus = {
   cooldownMs: number;
   recentNotifications: NotificationRecord[];
