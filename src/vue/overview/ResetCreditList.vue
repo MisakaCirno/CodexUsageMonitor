@@ -8,7 +8,7 @@
       <div class="flex min-w-0 items-center gap-2">
         <span
           class="size-2.5 shrink-0 rounded-full"
-          :class="credit.available ? 'bg-blue-500' : 'bg-slate-300'"
+          :class="credit.available ? 'bg-emerald-500' : 'bg-slate-300'"
         ></span>
         <strong class="block min-w-0 truncate text-sm font-semibold text-slate-950">{{ credit.title }}</strong>
       </div>
@@ -22,7 +22,7 @@
       </div>
       <span
         class="inline-flex w-fit shrink-0 items-center justify-center justify-self-end rounded-full border px-2.5 py-1 text-xs font-semibold"
-        :class="credit.available ? 'border-blue-100 bg-blue-50 text-blue-700' : 'border-slate-200 bg-slate-50 text-slate-600'"
+        :class="credit.available ? 'border-emerald-100 bg-emerald-50 text-emerald-700' : 'border-slate-200 bg-slate-50 text-slate-600'"
         :title="credit.status"
       >
         {{ credit.remainingLabel }}

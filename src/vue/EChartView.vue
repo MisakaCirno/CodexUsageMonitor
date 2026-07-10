@@ -1,5 +1,5 @@
 <template>
-  <div class="echart-shell" :style="shellStyle">
+  <div class="echart-shell" :class="{ 'echart-shell--framed': props.framed }" :style="shellStyle">
     <div ref="host" class="echart-host" role="img" :aria-label="chartLabel" :style="hostStyle"></div>
   </div>
 </template>
@@ -10,12 +10,15 @@ import type { EChartsType } from "echarts/core";
 import type { EChartsOption } from "echarts/types/dist/shared";
 import { loadECharts } from "../charting";
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   option: EChartsOption | null;
   chartLabel: string;
   group?: string | null;
   chartHeight?: number;
-}>();
+  framed?: boolean;
+}>(), {
+  framed: true
+});
 
 const emit = defineEmits<{
   dataZoom: [range: DataZoomRange];
@@ -56,7 +59,7 @@ const hostStyle = computed(() => ({
   height: `${resolvedChartHeight.value}px`
 }));
 const shellStyle = computed(() => ({
-  minHeight: `${resolvedChartHeight.value + 20}px`
+  minHeight: `${resolvedChartHeight.value + (props.framed ? 20 : 0)}px`
 }));
 
 watch(
@@ -194,10 +197,14 @@ function finiteNumber(value: unknown): number | null {
 
 <style scoped>
 .echart-shell {
+  min-width: 0;
+}
+
+.echart-shell--framed {
   background: #fff;
-  border: 1px solid rgba(152, 162, 179, 0.28);
+  border: 1px solid var(--color-border);
   border-radius: 8px;
-  min-height: 340px;
+  box-shadow: var(--shadow-panel);
   padding: 12px;
 }
 

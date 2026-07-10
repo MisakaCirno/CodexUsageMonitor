@@ -1,12 +1,8 @@
 <template>
   <n-space vertical :size="16" class="report-page">
-    <n-card :bordered="false" class="report-toolbar">
-      <div class="toolbar-layout">
-        <div class="toolbar-title">
-          <strong>每日分析</strong>
-          <p>{{ toolbarDescription }}</p>
-        </div>
-        <div class="toolbar-actions">
+    <page-toolbar eyebrow="分析范围" :summary="toolbarDescription">
+      <template #actions>
+        <div class="report-toolbar-actions">
           <n-form-item label="起始日期" label-placement="top" :show-feedback="false">
             <n-date-picker v-model:formatted-value="filters.fromDate" type="date" value-format="yyyy-MM-dd" clearable />
           </n-form-item>
@@ -26,15 +22,15 @@
             CSV
           </n-button>
         </div>
-      </div>
-    </n-card>
+      </template>
+    </page-toolbar>
 
     <n-alert v-if="pageError" type="error" :show-icon="false">
       <template #header>报表读取失败</template>
       {{ pageError }}
     </n-alert>
 
-    <n-grid cols="1 m:2 xl:4" responsive="screen" :x-gap="12" :y-gap="12">
+    <n-grid cols="1 s:2 xl:4" responsive="screen" :x-gap="12" :y-gap="12">
       <n-grid-item v-for="card in summaryCards" :key="card.label">
         <article class="summary-card">
           <span>{{ card.label }}</span>
@@ -53,6 +49,7 @@
               v-else
               :option="compositeDailyChartOption"
               chart-label="综合视图 Token 构成趋势图"
+              :framed="false"
               :chart-height="COMPOSITE_CHART_HEIGHT"
               :group="COMPOSITE_CHART_GROUP"
               @chart-click="selectDailyChartPoint"
@@ -79,6 +76,7 @@
               v-else
               :option="compositeDistributionChartOption"
               chart-label="综合视图使用分布折线图"
+              :framed="false"
               :chart-height="COMPOSITE_CHART_HEIGHT"
               :group="COMPOSITE_CHART_GROUP"
               @chart-click="selectDailyChartPoint"
@@ -91,6 +89,7 @@
               v-else
               :option="compositeDailyActivityOption"
               chart-label="综合视图 turns 和 threads 趋势图"
+              :framed="false"
               :chart-height="COMPOSITE_CHART_HEIGHT"
               :group="COMPOSITE_CHART_GROUP"
               @chart-click="selectDailyChartPoint"
@@ -141,6 +140,7 @@
               v-else
               :option="dailyChartOption"
               chart-label="每日 Token 构成趋势图"
+              :framed="false"
               @chart-click="selectDailyChartPoint"
             />
           </n-card>
@@ -242,6 +242,7 @@
               v-else
               :option="distributionChartOption"
               chart-label="每日使用分布折线图"
+              :framed="false"
               @chart-click="selectDailyChartPoint"
             />
           </n-card>
@@ -329,6 +330,7 @@
               v-else
               :option="dailyActivityOption"
               chart-label="每日 turns 和 threads 趋势图"
+              :framed="false"
               @chart-click="selectDailyChartPoint"
             />
           </n-card>
@@ -409,6 +411,7 @@ import {
   type DailyChartRow
 } from "../charts";
 import EChartView from "../vue/EChartView.vue";
+import PageToolbar from "../vue/layout/PageToolbar.vue";
 import {
   formatBytes,
   formatCompact,
@@ -1016,53 +1019,28 @@ function reportRangeLabel(range: { fromDate: string | null; toDate: string | nul
   min-width: 0;
 }
 
-.report-toolbar,
-.surface-card {
-  border: 1px solid rgba(152, 162, 179, 0.28);
-}
-
-.toolbar-layout {
-  align-items: flex-end;
-  display: flex;
-  gap: 16px;
-  justify-content: space-between;
-}
-
-.toolbar-title {
-  min-width: 220px;
-}
-
-.toolbar-title strong {
-  display: block;
-  font-size: 1.05rem;
-}
-
-.toolbar-title p {
-  color: #667085;
-  margin-top: 3px;
-}
-
-.toolbar-actions {
+.report-toolbar-actions {
   align-items: flex-end;
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
   justify-content: flex-end;
+  min-width: 0;
 }
 
-.toolbar-actions :deep(.n-form-item) {
+.report-toolbar-actions :deep(.n-form-item) {
   margin-bottom: 0;
 }
 
-.toolbar-actions :deep(.n-date-picker) {
+.report-toolbar-actions :deep(.n-date-picker) {
   width: 148px;
 }
 
 .summary-card {
   background: #fff;
-  border: 1px solid rgba(152, 162, 179, 0.28);
+  border: 1px solid var(--color-border);
   border-radius: 8px;
-  box-shadow: 0 10px 24px rgba(16, 24, 40, 0.05);
+  box-shadow: var(--shadow-panel);
   display: grid;
   gap: 5px;
   min-width: 0;
@@ -1247,12 +1225,7 @@ function reportRangeLabel(range: { fromDate: string | null; toDate: string | nul
 }
 
 @media (max-width: 900px) {
-  .toolbar-layout {
-    align-items: stretch;
-    display: grid;
-  }
-
-  .toolbar-actions {
+  .report-toolbar-actions {
     justify-content: flex-start;
   }
 }

@@ -25,7 +25,7 @@ const props = defineProps<{
 
 const toneClasses = computed(() => {
   const classes: Record<Tone, string> = {
-    ok: "border-blue-200/80 hover:border-blue-300",
+    ok: "border-emerald-200/80 hover:border-emerald-300",
     warning: "border-amber-200/90 hover:border-amber-300",
     error: "border-red-200/90 hover:border-red-300",
     neutral: "border-slate-200 hover:border-slate-300"
@@ -35,7 +35,7 @@ const toneClasses = computed(() => {
 
 const dotClass = computed(() => {
   const classes: Record<Tone, string> = {
-    ok: "bg-blue-500",
+    ok: "bg-emerald-500",
     warning: "bg-amber-500",
     error: "bg-red-500",
     neutral: "bg-slate-400"

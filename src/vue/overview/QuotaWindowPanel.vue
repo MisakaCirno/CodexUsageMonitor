@@ -1,6 +1,6 @@
 <template>
   <article
-    class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm"
+    class="app-surface grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-4 p-4"
   >
     <div
       class="relative grid size-28 shrink-0 place-items-center rounded-full"

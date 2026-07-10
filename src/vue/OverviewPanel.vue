@@ -63,7 +63,7 @@
       >
         没有解析到额度窗口。
       </div>
-      <div v-else class="grid gap-3 lg:grid-cols-2">
+      <div v-else class="grid gap-3 md:grid-cols-2">
         <quota-window-panel
           v-for="window in quotaWindows"
           :key="window.key"
@@ -88,11 +88,11 @@
         {{ usageSummaryError }}
       </n-alert>
 
-      <div v-if="consumptionRows.length" class="grid gap-3 lg:grid-cols-2">
+      <div v-if="consumptionRows.length" class="grid gap-3 md:grid-cols-2">
         <article
           v-for="row in consumptionRows"
           :key="row.key"
-          class="grid gap-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm"
+          class="app-surface grid gap-4 p-4"
         >
           <header class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
             <div class="min-w-0">
@@ -195,7 +195,7 @@
 
       <article
         v-if="priceDraft"
-        class="rounded-lg border border-slate-200 bg-white shadow-sm"
+        class="app-surface"
       >
         <button
           type="button"
@@ -535,7 +535,7 @@ const subscriptionBanner = computed<SubscriptionBanner | null>(() => {
 const subscriptionBannerToneClass = computed(() => {
   const tone = subscriptionBanner.value?.tone ?? "neutral";
   const classes: Record<Tone, string> = {
-    ok: "border-blue-200/80",
+    ok: "border-emerald-200/80",
     warning: "border-amber-200/90",
     error: "border-red-200/90",
     neutral: "border-slate-200"

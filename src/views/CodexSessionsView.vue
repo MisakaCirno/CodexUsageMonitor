@@ -1,17 +1,7 @@
 <template>
   <div class="codex-sessions-page">
-    <n-card :bordered="false" class="codex-toolbar">
-      <div class="toolbar-row">
-        <div class="toolbar-copy">
-          <strong>本地 Codex 对话</strong>
-          <p>
-            <span>{{ codexHomeText }}</span>
-            <span v-if="threadsResult"> · {{ formatNumber(threadsResult.totalThreads) }} 条线程</span>
-            <span v-if="threadsResult"> · {{ formatNumber(threadsResult.mainThreads) }} 个主对话</span>
-            <span v-if="threadsResult"> · {{ formatNumber(threadsResult.subagentThreads) }} 个 SubAgent</span>
-            <span v-if="threadsResult"> · {{ formatNumber(threadsResult.totalTokens) }} tokens</span>
-          </p>
-        </div>
+    <page-toolbar eyebrow="本地数据源" :summary="toolbarDescription">
+      <template #actions>
         <n-space>
           <n-button
             secondary
@@ -22,7 +12,7 @@
             刷新
           </n-button>
         </n-space>
-      </div>
+      </template>
       <div v-if="loadProgressVisible" class="load-progress">
         <div class="load-progress-copy">
           <span>{{ loadProgressText }}</span>
@@ -32,7 +22,7 @@
           <span :style="loadProgressBarStyle" />
         </div>
       </div>
-    </n-card>
+    </page-toolbar>
 
     <n-alert v-if="pageError" type="error" :show-icon="false" class="codex-error">
       <template #header>本地对话读取失败</template>
@@ -418,6 +408,7 @@ import {
   formatNullablePercent
 } from "../formatters";
 import { useAppStore } from "../stores/app";
+import PageToolbar from "../vue/layout/PageToolbar.vue";
 import type {
   CodexConversationTimelineItem,
   CodexModelUsageSummary,
@@ -639,6 +630,16 @@ const conversationStatusText = computed(() => {
 const codexHomeText = computed(() => threadsResult.value?.codexHome ?? "读取默认 CODEX_HOME / ~/.codex");
 const pageError = computed(() => threadsQuery.error.value ? formatError(threadsQuery.error.value) : null);
 const detailError = computed(() => detailQuery.error.value ? formatError(detailQuery.error.value) : null);
+const toolbarDescription = computed(() => {
+  const parts = [codexHomeText.value];
+  if (threadsResult.value) {
+    parts.push(`${formatNumber(threadsResult.value.totalThreads)} 条线程`);
+    parts.push(`${formatNumber(threadsResult.value.mainThreads)} 个主对话`);
+    parts.push(`${formatNumber(threadsResult.value.subagentThreads)} 个 SubAgent`);
+    parts.push(`${formatNumber(threadsResult.value.totalTokens)} tokens`);
+  }
+  return parts.join(" · ");
+});
 const listRenderTotal = computed(() => filteredThreads.value.length);
 const listRenderCompleted = computed(() => Math.min(displayedThreads.value.length, listRenderTotal.value));
 const listRenderActive = computed(() => listRenderCompleted.value < listRenderTotal.value);
@@ -1157,39 +1158,17 @@ function emptyThread(): CodexThreadSummary {
   overflow: hidden;
 }
 
-.codex-toolbar,
-.codex-error,
-.surface-card {
-  border: 1px solid rgba(152, 162, 179, 0.28);
+.codex-error {
+  border: 1px solid var(--color-border);
   min-width: 0;
 }
 
-.codex-toolbar,
 .codex-error {
   flex: 0 0 auto;
 }
 
-.toolbar-row {
-  align-items: center;
-  display: flex;
-  gap: 16px;
-  justify-content: space-between;
-}
-
-.toolbar-copy {
+.surface-card {
   min-width: 0;
-}
-
-.toolbar-copy strong {
-  color: #1f2937;
-  display: block;
-  font-size: 0.98rem;
-}
-
-.toolbar-copy p {
-  color: #667085;
-  margin: 3px 0 0;
-  overflow-wrap: anywhere;
 }
 
 .load-progress {
@@ -1229,7 +1208,7 @@ function emptyThread(): CodexThreadSummary {
 }
 
 .load-progress-track span {
-  background: linear-gradient(90deg, #2563eb, #16a34a);
+  background: var(--color-primary);
   border-radius: inherit;
   display: block;
   height: 100%;
@@ -1781,7 +1760,6 @@ function emptyThread(): CodexThreadSummary {
     overflow: visible;
   }
 
-  .toolbar-row,
   .thread-filters,
   .detail-heading,
   .conversation-toolbar {

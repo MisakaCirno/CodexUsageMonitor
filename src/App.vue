@@ -4,14 +4,14 @@
     <n-message-provider>
       <div class="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
         <div class="flex min-h-screen flex-col lg:flex-row">
-          <aside class="border-b border-[var(--color-border)] bg-white/90 backdrop-blur lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:flex-col lg:border-b-0 lg:border-r">
+          <aside class="border-b border-[var(--color-border)] bg-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:flex-col lg:border-b-0 lg:border-r">
             <div class="flex min-h-16 items-center gap-3 px-4 lg:min-h-20 lg:px-5">
               <div class="flex size-10 items-center justify-center rounded-lg bg-blue-600 text-sm font-black text-white shadow-sm shadow-blue-600/20">
                 CU
               </div>
               <div class="min-w-0">
-                <strong class="block truncate text-sm font-semibold text-slate-950">Codex Usage</strong>
-                <span class="block truncate text-xs text-slate-500">Portable Monitor</span>
+                <strong class="block truncate text-sm font-semibold text-slate-950">Codex 用量</strong>
+                <span class="block truncate text-xs text-slate-500">本地监控工具</span>
               </div>
             </div>
 
@@ -24,6 +24,7 @@
                 :class="item.key === selectedMenuKey
                   ? 'bg-slate-950 text-white shadow-sm'
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-950'"
+                :aria-current="item.key === selectedMenuKey ? 'page' : undefined"
                 @click="handleMenuUpdate(item.key)"
               >
                 <component
@@ -36,12 +37,6 @@
               </button>
             </nav>
 
-            <div class="mt-auto hidden border-t border-[var(--color-border)] p-4 lg:block">
-              <div class="rounded-lg bg-slate-50 p-3">
-                <p class="text-xs font-semibold text-slate-500">运行状态</p>
-                <p class="mt-1 text-sm font-semibold text-slate-950">{{ appStore.statusText }}</p>
-              </div>
-            </div>
           </aside>
 
           <main class="min-w-0 flex-1">
@@ -51,25 +46,18 @@
                 :class="isFullWidthPage ? 'max-w-none' : 'max-w-7xl'"
               >
                 <div class="min-w-0">
-                  <p class="text-xs font-semibold uppercase text-slate-500">Portable Desktop Tool</p>
+                  <p class="text-xs font-semibold text-slate-500">本地数据工作台</p>
                   <h1 class="mt-1 truncate text-xl font-semibold text-slate-950">{{ pageTitle }}</h1>
                   <p class="mt-1 truncate text-sm text-slate-500">{{ pageDescription }}</p>
                 </div>
                 <div class="flex shrink-0 items-center gap-2">
                   <span
-                    class="inline-flex items-center rounded-md border px-2.5 py-1 text-sm font-medium"
+                    class="inline-flex h-8 items-center gap-2 rounded-md border px-2.5 text-xs font-semibold"
                     :class="statusBadgeClass"
                   >
+                    <span class="size-1.5 rounded-full bg-current opacity-80" aria-hidden="true"></span>
                     {{ appStore.statusText }}
                   </span>
-                  <button
-                    type="button"
-                    class="inline-flex size-9 items-center justify-center rounded-lg border border-[var(--color-border)] bg-white text-slate-600 shadow-sm transition hover:border-slate-300 hover:text-slate-950"
-                    title="刷新当前数据"
-                    @click="reloadCurrentRoute"
-                  >
-                    <RefreshCw class="size-4" aria-hidden="true" />
-                  </button>
                 </div>
               </div>
             </header>
@@ -114,7 +102,6 @@ import {
   History,
   LayoutDashboard,
   MessagesSquare,
-  RefreshCw,
   Settings
 } from "lucide-vue-next";
 import {
@@ -161,7 +148,7 @@ const pageDescription = computed(() => String(route.meta.description ?? "用量�
 const isFullWidthPage = computed(() => route.meta.contentWidth === "full");
 const routeViewKey = computed(() => `${route.fullPath}:${routeViewVersion.value}`);
 const statusBadgeClass = computed(() => {
-  if (appStore.statusTone === "success") return "border-blue-100 bg-blue-50 text-blue-700";
+  if (appStore.statusTone === "success") return "border-emerald-100 bg-emerald-50 text-emerald-700";
   if (appStore.statusTone === "warning") return "border-amber-100 bg-amber-50 text-amber-700";
   if (appStore.statusTone === "error") return "border-red-100 bg-red-50 text-red-700";
   if (appStore.statusTone === "info") return "border-sky-100 bg-sky-50 text-sky-700";
@@ -203,10 +190,6 @@ function handleMenuUpdate(key: string): void {
     routeRenderError.value = formatUnknownError(error);
     console.error("Route navigation failed", error);
   });
-}
-
-function reloadCurrentRoute(): void {
-  void queryClient.invalidateQueries();
 }
 
 function recoverRouteView(): void {

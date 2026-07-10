@@ -9,18 +9,24 @@
 
     <template v-else>
       <div class="settings-shell">
-        <div class="settings-page-toolbar">
-          <div>
-            <h2>设置</h2>
-            <span class="status-text">{{ status }}</span>
+        <div class="app-action-bar settings-page-toolbar">
+          <div class="settings-save-state">
+            <span :class="settingsStatusDotClass" aria-hidden="true"></span>
+            <strong>{{ status }}</strong>
           </div>
           <n-space align="center">
-            <n-button type="primary" :loading="busy" @click="emitSave">保存设置</n-button>
-            <n-button secondary :disabled="busy" @click="$emit('reset')">重置</n-button>
+            <n-button type="primary" :loading="busy" @click="emitSave">
+              <template #icon><n-icon :component="Save" /></template>
+              保存设置
+            </n-button>
+            <n-button secondary :disabled="busy" @click="$emit('reset')">
+              <template #icon><n-icon :component="RotateCcw" /></template>
+              重置
+            </n-button>
           </n-space>
         </div>
 
-        <n-card title="路径" :bordered="false" class="settings-card">
+        <n-card title="路径" :bordered="false" class="app-surface settings-card">
           <div class="settings-row-grid">
             <article class="settings-row settings-row--wide settings-row--textarea">
               <span class="settings-label">设置文件</span>
@@ -47,7 +53,7 @@
           </div>
         </n-card>
 
-        <n-card title="通用" :bordered="false" class="settings-card">
+        <n-card title="通用" :bordered="false" class="app-surface settings-card">
           <div class="settings-row-grid">
             <article class="settings-row">
               <span class="settings-label">语言</span>
@@ -70,7 +76,7 @@
           </div>
         </n-card>
 
-        <n-card title="采集计划" :bordered="false" class="settings-card">
+        <n-card title="采集计划" :bordered="false" class="app-surface settings-card">
           <template #header-extra>
             <n-space>
               <n-button size="small" type="primary" :loading="schedulerBusy" @click="$emit('startScheduler')">启动</n-button>
@@ -103,7 +109,7 @@
           <scheduler-status :status="schedulerStatus" :run-result="schedulerRunResult" />
         </n-card>
 
-        <n-card title="订阅计划" :bordered="false" class="settings-card">
+        <n-card title="订阅计划" :bordered="false" class="app-surface settings-card">
           <template #header-extra>
             <n-button size="small" secondary @click="openSubscriptionPasteDialog">网页导入</n-button>
           </template>
@@ -136,7 +142,7 @@
           </div>
         </n-card>
 
-        <n-card title="提醒与估算" :bordered="false" class="settings-card">
+        <n-card title="提醒与估算" :bordered="false" class="app-surface settings-card">
           <div class="settings-row-grid">
             <article class="settings-row">
               <span class="settings-label">周额度估算</span>
@@ -183,7 +189,7 @@
           </div>
         </n-card>
 
-        <n-card title="数据与路径" :bordered="false" class="settings-card">
+        <n-card title="数据与路径" :bordered="false" class="app-surface settings-card">
           <div class="settings-row-grid">
             <article class="settings-row">
               <span class="settings-label">保留天数</span>
@@ -212,7 +218,7 @@
           </div>
         </n-card>
 
-        <n-card title="高级信息" :bordered="false" class="settings-card">
+        <n-card title="高级信息" :bordered="false" class="app-surface settings-card">
           <n-collapse>
             <n-collapse-item title="诊断信息" name="diagnostics">
               <settings-diagnostics
@@ -330,6 +336,7 @@
 
 <script setup lang="ts">
 import { computed, defineComponent, h, ref, watch, type PropType } from "vue";
+import { RotateCcw, Save } from "lucide-vue-next";
 import {
   NAlert,
   NButton,
@@ -340,6 +347,7 @@ import {
   NEmpty,
   NInput,
   NInputNumber,
+  NIcon,
   NModal,
   NSelect,
   NSpace,
@@ -384,6 +392,14 @@ const emit = defineEmits<{
   stopScheduler: [];
   runScheduler: [];
 }>();
+
+const settingsStatusDotClass = computed(() => {
+  const normalized = props.status.toLowerCase();
+  if (normalized.includes("诊断失败")) return "settings-status-dot--warning";
+  if (normalized.includes("失败") || normalized.includes("异常")) return "settings-status-dot--error";
+  if (normalized.includes("正在")) return "settings-status-dot--info";
+  return "settings-status-dot--success";
+});
 
 const draft = ref<AppSettings | null>(null);
 const subscriptionPasteModalVisible = ref(false);
@@ -703,18 +719,42 @@ function statusLine(label: string, value: string, detail: string) {
   min-width: 0;
 }
 
-.settings-page-toolbar h2 {
-  color: #111827;
-  font-size: 1rem;
-  line-height: 1.2;
-  margin: 0 0 2px;
+.settings-save-state {
+  align-items: center;
+  color: #697586;
+  display: inline-flex;
+  font-size: 0.82rem;
+  gap: 7px;
+  min-width: 0;
+}
+
+.settings-save-state > span {
+  border-radius: 999px;
+  height: 7px;
+  width: 7px;
+}
+
+.settings-status-dot--success {
+  background: var(--color-success);
+}
+
+.settings-status-dot--info {
+  background: var(--color-primary);
+}
+
+.settings-status-dot--warning {
+  background: var(--color-warning);
+}
+
+.settings-status-dot--error {
+  background: var(--color-danger);
+}
+
+.settings-save-state strong {
+  font-weight: 600;
 }
 
 .settings-card {
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid #d8dee8;
-  border-radius: 8px;
-  box-shadow: 0 6px 18px rgba(31, 44, 71, 0.05);
   width: 100%;
 }
 
@@ -800,11 +840,6 @@ function statusLine(label: string, value: string, detail: string) {
 
 .full-width-control {
   width: 100%;
-}
-
-.status-text {
-  color: #697586;
-  font-size: 0.84rem;
 }
 
 .subscription-import-stack {

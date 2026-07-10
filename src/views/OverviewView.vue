@@ -1,6 +1,6 @@
 <template>
   <div class="grid gap-4">
-    <section class="rounded-lg border border-[var(--color-border)] bg-white p-4 shadow-sm">
+    <section class="app-surface p-4">
       <header class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-start">
         <div class="min-w-0">
           <strong class="block text-sm font-semibold text-slate-950">实时用量</strong>
@@ -816,13 +816,13 @@ function endpointDisplayTone(endpoint: DashboardResult["usage"]): EndpointTone {
 function endpointToneDotClass(tone: EndpointTone): string {
   if (tone === "error") return "bg-red-500";
   if (tone === "warning") return "bg-amber-500";
-  return "bg-blue-500";
+  return "bg-emerald-500";
 }
 
 function endpointToneBadgeClass(tone: EndpointTone): string {
   if (tone === "error") return "bg-red-100 text-red-700";
   if (tone === "warning") return "bg-amber-100 text-amber-700";
-  return "bg-blue-100 text-blue-700";
+  return "bg-emerald-100 text-emerald-700";
 }
 
 function endpointTooltipLabel(endpoint: EndpointSummary): string {

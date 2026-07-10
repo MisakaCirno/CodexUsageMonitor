@@ -1,11 +1,7 @@
 <template>
   <div class="history-page">
-    <n-card :bordered="false" class="history-toolbar">
-      <div class="toolbar-row">
-        <div>
-          <strong>采集历史</strong>
-          <p>{{ toolbarDescription }}</p>
-        </div>
+    <page-toolbar eyebrow="采集概况" :summary="toolbarDescription">
+      <template #actions>
         <n-space>
           <n-button secondary :loading="historyBusy" @click="refreshHistory">
             <template #icon><n-icon :component="RefreshCw" /></template>
@@ -20,8 +16,8 @@
             批量重解析
           </n-button>
         </n-space>
-      </div>
-    </n-card>
+      </template>
+    </page-toolbar>
 
     <n-alert v-if="pageError" type="error" :show-icon="false" class="history-error">
       <template #header>历史读取失败</template>
@@ -311,6 +307,7 @@ import {
   formatWindowSeconds
 } from "../formatters";
 import { useAppStore } from "../stores/app";
+import PageToolbar from "../vue/layout/PageToolbar.vue";
 import type {
   CollectionRunRecord,
   DailyClientRowRecord,
@@ -985,33 +982,17 @@ function tableScroll(children: VNode[]) {
   overflow: hidden;
 }
 
-.history-toolbar,
-.history-error,
-.surface-card {
-  border: 1px solid rgba(152, 162, 179, 0.28);
+.history-error {
+  border: 1px solid var(--color-border);
   min-width: 0;
 }
 
-.history-toolbar,
 .history-error {
   flex: 0 0 auto;
 }
 
-.toolbar-row {
-  align-items: center;
-  display: flex;
-  gap: 16px;
-  justify-content: space-between;
-}
-
-.history-toolbar strong {
-  display: block;
-  font-size: 0.98rem;
-}
-
-.history-toolbar p {
-  color: #667085;
-  margin-top: 3px;
+.surface-card {
+  min-width: 0;
 }
 
 .history-workbench {
@@ -1535,7 +1516,6 @@ function tableScroll(children: VNode[]) {
 }
 
 @media (max-width: 760px) {
-  .toolbar-row,
   .section-title {
     align-items: flex-start;
     flex-direction: column;
