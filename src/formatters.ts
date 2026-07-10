@@ -12,6 +12,8 @@ export function clampPercent(value: number | null | undefined): number | null {
 export function formatWindowLabel(seconds: number | null, fallback: string): string {
   if (seconds === 18_000) return "5 小时窗口";
   if (seconds === 604_800) return "每周窗口";
+  if (seconds && seconds % 86_400 === 0) return `${seconds / 86_400} 天窗口`;
+  if (seconds && seconds % 3_600 === 0) return `${seconds / 3_600} 小时窗口`;
   return fallback;
 }
 

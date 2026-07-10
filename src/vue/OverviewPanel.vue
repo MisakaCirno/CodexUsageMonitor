@@ -9,6 +9,15 @@
       {{ guidance.message }}
     </n-alert>
 
+    <n-alert
+      v-if="usageAccessState"
+      :type="usageAccessState.type"
+      :title="usageAccessState.title"
+      :show-icon="false"
+    >
+      {{ usageAccessState.message }}
+    </n-alert>
+
     <section class="grid gap-3">
       <section-header
         title="当前额度"
@@ -310,6 +319,7 @@ import {
   formatCurrency,
   formatDateTime,
   formatDurationSeconds,
+  formatFullDateTime,
   formatNullablePercent,
   formatWindowLabel,
   formatWindowSeconds
@@ -342,6 +352,12 @@ type SubscriptionBanner = {
   remainingLabel: string;
   dateLabel: string;
   tone: Tone;
+};
+
+type UsageAccessState = {
+  type: "warning" | "error";
+  title: string;
+  message: string;
 };
 
 type ConsumptionRow = {
@@ -449,6 +465,39 @@ const guidance = computed(() => {
   return null;
 });
 
+const usageAccessState = computed<UsageAccessState | null>(() => {
+  const result = props.result;
+  const parsed = result?.usage.parsedResponse;
+  if (!result || !result.usage.ok || !parsed || parsed.kind !== "wham_usage") return null;
+
+  const planType = parsed.access.planType?.trim().toLowerCase() ?? null;
+  const blocked = parsed.access.allowed === false || parsed.access.limitReached === true;
+  const window = parsed.windows.find((item) => item.windowKey === "primary") ?? parsed.windows[0];
+  const windowLabel = window ? formatWindowLabel(window.limitWindowSeconds, "当前额度窗口") : "当前额度窗口";
+  const resetLabel = window?.resetAtMs ? formatFullDateTime(window.resetAtMs) : null;
+
+  if (blocked) {
+    const planLabel = planType === "free" ? "免费额度" : "Codex 额度";
+    return {
+      type: "error",
+      title: `${planLabel}已用尽`,
+      message: resetLabel
+        ? `实时接口报告当前请求已被额度限制，${windowLabel}预计于 ${resetLabel} 重置。`
+        : `实时接口报告当前请求已被额度限制，${windowLabel}暂时不可用。`
+    };
+  }
+
+  if (planType === "free") {
+    return {
+      type: "warning",
+      title: "Codex 当前使用免费额度",
+      message: `实时接口报告套餐为 Free，当前仅提供 ${windowLabel}；付费套餐的 5 小时和 7 天额度窗口暂不可用。`
+    };
+  }
+
+  return null;
+});
+
 const quotaWindows = computed<QuotaWindowDisplay[]>(() => orderedQuotaWindows(quotaWindowsFromParsed(props.result?.usage.parsedResponse ?? null))
   .map((window) => {
     const remaining = quotaRemainingPercent(window);
@@ -471,24 +520,14 @@ const subscriptionBanner = computed<SubscriptionBanner | null>(() => {
   const subscription = props.result?.manualSubscription;
   if (!subscription) return null;
 
-  const daysUntilDate = daysUntilDateString(subscription.renewalOrExpirationDate);
-  const remainingLabel = daysUntilDate === null
-    ? subscription.statusLabel
-    : daysUntilDate < 0
-      ? "已过期"
-      : `剩余 ${formatDurationDays(daysUntilDate)}`;
-  const tone = daysUntilDate !== null && daysUntilDate < 0
-    ? "error"
-    : subscription.status === "ends" || subscription.status === "expires" || (daysUntilDate !== null && daysUntilDate <= 3)
-      ? "warning"
-      : subscription.status === "unknown"
-        ? "neutral"
-        : "ok";
+  const expiryMs = subscription.renewalOrExpirationAtMs ?? subscription.renewalOrExpirationDateMs;
+  const remaining = subscriptionRemaining(expiryMs, subscription.renewalOrExpirationDate);
+  const tone = subscriptionTone(subscription.status, remaining);
 
   return {
     plan: subscription.chatgptPlan,
-    remainingLabel,
-    dateLabel: `${subscription.renewalOrExpirationDate} ${subscription.statusLabel}`,
+    remainingLabel: remaining.label ?? subscription.statusLabel,
+    dateLabel: `${subscriptionDateLabel(subscription.renewalOrExpirationDate, subscription.renewalOrExpirationAtMs)} ${subscription.statusLabel}`,
     tone
   };
 });
@@ -720,8 +759,11 @@ function quotaTone(remaining: number | null): Tone {
 }
 
 function quotaShortLabel(window: QuotaWindow): string {
-  if (window.key === "primary" || window.windowSeconds === 18_000) return "5h";
-  if (window.key === "secondary" || window.windowSeconds === 604_800) return "7d";
+  if (window.windowSeconds === 18_000) return "5h";
+  if (window.windowSeconds === 604_800) return "7d";
+  if (window.windowSeconds) return formatWindowSeconds(window.windowSeconds);
+  if (window.key === "primary") return "主窗口";
+  if (window.key === "secondary") return "次窗口";
   return "API";
 }
 
@@ -844,6 +886,42 @@ function resetCreditRemainingLabel(expiresAtMs: number | null, status: string): 
   if (remainingSeconds <= 0) return "已过期";
   if (remainingSeconds < 60) return "剩余不足 1 分钟";
   return `剩余 ${formatDurationSeconds(remainingSeconds)}`;
+}
+
+function subscriptionRemaining(expiryMs: number | null, fallbackDate: string): { label: string | null; daysUntil: number | null } {
+  if (expiryMs && Number.isFinite(expiryMs)) {
+    const remainingSeconds = Math.ceil((expiryMs - Date.now()) / 1000);
+    return {
+      label: remainingSeconds <= 0
+        ? "已过期"
+        : remainingSeconds < 60
+          ? "剩余不足 1 分钟"
+          : `剩余 ${formatDurationSeconds(remainingSeconds)}`,
+      daysUntil: remainingSeconds / 86_400
+    };
+  }
+
+  const daysUntil = daysUntilDateString(fallbackDate);
+  return {
+    label: daysUntil === null
+      ? null
+      : daysUntil < 0
+        ? "已过期"
+        : `剩余 ${formatDurationDays(daysUntil)}`,
+    daysUntil
+  };
+}
+
+function subscriptionTone(status: string, remaining: { label: string | null; daysUntil: number | null }): Tone {
+  if (remaining.daysUntil !== null && remaining.daysUntil < 0) return "error";
+  if (status === "ends" || status === "expires" || (remaining.daysUntil !== null && remaining.daysUntil <= 3)) return "warning";
+  if (status === "unknown") return "neutral";
+  return "ok";
+}
+
+function subscriptionDateLabel(date: string, preciseMs: number | null): string {
+  if (preciseMs && Number.isFinite(preciseMs)) return formatFullDateTime(preciseMs);
+  return date;
 }
 
 function daysUntilDateString(date: string): number | null {

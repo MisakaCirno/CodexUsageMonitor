@@ -672,6 +672,15 @@ function formatDuration(durationMs: number): string {
   return formatDurationSeconds(Math.round(durationMs / 1000));
 }
 
+function usageWindowName(windowKey: string, windowSeconds: number | null): string {
+  if (windowSeconds === 18_000) return "5小时";
+  if (windowSeconds === 604_800) return "7天";
+  if (windowSeconds) return formatWindowSeconds(windowSeconds);
+  if (windowKey === "primary") return "主窗口";
+  if (windowKey === "secondary") return "次窗口";
+  return windowKey;
+}
+
 function sampleSummary(sample: EndpointSampleRecord): string {
   if (!sample.ok) return sample.error ?? "请求失败，未写入可解析响应。";
 
@@ -679,9 +688,18 @@ function sampleSummary(sample: EndpointSampleRecord): string {
   if (sample.endpointKey === "wham_usage") {
     const primary = objectField(objectField(raw, "rate_limit"), "primary_window");
     const secondary = objectField(objectField(raw, "rate_limit"), "secondary_window");
-    const primaryUsed = nullableNumberField(primary, "used_percent");
-    const secondaryUsed = nullableNumberField(secondary, "used_percent");
-    return `5小时 ${formatNullablePercent(primaryUsed)} · 7天 ${formatNullablePercent(secondaryUsed)}`;
+    const windows = [
+      { key: "primary", value: primary },
+      { key: "secondary", value: secondary }
+    ].filter((window) => Object.keys(window.value).length > 0);
+    const summary = windows.map((window) => {
+      const seconds = nullableNumberField(window.value, "limit_window_seconds");
+      const used = nullableNumberField(window.value, "used_percent");
+      return `${usageWindowName(window.key, seconds)} ${formatNullablePercent(used)}`;
+    });
+    const planType = stringField(raw, "plan_type");
+    if (planType) summary.unshift(planType === "free" ? "Free" : planType);
+    return summary.length ? summary.join(" · ") : "没有返回额度窗口";
   }
 
   if (sample.endpointKey === "daily_workspace_usage") {
@@ -729,7 +747,7 @@ function buildSummaryMetrics(
 
   if (usageWindows.length) {
     return usageWindows.map((row) => ({
-      label: row.windowKey === "primary" ? "5小时额度" : row.windowKey === "secondary" ? "7天额度" : row.windowKey,
+      label: `${usageWindowName(row.windowKey, row.limitWindowSeconds)}额度`,
       value: formatNullablePercent(row.usedPercent),
       detail: `${formatWindowSeconds(row.limitWindowSeconds)} · reset ${formatDateTime(row.resetAtMs)}`
     }));
@@ -856,7 +874,7 @@ const UsageWindowTable = defineComponent({
       h(NTable, { size: "small", singleLine: false }, () => [
         h("thead", [h("tr", ["窗口", "已用", "周期", "重置时间", "倒计时"].map((title) => h("th", title)))]),
         h("tbody", props.rows.map((row) => h("tr", [
-          h("td", row.windowKey === "primary" ? "5小时" : row.windowKey === "secondary" ? "7天" : row.windowKey),
+          h("td", usageWindowName(row.windowKey, row.limitWindowSeconds)),
           h("td", formatNullablePercent(row.usedPercent)),
           h("td", formatWindowSeconds(row.limitWindowSeconds)),
           h("td", formatDateTime(row.resetAtMs)),

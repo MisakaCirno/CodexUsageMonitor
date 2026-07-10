@@ -72,6 +72,7 @@ pub struct ManualSubscriptionSettings {
     pub raw_text: String,
     pub chatgpt_plan: String,
     pub renewal_or_expiration_date: String,
+    pub renewal_or_expiration_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -272,6 +273,7 @@ fn settings_state_from_settings(
             &settings.manual_subscription.raw_text,
             &settings.manual_subscription.chatgpt_plan,
             &settings.manual_subscription.renewal_or_expiration_date,
+            settings.manual_subscription.renewal_or_expiration_at_ms,
         ),
         settings,
         settings_path: settings_path.display().to_string(),
@@ -291,10 +293,12 @@ fn normalize_settings(mut settings: AppSettings) -> AppSettings {
         settings.manual_subscription.raw_text,
         settings.manual_subscription.chatgpt_plan,
         settings.manual_subscription.renewal_or_expiration_date,
+        settings.manual_subscription.renewal_or_expiration_at_ms,
     ) = subscription::normalized_subscription_fields(
         settings.manual_subscription.raw_text,
         settings.manual_subscription.chatgpt_plan,
         settings.manual_subscription.renewal_or_expiration_date,
+        settings.manual_subscription.renewal_or_expiration_at_ms,
     );
     settings.auto_refresh_interval_minutes =
         settings.auto_refresh_interval_minutes.clamp(1, 24 * 60);

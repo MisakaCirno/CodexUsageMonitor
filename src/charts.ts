@@ -605,16 +605,31 @@ export function quotaWindowCombinedChartOption(
 
 export function quotaWindowCombinedChartRows(
   primaryRows: UsageWindowChartRow[],
-  secondaryRows: UsageWindowChartRow[]
+  secondaryRows: UsageWindowChartRow[],
+  domainOverride?: TimeDomain
 ): QuotaWindowCombinedChartRows {
   const secondaryDrawable = drawableUsageWindowRows(secondaryRows);
   const primaryDrawable = drawableUsageWindowRows(primaryRows);
-  const domain = currentQuotaWindowDomain(primaryDrawable, secondaryDrawable) ?? fallbackQuotaWindowDomain();
+  const domain = domainOverride
+    ? normalizedTimeDomain(domainOverride)
+    : currentQuotaWindowDomain(primaryDrawable, secondaryDrawable) ?? fallbackQuotaWindowDomain();
 
   return {
     domain,
     primaryRows: rowsInsideDomain(primaryDrawable, domain),
     secondaryRows: rowsInsideDomain(secondaryDrawable, domain)
+  };
+}
+
+function normalizedTimeDomain(domain: TimeDomain): TimeDomain {
+  const min = Math.min(domain.min, domain.max);
+  const max = Math.max(domain.min, domain.max);
+
+  return {
+    min,
+    max,
+    startValue: Math.min(max, Math.max(min, domain.startValue)),
+    endValue: Math.min(max, Math.max(min, domain.endValue))
   };
 }
 

@@ -104,6 +104,7 @@ pub fn run() {
             get_settings,
             save_settings,
             reset_settings,
+            parse_subscription_import,
             reproject_snapshot,
             reproject_all_snapshots,
             list_snapshots,
@@ -220,6 +221,11 @@ fn reset_settings(
     )?;
     tray::refresh_status(&app);
     Ok(settings_state)
+}
+
+#[tauri::command]
+fn parse_subscription_import(raw_text: String) -> subscription::SubscriptionImportPreview {
+    subscription::parse_subscription_import(&raw_text)
 }
 
 fn save_settings_with_external_side_effects(
@@ -880,6 +886,7 @@ fn finalize_dashboard(
             &app_settings.manual_subscription.raw_text,
             &app_settings.manual_subscription.chatgpt_plan,
             &app_settings.manual_subscription.renewal_or_expiration_date,
+            app_settings.manual_subscription.renewal_or_expiration_at_ms,
         ),
         derived_metrics,
         snapshot: None,

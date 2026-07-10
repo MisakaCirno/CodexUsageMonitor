@@ -21,6 +21,7 @@ import type {
   SnapshotDetail,
   SnapshotSummary,
   StorageMaintenanceStatus,
+  SubscriptionImportPreview,
   UsageReport,
   UsageReportExportFormat,
   UsageTrends
@@ -104,6 +105,10 @@ export function saveSettings(appSettings: AppSettings): Promise<SettingsState> {
 
 export function resetSettings(): Promise<SettingsState> {
   return invoke<SettingsState>("reset_settings");
+}
+
+export function parseSubscriptionImport(rawText: string): Promise<SubscriptionImportPreview> {
+  return invoke<SubscriptionImportPreview>("parse_subscription_import", { rawText });
 }
 
 export function getSchedulerStatus(): Promise<SchedulerStatus> {

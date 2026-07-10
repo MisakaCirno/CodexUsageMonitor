@@ -25,7 +25,7 @@
               >
                 <span
                   class="size-2.5 rounded-full ring-2 ring-white"
-                  :class="endpoint.ok ? 'bg-blue-500' : 'bg-red-500'"
+                  :class="endpointToneDotClass(endpoint.tone)"
                 ></span>
               </span>
             </template>
@@ -82,7 +82,7 @@
           :title="endpoint.detail"
         >
           <div class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
-            <span class="size-2 shrink-0 rounded-full" :class="endpoint.ok ? 'bg-blue-500' : 'bg-red-500'"></span>
+            <span class="size-2 shrink-0 rounded-full" :class="endpointToneDotClass(endpoint.tone)"></span>
             <div class="min-w-0">
               <strong class="block truncate font-semibold text-slate-800">{{ endpoint.key }}</strong>
               <span class="block truncate text-slate-500">{{ endpoint.purpose }}</span>
@@ -90,7 +90,7 @@
           </div>
           <span
             class="w-fit rounded-md px-1.5 py-0.5 font-semibold"
-            :class="endpoint.ok ? 'bg-blue-100 text-blue-700' : 'bg-red-100 text-red-700'"
+            :class="endpointToneBadgeClass(endpoint.tone)"
           >
             {{ endpoint.status }}
           </span>
@@ -148,6 +148,26 @@
                 <CalendarDays class="size-3.5" aria-hidden="true" />
                 <span>今天</span>
               </button>
+              <button
+                type="button"
+                class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+                :class="quotaHistoryChartPreset === 'current-seven-day' ? 'border-slate-300 bg-slate-100 text-slate-950' : 'border-slate-200 bg-white text-slate-600'"
+                title="回到当前 7 天额度窗口"
+                @click="fitQuotaChartToCurrentSevenDayWindow"
+              >
+                <CalendarRange class="size-3.5" aria-hidden="true" />
+                <span>当前 7 天</span>
+              </button>
+              <n-date-picker
+                v-model:value="quotaHistoryRangePickerValue"
+                type="datetimerange"
+                class="w-full sm:w-[310px]"
+                size="small"
+                format="yyyy/MM/dd HH:mm"
+                :clearable="false"
+                :actions="['confirm']"
+                aria-label="额度变化显示范围"
+              />
             </div>
             <div class="flex flex-wrap items-center justify-end gap-2 text-xs text-slate-600">
               <div class="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-white p-0.5 font-medium" aria-label="额度图表指标">
@@ -218,8 +238,8 @@
 <script setup lang="ts">
 import { computed, ref, watchEffect } from "vue";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/vue-query";
-import { CalendarDays, ChevronDown, Focus, RefreshCw } from "lucide-vue-next";
-import { NAlert, NTooltip } from "naive-ui";
+import { CalendarDays, CalendarRange, ChevronDown, Focus, RefreshCw } from "lucide-vue-next";
+import { NAlert, NDatePicker, NTooltip } from "naive-ui";
 import * as backend from "../backend";
 import {
   quotaWindowCombinedChartDomain,
@@ -236,10 +256,11 @@ import OverviewPanel from "../vue/OverviewPanel.vue";
 import { usePersistentBoolean } from "../vue/persistentUiState";
 import { formatDateTime, formatError } from "../formatters";
 import { useAppStore } from "../stores/app";
-import type { AppSettings, DashboardResult, ReportUsageWindow, SettingsState, UsageReport } from "../types";
+import type { AppSettings, DashboardResult, ParsedUsageAccess, ReportUsageWindow, SettingsState, UsageReport } from "../types";
 
 const QUOTA_HISTORY_SEED_LIMIT = 1_000;
 const QUOTA_HISTORY_WINDOW_LIMIT = 50_000;
+const SEVEN_DAY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 type UsageWindowHistoryRange = {
   fromMs: number;
@@ -254,6 +275,7 @@ type UsageReportDateRange = {
 type EndpointSummary = {
   key: string;
   ok: boolean;
+  tone: EndpointTone;
   status: string;
   purpose: string;
   durationLabel: string;
@@ -261,7 +283,9 @@ type EndpointSummary = {
   detail: string;
 };
 
-type QuotaHistoryChartFocus = "current-window" | "today";
+type EndpointTone = "ok" | "warning" | "error";
+
+type QuotaHistoryChartFocus = "current-window" | "current-seven-day" | "today" | "custom-range";
 type DataZoomRange = {
   startValue: number;
   endValue: number;
@@ -273,6 +297,7 @@ const endpointListCollapsed = usePersistentBoolean("codex-usage-monitor:overview
 const quotaHistoryChartFocus = ref<QuotaHistoryChartFocus>("current-window");
 const quotaHistoryChartPreset = ref<QuotaHistoryChartFocus | null>("current-window");
 const quotaHistoryChartResetRevision = ref(0);
+const customQuotaHistoryRange = ref<UsageWindowHistoryRange | null>(null);
 const quotaHistoryValueMode = ref<QuotaWindowChartValueMode>("remaining");
 const showPrimaryQuotaPoints = ref(true);
 const showSecondaryQuotaPoints = ref(true);
@@ -304,18 +329,34 @@ const quotaHistorySeedQuery = useQuery<ReportUsageWindow[]>({
   queryFn: () => backend.getUsageWindowHistory({ limit: QUOTA_HISTORY_SEED_LIMIT })
 });
 
-const quotaHistoryRange = computed(() => usageWindowHistoryRange(quotaHistorySeedQuery.data.value ?? []));
+const currentQuotaHistoryRange = computed(() => usageWindowHistoryRange(quotaHistorySeedQuery.data.value ?? []));
+const quotaHistoryRequestRange = computed(() => customQuotaHistoryRange.value ?? currentQuotaHistoryRange.value);
+const quotaHistoryRangePickerValue = computed<[number, number] | null>({
+  get: () => {
+    const range = quotaHistoryRequestRange.value;
+    return range ? [range.fromMs, range.toMs] as [number, number] : null;
+  },
+  set: (value: [number, number] | null) => {
+    if (!value) return;
+    const [fromMs, toMs] = value;
+    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) return;
+    customQuotaHistoryRange.value = { fromMs, toMs };
+    quotaHistoryChartFocus.value = "custom-range";
+    quotaHistoryChartPreset.value = null;
+    quotaHistoryChartResetRevision.value += 1;
+  }
+});
 
 const quotaHistoryQuery = useQuery<ReportUsageWindow[]>({
   queryKey: computed(() => [
     "overview",
     "quota-window-history",
     "window",
-    quotaHistoryRange.value?.fromMs ?? null,
-    quotaHistoryRange.value?.toMs ?? null
+    quotaHistoryRequestRange.value?.fromMs ?? null,
+    quotaHistoryRequestRange.value?.toMs ?? null
   ]),
   queryFn: () => {
-    const range = quotaHistoryRange.value;
+    const range = quotaHistoryRequestRange.value;
     if (!range) return [];
     return backend.getUsageWindowHistory({
       limit: QUOTA_HISTORY_WINDOW_LIMIT,
@@ -323,7 +364,7 @@ const quotaHistoryQuery = useQuery<ReportUsageWindow[]>({
       toMs: range.toMs
     });
   },
-  enabled: computed(() => Boolean(quotaHistoryRange.value))
+  enabled: computed(() => Boolean(quotaHistoryRequestRange.value))
 });
 
 const sevenDayUsageRange = computed(() => currentSevenDayQuotaDateRange(result.value) ?? recentDateRange(7));
@@ -372,15 +413,19 @@ const subscriptionUsageReportQuery = useQuery<UsageReport>({
 const endpointSummaries = computed<EndpointSummary[]>(() => {
   const dashboard = result.value;
   if (!dashboard) return [];
-  return [dashboard.usage, dashboard.dailyWorkspace, dashboard.resetCredits].map((endpoint) => ({
-    key: endpoint.key,
-    ok: endpoint.ok,
-    status: endpointStatusLabel(endpoint),
-    purpose: endpoint.purpose || endpoint.endpoint,
-    durationLabel: endpointDurationLabel(endpoint),
-    parserLabel: endpointParserLabel(endpoint),
-    detail: endpointDetail(endpoint)
-  }));
+  return [dashboard.usage, dashboard.dailyWorkspace, dashboard.resetCredits].map((endpoint) => {
+    const tone = endpointDisplayTone(endpoint);
+    return {
+      key: endpoint.key,
+      ok: tone === "ok",
+      tone,
+      status: endpointStatusLabel(endpoint),
+      purpose: endpoint.purpose || endpoint.endpoint,
+      durationLabel: endpointDurationLabel(endpoint),
+      parserLabel: endpointParserLabel(endpoint),
+      detail: endpointDetail(endpoint)
+    };
+  });
 });
 const endpointListToggleLabel = computed(() => endpointListCollapsed.value ? "展开接口列表" : "折叠接口列表");
 const endpointStatusSummaryLabel = computed(() => {
@@ -418,7 +463,10 @@ const priceSettingsStatus = computed(() => {
   return settingsState.value ? "已加载" : "未加载";
 });
 const quotaHistoryRows = computed(() => quotaHistoryQuery.data.value ?? quotaHistorySeedQuery.data.value ?? []);
-const quotaHistoryChartRows = computed(() => usageWindowChartRows(quotaHistoryRows.value));
+const quotaHistoryChartRows = computed(() => usageWindowChartRows(
+  quotaHistoryRows.value,
+  customQuotaHistoryRange.value
+));
 const quotaHistoryFocusedChartRows = computed(() => quotaHistoryChartRows.value
   ? focusQuotaHistoryChartRows(quotaHistoryChartRows.value, quotaHistoryChartFocus.value)
   : null);
@@ -494,14 +542,23 @@ function savePriceSettings(settings: AppSettings): void {
 }
 
 function fitQuotaChartToCurrentWindow(): void {
+  customQuotaHistoryRange.value = null;
   quotaHistoryChartFocus.value = "current-window";
   quotaHistoryChartPreset.value = "current-window";
   quotaHistoryChartResetRevision.value += 1;
 }
 
 function fitQuotaChartToToday(): void {
+  customQuotaHistoryRange.value = null;
   quotaHistoryChartFocus.value = "today";
   quotaHistoryChartPreset.value = "today";
+  quotaHistoryChartResetRevision.value += 1;
+}
+
+function fitQuotaChartToCurrentSevenDayWindow(): void {
+  customQuotaHistoryRange.value = null;
+  quotaHistoryChartFocus.value = "current-seven-day";
+  quotaHistoryChartPreset.value = "current-seven-day";
   quotaHistoryChartResetRevision.value += 1;
 }
 
@@ -527,13 +584,24 @@ function usageWindowDomain(rows: ReportUsageWindow[]): TimeDomain | null {
   return quotaWindowCombinedChartDomain(primaryRows, secondaryRows);
 }
 
-function usageWindowChartRows(rows: ReportUsageWindow[]): QuotaWindowCombinedChartRows | null {
+function usageWindowChartRows(
+  rows: ReportUsageWindow[],
+  selectedRange: UsageWindowHistoryRange | null
+): QuotaWindowCombinedChartRows | null {
   const primaryRows = filterUsageWindowHistory(rows, "primary", 18_000);
   const secondaryRows = filterUsageWindowHistory(rows, "secondary", 604_800);
 
   if (!primaryRows.length && !secondaryRows.length) return null;
 
-  const chartRows = quotaWindowCombinedChartRows(primaryRows, secondaryRows);
+  const selectedDomain: TimeDomain | undefined = selectedRange
+    ? {
+        min: selectedRange.fromMs,
+        max: selectedRange.toMs,
+        startValue: selectedRange.fromMs,
+        endValue: selectedRange.toMs
+      }
+    : undefined;
+  const chartRows = quotaWindowCombinedChartRows(primaryRows, secondaryRows, selectedDomain);
   if (!chartRows.primaryRows.length && !chartRows.secondaryRows.length) return null;
 
   return chartRows;
@@ -616,6 +684,31 @@ function focusQuotaHistoryChartRows(
 ): QuotaWindowCombinedChartRows {
   if (focus === "current-window") return rows;
 
+  if (focus === "current-seven-day") {
+    const sevenDayRange = currentSevenDayDomainRange(rows);
+    if (!sevenDayRange) return rows;
+
+    return {
+      ...rows,
+      domain: {
+        ...rows.domain,
+        startValue: sevenDayRange.fromMs,
+        endValue: sevenDayRange.toMs
+      }
+    };
+  }
+
+  if (focus === "custom-range") {
+    return {
+      ...rows,
+      domain: {
+        ...rows.domain,
+        startValue: rows.domain.min,
+        endValue: rows.domain.max
+      }
+    };
+  }
+
   const todayRange = todayDomainRange(rows.domain);
   if (!todayRange) return rows;
 
@@ -627,6 +720,26 @@ function focusQuotaHistoryChartRows(
       endValue: todayRange.toMs
     }
   };
+}
+
+function currentSevenDayDomainRange(rows: QuotaWindowCombinedChartRows): UsageWindowHistoryRange | null {
+  const latest = rows.secondaryRows.reduce<UsageWindowChartRow | null>((current, row) => {
+    if (!current || row.sourceCollectedAtMs > current.sourceCollectedAtMs) return row;
+    return current;
+  }, null);
+  if (!latest) return null;
+
+  const windowMs = latest.limitWindowSeconds && latest.limitWindowSeconds > 0
+    ? latest.limitWindowSeconds * 1000
+    : SEVEN_DAY_WINDOW_MS;
+  const resetAtMs = latest.resetAtMs && latest.resetAtMs > latest.sourceCollectedAtMs
+    ? latest.resetAtMs
+    : latest.sourceCollectedAtMs + windowMs;
+  const fromMs = Math.max(rows.domain.min, resetAtMs - windowMs);
+  const toMs = Math.min(rows.domain.max, resetAtMs);
+
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) return null;
+  return { fromMs, toMs };
 }
 
 function todayDomainRange(domain: TimeDomain): UsageWindowHistoryRange | null {
@@ -646,7 +759,9 @@ function filterUsageWindowHistory(
   limitWindowSeconds: number
 ): UsageWindowChartRow[] {
   return rows
-    .filter((row) => row.windowKey === windowKey || row.limitWindowSeconds === limitWindowSeconds)
+    .filter((row) => row.limitWindowSeconds === null
+      ? row.windowKey === windowKey
+      : row.limitWindowSeconds === limitWindowSeconds)
     .sort((left, right) => left.sourceCollectedAtMs - right.sourceCollectedAtMs || left.sourceSnapshotId.localeCompare(right.sourceSnapshotId));
 }
 
@@ -656,6 +771,9 @@ function endpointParserLabel(endpoint: DashboardResult["usage"]): string {
 }
 
 function endpointStatusLabel(endpoint: DashboardResult["usage"]): string {
+  const access = endpointUsageAccess(endpoint);
+  if (access?.allowed === false || access?.limitReached === true) return "额度用尽";
+  if (access?.planType?.trim().toLowerCase() === "free") return "免费额度";
   if (endpoint.source === "cache") return "缓存";
   if (endpoint.source === "empty") return endpoint.ok ? "OK" : "未请求";
   return endpoint.ok ? String(endpoint.status ?? "OK") : String(endpoint.status ?? "ERR");
@@ -668,12 +786,43 @@ function endpointDurationLabel(endpoint: DashboardResult["usage"]): string {
 }
 
 function endpointDetail(endpoint: DashboardResult["usage"]): string {
+  const access = endpointUsageAccess(endpoint);
+  const accessDetail = access?.allowed === false || access?.limitReached === true
+    ? " · 当前额度已用尽"
+    : access?.planType?.trim().toLowerCase() === "free"
+      ? " · 当前套餐为 Free"
+      : "";
   if (!endpoint.ok) return endpoint.error ?? "请求失败";
   if (endpoint.source === "cache") {
     const cachedAt = endpoint.cachedAtMs ? formatDateTime(endpoint.cachedAtMs) : "未知时间";
-    return `缓存于 ${cachedAt} · ${endpoint.method} ${endpoint.endpoint}`;
+    return `缓存于 ${cachedAt} · ${endpoint.method} ${endpoint.endpoint}${accessDetail}`;
   }
-  return `${endpoint.method} ${endpoint.endpoint}`;
+  return `${endpoint.method} ${endpoint.endpoint}${accessDetail}`;
+}
+
+function endpointUsageAccess(endpoint: DashboardResult["usage"]): ParsedUsageAccess | null {
+  const parsed = endpoint.parsedResponse;
+  return parsed?.kind === "wham_usage" ? parsed.access : null;
+}
+
+function endpointDisplayTone(endpoint: DashboardResult["usage"]): EndpointTone {
+  if (!endpoint.ok) return "error";
+  const access = endpointUsageAccess(endpoint);
+  if (access?.allowed === false || access?.limitReached === true) return "error";
+  if (access?.planType?.trim().toLowerCase() === "free") return "warning";
+  return "ok";
+}
+
+function endpointToneDotClass(tone: EndpointTone): string {
+  if (tone === "error") return "bg-red-500";
+  if (tone === "warning") return "bg-amber-500";
+  return "bg-blue-500";
+}
+
+function endpointToneBadgeClass(tone: EndpointTone): string {
+  if (tone === "error") return "bg-red-100 text-red-700";
+  if (tone === "warning") return "bg-amber-100 text-amber-700";
+  return "bg-blue-100 text-blue-700";
 }
 
 function endpointTooltipLabel(endpoint: EndpointSummary): string {

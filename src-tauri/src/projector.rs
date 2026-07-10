@@ -50,7 +50,7 @@ fn project_endpoint(
     }
 
     match endpoint.parsed_response {
-        Some(ParsedEndpointData::WhamUsage { windows }) => {
+        Some(ParsedEndpointData::WhamUsage { windows, .. }) => {
             for window in windows {
                 projection.usage_windows.push(storage::NewUsageWindow {
                     snapshot_id: snapshot_id.to_string(),
@@ -301,6 +301,7 @@ mod tests {
     #[test]
     fn projects_parser_output_and_metric_snapshots() {
         let usage = ParsedEndpointData::WhamUsage {
+            access: Default::default(),
             windows: vec![ParsedUsageWindow {
                 window_key: "primary".to_string(),
                 used_percent: Some(25.0),

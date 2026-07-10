@@ -105,7 +105,7 @@
 
         <n-card title="订阅计划" :bordered="false" class="settings-card">
           <template #header-extra>
-            <n-button size="small" secondary @click="openSubscriptionPasteDialog">粘贴识别</n-button>
+            <n-button size="small" secondary @click="openSubscriptionPasteDialog">网页导入</n-button>
           </template>
 
           <div class="settings-row-grid">
@@ -125,6 +125,12 @@
                   clearable
                   class="full-width-control"
                 />
+              </div>
+            </article>
+            <article v-if="draft.manualSubscription.renewalOrExpirationAtMs" class="settings-row">
+              <span class="settings-label">精确时间</span>
+              <div class="settings-value">
+                <n-input :value="formatFullDateTime(draft.manualSubscription.renewalOrExpirationAtMs)" readonly />
               </div>
             </article>
           </div>
@@ -224,20 +230,96 @@
         <n-modal
           v-model:show="subscriptionPasteModalVisible"
           preset="card"
-          title="识别订阅文本"
+          title="导入 ChatGPT 订阅信息"
           class="subscription-paste-modal"
-          style="width: min(560px, 92vw)"
+          style="width: min(760px, 94vw)"
         >
-          <n-input
-            v-model:value="subscriptionPasteText"
-            type="textarea"
-            :autosize="{ minRows: 8, maxRows: 14 }"
-            placeholder="ChatGPT Pro 20x&#10;&#10;你的套餐将于 2026年7月7日 自动续订"
-          />
+          <div class="subscription-import-stack">
+            <section class="subscription-import-section">
+              <div class="subscription-import-title">
+                <strong>1. 复制脚本</strong>
+                <n-button size="small" secondary @click="copySubscriptionScript">{{ subscriptionScriptCopyLabel }}</n-button>
+              </div>
+              <n-input
+                :value="subscriptionDialogScript"
+                type="textarea"
+                readonly
+                :autosize="{ minRows: 5, maxRows: 8 }"
+              />
+              <p>在已登录的 chatgpt.com 页面打开 DevTools Console，执行这段脚本，然后复制弹窗里的 JSON。</p>
+            </section>
+
+            <section class="subscription-import-section">
+              <div class="subscription-import-title">
+                <strong>2. 粘贴结果</strong>
+                <span>支持脚本 JSON，也兼容旧的订阅文本。</span>
+              </div>
+              <n-input
+                v-model:value="subscriptionPasteText"
+                type="textarea"
+                :autosize="{ minRows: 7, maxRows: 12 }"
+                placeholder="{&#10;  &quot;default_account&quot;: { ... }&#10;}"
+              />
+            </section>
+
+            <n-alert v-if="subscriptionPasteError" type="warning" :show-icon="false">
+              {{ subscriptionPasteError }}
+            </n-alert>
+
+            <section
+              v-if="subscriptionImportPreview"
+              class="subscription-import-preview"
+              :class="{ 'subscription-import-preview--blocked': !subscriptionImportPreview.importable }"
+            >
+              <div class="subscription-import-title">
+                <strong>3. 预览结果</strong>
+                <span>{{ subscriptionImportPreview.message }}</span>
+              </div>
+              <dl class="subscription-import-preview-grid">
+                <div>
+                  <dt>套餐</dt>
+                  <dd>{{ subscriptionImportPreview.chatgptPlan || "-" }}</dd>
+                </div>
+                <div>
+                  <dt>有效订阅</dt>
+                  <dd>{{ subscriptionImportActiveLabel(subscriptionImportPreview.active) }}</dd>
+                </div>
+                <div>
+                  <dt>续订/到期</dt>
+                  <dd>{{ subscriptionImportTimeLabel(subscriptionImportPreview) }}</dd>
+                </div>
+                <div>
+                  <dt>状态</dt>
+                  <dd>{{ subscriptionImportPreview.statusLabel || "-" }}</dd>
+                </div>
+                <div>
+                  <dt>来源</dt>
+                  <dd>{{ subscriptionImportSourceLabel(subscriptionImportPreview.source) }}</dd>
+                </div>
+                <div>
+                  <dt>检查时间</dt>
+                  <dd>
+                    {{
+                      subscriptionImportPreview.checkedAtMs
+                        ? formatFullDateTime(subscriptionImportPreview.checkedAtMs)
+                        : "-"
+                    }}
+                  </dd>
+                </div>
+              </dl>
+            </section>
+          </div>
           <template #footer>
             <n-space justify="end">
               <n-button secondary @click="subscriptionPasteModalVisible = false">取消</n-button>
-              <n-button type="primary" @click="applySubscriptionPasteText">识别并填入</n-button>
+              <n-button secondary :loading="subscriptionImportBusy" @click="parseSubscriptionPasteText">解析结果</n-button>
+              <n-button
+                type="primary"
+                :disabled="!subscriptionImportPreview?.importable"
+                @click="applySubscriptionPasteText"
+              >
+                应用到设置
+              </n-button>
             </n-space>
           </template>
         </n-modal>
@@ -270,13 +352,16 @@ import {
   formatFullDateTime,
   formatNumber
 } from "../formatters";
+import * as backend from "../backend";
+import subscriptionDialogScript from "../../scripts/chatgpt-subscription-dialog.js?raw";
 import type {
   AppSettings,
   NotificationStatus as NotificationStatusType,
   SchedulerRunResult,
   SchedulerStatus as SchedulerStatusType,
   SettingsState,
-  StorageMaintenanceStatus
+  StorageMaintenanceStatus,
+  SubscriptionImportPreview
 } from "../types";
 
 const props = defineProps<{
@@ -303,6 +388,10 @@ const emit = defineEmits<{
 const draft = ref<AppSettings | null>(null);
 const subscriptionPasteModalVisible = ref(false);
 const subscriptionPasteText = ref("");
+const subscriptionPasteError = ref<string | null>(null);
+const subscriptionImportPreview = ref<SubscriptionImportPreview | null>(null);
+const subscriptionImportBusy = ref(false);
+const subscriptionScriptCopyLabel = ref("复制脚本");
 
 const localeOptions = [
   { label: "中文", value: "zh-CN" },
@@ -317,13 +406,21 @@ watch(
   { immediate: true }
 );
 
+watch(subscriptionPasteText, () => {
+  subscriptionImportPreview.value = null;
+  subscriptionPasteError.value = null;
+});
+
 const manualSubscriptionDate = computed<string | null>({
   get: () => {
     const value = draft.value?.manualSubscription.renewalOrExpirationDate.trim() ?? "";
     return value || null;
   },
   set: (value) => {
-    if (draft.value) draft.value.manualSubscription.renewalOrExpirationDate = value ?? "";
+    if (draft.value) {
+      draft.value.manualSubscription.renewalOrExpirationDate = value ?? "";
+      draft.value.manualSubscription.renewalOrExpirationAtMs = null;
+    }
   }
 });
 
@@ -337,58 +434,84 @@ function cloneSettings(settings: AppSettings): AppSettings {
 }
 
 function openSubscriptionPasteDialog(): void {
-  subscriptionPasteText.value = draft.value?.manualSubscription.rawText ?? "";
+  subscriptionPasteText.value = "";
+  subscriptionPasteError.value = null;
+  subscriptionImportPreview.value = null;
+  subscriptionImportBusy.value = false;
+  subscriptionScriptCopyLabel.value = "复制脚本";
   subscriptionPasteModalVisible.value = true;
+}
+
+async function parseSubscriptionPasteText(): Promise<void> {
+  const text = subscriptionPasteText.value.trim();
+  if (!text) {
+    subscriptionImportPreview.value = null;
+    subscriptionPasteError.value = "请先粘贴脚本返回的 JSON。";
+    return;
+  }
+
+  subscriptionImportBusy.value = true;
+  try {
+    const preview = await backend.parseSubscriptionImport(text);
+    subscriptionImportPreview.value = preview;
+    subscriptionPasteError.value = preview.recognized ? null : preview.message;
+  } catch (error) {
+    subscriptionImportPreview.value = null;
+    subscriptionPasteError.value = formatSubscriptionImportError(error);
+  } finally {
+    subscriptionImportBusy.value = false;
+  }
 }
 
 function applySubscriptionPasteText(): void {
   if (!draft.value) return;
-  draft.value.manualSubscription.rawText = subscriptionPasteText.value;
-  applySubscriptionPasteDraft(subscriptionPasteText.value, true);
+  const preview = subscriptionImportPreview.value;
+  if (!preview?.importable) {
+    subscriptionPasteError.value = preview?.message ?? "请先解析并确认可导入的订阅信息。";
+    return;
+  }
+
+  draft.value.manualSubscription.rawText = preview.rawText || subscriptionPasteText.value.trim();
+  draft.value.manualSubscription.chatgptPlan = preview.chatgptPlan;
+  draft.value.manualSubscription.renewalOrExpirationDate = preview.renewalOrExpirationDate;
+  draft.value.manualSubscription.renewalOrExpirationAtMs = preview.renewalOrExpirationAtMs;
+  subscriptionPasteError.value = null;
   subscriptionPasteModalVisible.value = false;
 }
 
-function applySubscriptionPasteDraft(text: string, overwrite = false): void {
-  if (!draft.value) return;
-  const parsed = parseSubscriptionPasteDraft(text);
-  if (!parsed) return;
-  if ((overwrite || !draft.value.manualSubscription.chatgptPlan.trim()) && parsed.chatgptPlan) {
-    draft.value.manualSubscription.chatgptPlan = parsed.chatgptPlan;
-  }
-  if ((overwrite || !draft.value.manualSubscription.renewalOrExpirationDate.trim()) && parsed.renewalOrExpirationDate) {
-    draft.value.manualSubscription.renewalOrExpirationDate = parsed.renewalOrExpirationDate;
+async function copySubscriptionScript(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(subscriptionDialogScript);
+    subscriptionScriptCopyLabel.value = "已复制";
+    window.setTimeout(() => {
+      subscriptionScriptCopyLabel.value = "复制脚本";
+    }, 1200);
+  } catch {
+    subscriptionScriptCopyLabel.value = "复制失败";
   }
 }
 
-function parseSubscriptionPasteDraft(text: string): { chatgptPlan: string; renewalOrExpirationDate: string } | null {
-  const chatgptPlan = text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line
-      && !line.includes("套餐")
-      && !line.includes("订阅")
-      && !line.includes("续订")
-      && !line.includes("到期")
-    ) ?? "";
-  const renewalOrExpirationDate = parseSubscriptionDateDraft(text);
-  if (!chatgptPlan && !renewalOrExpirationDate) return null;
-  return { chatgptPlan: chatgptPlan.slice(0, 80), renewalOrExpirationDate };
+function formatSubscriptionImportError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
-function parseSubscriptionDateDraft(text: string): string {
-  const normalized = text.replace(/[０-９]/g, (char) => String(char.charCodeAt(0) - "０".charCodeAt(0)));
-  const match = normalized.match(/(20\d{2}|2100)\D+(\d{1,2})\D+(\d{1,2})/);
-  if (!match) return "";
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const date = new Date(year, month - 1, day);
-  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return "";
-  return [
-    String(year).padStart(4, "0"),
-    String(month).padStart(2, "0"),
-    String(day).padStart(2, "0")
-  ].join("-");
+function subscriptionImportActiveLabel(value: boolean | null): string {
+  if (value === true) return "有效";
+  if (value === false) return "无有效订阅";
+  return "未知";
+}
+
+function subscriptionImportSourceLabel(source: string): string {
+  if (source === "chatgpt_web") return "ChatGPT 网页";
+  if (source === "manual_text") return "旧文本";
+  return "未知";
+}
+
+function subscriptionImportTimeLabel(preview: SubscriptionImportPreview): string {
+  if (preview.renewalOrExpirationAtMs) {
+    return formatFullDateTime(preview.renewalOrExpirationAtMs);
+  }
+  return preview.renewalOrExpirationDate || "-";
 }
 
 const SchedulerStatus = defineComponent({
@@ -682,6 +805,83 @@ function statusLine(label: string, value: string, detail: string) {
 .status-text {
   color: #697586;
   font-size: 0.84rem;
+}
+
+.subscription-import-stack {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.subscription-import-section {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.subscription-import-title {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.subscription-import-title strong {
+  color: #111827;
+  font-size: 0.9rem;
+}
+
+.subscription-import-title span,
+.subscription-import-section p {
+  color: #697586;
+  font-size: 0.8rem;
+}
+
+.subscription-import-section p {
+  margin: 0;
+}
+
+.subscription-import-preview {
+  background: #f8fafc;
+  border: 1px solid #dbe5f0;
+  border-radius: 8px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+}
+
+.subscription-import-preview--blocked {
+  background: #fff7ed;
+  border-color: #fed7aa;
+}
+
+.subscription-import-preview-grid {
+  display: grid;
+  gap: 8px 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+
+.subscription-import-preview-grid div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.subscription-import-preview-grid dt {
+  color: #697586;
+  font-size: 0.75rem;
+}
+
+.subscription-import-preview-grid dd {
+  color: #1f2937;
+  font-size: 0.86rem;
+  font-weight: 650;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .stacked-detail {

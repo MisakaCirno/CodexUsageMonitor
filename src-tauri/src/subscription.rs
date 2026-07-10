@@ -1,5 +1,6 @@
-use chrono::{Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use serde::Serialize;
+use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -7,9 +8,30 @@ pub struct ManualSubscriptionInfo {
     pub chatgpt_plan: String,
     pub renewal_or_expiration_date: String,
     pub renewal_or_expiration_date_ms: Option<i64>,
+    pub renewal_or_expiration_at_ms: Option<i64>,
     pub status: String,
     pub status_label: String,
     pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionImportPreview {
+    pub recognized: bool,
+    pub importable: bool,
+    pub source: String,
+    pub message: String,
+    pub chatgpt_plan: String,
+    pub renewal_or_expiration_date: String,
+    pub renewal_or_expiration_at_ms: Option<i64>,
+    pub status: String,
+    pub status_label: String,
+    pub active: Option<bool>,
+    pub account_structure: Option<String>,
+    pub account_plan_type: Option<String>,
+    pub subscription_plan: Option<String>,
+    pub checked_at_ms: Option<i64>,
+    pub raw_text: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -19,14 +41,24 @@ pub struct ParsedSubscriptionText {
     pub status: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct JsonSubscriptionDate {
+    date: NaiveDate,
+    at_ms: Option<i64>,
+    status: &'static str,
+}
+
 pub fn manual_subscription_info(
     raw_text: &str,
     chatgpt_plan: &str,
     renewal_or_expiration_date: &str,
+    renewal_or_expiration_at_ms: Option<i64>,
 ) -> Option<ManualSubscriptionInfo> {
     let parsed_text = parse_subscription_text(raw_text);
-    let has_explicit_fields =
-        !chatgpt_plan.trim().is_empty() || !renewal_or_expiration_date.trim().is_empty();
+    let precise_date = renewal_or_expiration_at_ms.and_then(local_date_from_epoch_ms);
+    let has_explicit_fields = !chatgpt_plan.trim().is_empty()
+        || !renewal_or_expiration_date.trim().is_empty()
+        || renewal_or_expiration_at_ms.is_some();
     let chatgpt_plan = non_empty(chatgpt_plan).or_else(|| {
         parsed_text
             .as_ref()
@@ -34,10 +66,14 @@ pub fn manual_subscription_info(
     })?;
     let renewal_or_expiration_date =
         parse_date_input(renewal_or_expiration_date).or_else(|| {
-            parsed_text
-                .as_ref()
-                .map(|parsed| parsed.renewal_or_expiration_date)
+            precise_date.or_else(|| {
+                parsed_text
+                    .as_ref()
+                    .map(|parsed| parsed.renewal_or_expiration_date)
+            })
         })?;
+    let renewal_or_expiration_at_ms =
+        matching_precise_epoch_ms(renewal_or_expiration_at_ms, renewal_or_expiration_date);
     let status = parsed_text
         .as_ref()
         .map(|parsed| parsed.status.as_str())
@@ -51,7 +87,9 @@ pub fn manual_subscription_info(
     Some(ManualSubscriptionInfo {
         chatgpt_plan,
         renewal_or_expiration_date: renewal_or_expiration_date.format("%Y-%m-%d").to_string(),
-        renewal_or_expiration_date_ms: local_date_ms(renewal_or_expiration_date),
+        renewal_or_expiration_date_ms: renewal_or_expiration_at_ms
+            .or_else(|| local_date_ms(renewal_or_expiration_date)),
+        renewal_or_expiration_at_ms,
         status: status.to_string(),
         status_label: renewal_status_label(status).to_string(),
         source: source.to_string(),
@@ -75,13 +113,33 @@ pub fn parse_subscription_text(raw_text: &str) -> Option<ParsedSubscriptionText>
     })
 }
 
+pub fn parse_subscription_import(raw_text: &str) -> SubscriptionImportPreview {
+    let text = raw_text.trim();
+    if text.is_empty() {
+        return SubscriptionImportPreview::empty("请先粘贴脚本返回的 JSON。");
+    }
+
+    if let Some(preview) = parse_subscription_import_json(text) {
+        return preview;
+    }
+
+    if let Some(parsed) = parse_subscription_text(text) {
+        return SubscriptionImportPreview::from_manual_text(text, parsed);
+    }
+
+    SubscriptionImportPreview::empty("没有识别到可导入的订阅信息。")
+}
+
 pub fn normalized_subscription_fields(
     raw_text: String,
     chatgpt_plan: String,
     renewal_or_expiration_date: String,
-) -> (String, String, String) {
+    renewal_or_expiration_at_ms: Option<i64>,
+) -> (String, String, String, Option<i64>) {
     let raw_text = raw_text.trim().to_string();
     let parsed_text = parse_subscription_text(&raw_text);
+    let renewal_or_expiration_at_ms = normalize_epoch_ms(renewal_or_expiration_at_ms);
+    let precise_date = renewal_or_expiration_at_ms.and_then(local_date_from_epoch_ms);
     let chatgpt_plan = non_empty(&chatgpt_plan)
         .or_else(|| {
             parsed_text
@@ -90,6 +148,7 @@ pub fn normalized_subscription_fields(
         })
         .unwrap_or_default();
     let renewal_or_expiration_date = parse_date_input(&renewal_or_expiration_date)
+        .or(precise_date)
         .or_else(|| {
             parsed_text
                 .as_ref()
@@ -97,8 +156,322 @@ pub fn normalized_subscription_fields(
         })
         .map(|date| date.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
+    let renewal_or_expiration_at_ms = parse_date_input(&renewal_or_expiration_date)
+        .and_then(|date| matching_precise_epoch_ms(renewal_or_expiration_at_ms, date));
 
-    (raw_text, chatgpt_plan, renewal_or_expiration_date)
+    (
+        raw_text,
+        chatgpt_plan,
+        renewal_or_expiration_date,
+        renewal_or_expiration_at_ms,
+    )
+}
+
+impl SubscriptionImportPreview {
+    fn empty(message: &str) -> Self {
+        Self {
+            recognized: false,
+            importable: false,
+            source: "unknown".to_string(),
+            message: message.to_string(),
+            chatgpt_plan: String::new(),
+            renewal_or_expiration_date: String::new(),
+            renewal_or_expiration_at_ms: None,
+            status: "unknown".to_string(),
+            status_label: renewal_status_label("unknown").to_string(),
+            active: None,
+            account_structure: None,
+            account_plan_type: None,
+            subscription_plan: None,
+            checked_at_ms: None,
+            raw_text: String::new(),
+        }
+    }
+
+    fn from_manual_text(raw_text: &str, parsed: ParsedSubscriptionText) -> Self {
+        let renewal_or_expiration_date = date_string(parsed.renewal_or_expiration_date);
+        Self {
+            recognized: true,
+            importable: true,
+            source: "manual_text".to_string(),
+            message: "已识别旧格式订阅文本。".to_string(),
+            chatgpt_plan: parsed.chatgpt_plan,
+            renewal_or_expiration_date,
+            renewal_or_expiration_at_ms: None,
+            status_label: renewal_status_label(&parsed.status).to_string(),
+            status: parsed.status,
+            active: None,
+            account_structure: None,
+            account_plan_type: None,
+            subscription_plan: None,
+            checked_at_ms: None,
+            raw_text: raw_text.trim().to_string(),
+        }
+    }
+}
+
+fn parse_subscription_import_json(text: &str) -> Option<SubscriptionImportPreview> {
+    let payload = serde_json::from_str::<Value>(text).ok()?;
+    let checked_at_ms = json_timestamp_ms(payload.get("checked_at"));
+    let mut fallback = None;
+
+    for candidate in subscription_json_candidate_nodes(&payload) {
+        let Some(preview) = parse_subscription_json_node(candidate, checked_at_ms) else {
+            continue;
+        };
+
+        if preview.importable {
+            return Some(preview);
+        }
+
+        fallback.get_or_insert(preview);
+    }
+
+    fallback
+}
+
+fn subscription_json_candidate_nodes(payload: &Value) -> Vec<&Value> {
+    let mut candidates = Vec::new();
+
+    if let Some(default_account) = payload
+        .get("default_account")
+        .filter(|value| value.is_object())
+    {
+        candidates.push(default_account);
+    }
+
+    if let Some(accounts) = payload.get("accounts").and_then(Value::as_array) {
+        candidates.extend(accounts.iter().filter(|value| value.is_object()));
+    }
+
+    if payload.get("entitlement").is_some() || payload.get("account").is_some() {
+        candidates.push(payload);
+    }
+
+    candidates
+}
+
+fn parse_subscription_json_node(
+    node: &Value,
+    checked_at_ms: Option<i64>,
+) -> Option<SubscriptionImportPreview> {
+    let entitlement = node.get("entitlement").filter(|value| value.is_object());
+    let account = node.get("account").filter(|value| value.is_object());
+    let active = json_bool(entitlement, "has_active_subscription");
+    let account_structure = json_string(Some(node), "structure");
+    let account_plan_type =
+        json_string(account, "plan_type").or_else(|| json_string(Some(node), "plan_type"));
+    let subscription_plan = json_string(entitlement, "subscription_plan");
+    let workspace_type = json_string(Some(node), "workspace_type");
+    let plan = subscription_plan
+        .as_deref()
+        .or(account_plan_type.as_deref())
+        .or(workspace_type.as_deref())
+        .map(format_chatgpt_plan)
+        .unwrap_or_default();
+    let date = subscription_date_from_json(entitlement);
+    let recognized = entitlement.is_some()
+        || active.is_some()
+        || account_structure.is_some()
+        || account_plan_type.is_some()
+        || subscription_plan.is_some()
+        || !plan.is_empty();
+
+    if !recognized {
+        return None;
+    }
+
+    let status = date.map(|date| date.status).unwrap_or("unknown");
+    let renewal_or_expiration_date = date.map(|date| date_string(date.date)).unwrap_or_default();
+    let renewal_or_expiration_at_ms = date.and_then(|date| date.at_ms);
+    let importable = active != Some(false) && !plan.is_empty() && date.is_some();
+    let raw_text = if importable {
+        subscription_import_raw_text(&plan, &renewal_or_expiration_date, status)
+    } else {
+        String::new()
+    };
+    let message = subscription_import_message(active, importable, !plan.is_empty(), date.is_some());
+
+    Some(SubscriptionImportPreview {
+        recognized: true,
+        importable,
+        source: "chatgpt_web".to_string(),
+        message: message.to_string(),
+        chatgpt_plan: plan,
+        renewal_or_expiration_date,
+        renewal_or_expiration_at_ms,
+        status: status.to_string(),
+        status_label: renewal_status_label(status).to_string(),
+        active,
+        account_structure,
+        account_plan_type,
+        subscription_plan,
+        checked_at_ms,
+        raw_text,
+    })
+}
+
+fn subscription_import_message(
+    active: Option<bool>,
+    importable: bool,
+    has_plan: bool,
+    has_date: bool,
+) -> &'static str {
+    if importable {
+        "已识别可导入的订阅信息。"
+    } else if active == Some(false) {
+        "当前账号未检测到有效订阅。"
+    } else if !has_plan && !has_date {
+        "识别到账号信息，但没有订阅套餐和续订/到期时间。"
+    } else if !has_plan {
+        "识别到续订/到期时间，但没有订阅套餐。"
+    } else if !has_date {
+        "识别到订阅套餐，但没有续订/到期时间。"
+    } else {
+        "订阅信息不完整，暂不能导入。"
+    }
+}
+
+fn subscription_date_from_json(entitlement: Option<&Value>) -> Option<JsonSubscriptionDate> {
+    let entitlement = entitlement?;
+
+    if let Some((date, at_ms)) = json_date_info(entitlement.get("renews_at")) {
+        return Some(JsonSubscriptionDate {
+            date,
+            at_ms,
+            status: "auto_renews",
+        });
+    }
+
+    if let Some((date, at_ms)) = json_date_info(entitlement.get("cancels_at")) {
+        return Some(JsonSubscriptionDate {
+            date,
+            at_ms,
+            status: "ends",
+        });
+    }
+
+    if let Some((date, at_ms)) = json_date_info(entitlement.get("expires_at")) {
+        return Some(JsonSubscriptionDate {
+            date,
+            at_ms,
+            status: "expires",
+        });
+    }
+
+    None
+}
+
+fn json_date_info(value: Option<&Value>) -> Option<(NaiveDate, Option<i64>)> {
+    let value = value?;
+
+    if let Some(epoch_ms) = json_number(Some(value), "epoch_ms") {
+        return local_date_from_epoch_ms(epoch_ms).map(|date| (date, Some(epoch_ms)));
+    }
+
+    if let Some(utc) =
+        json_string(Some(value), "utc").or_else(|| value.as_str().map(str::to_string))
+    {
+        if let Some(epoch_ms) = parse_rfc3339_epoch_ms(&utc) {
+            return local_date_from_epoch_ms(epoch_ms).map(|date| (date, Some(epoch_ms)));
+        }
+        if let Some(date) = first_date(&utc) {
+            return Some((date, None));
+        }
+    }
+
+    json_string(Some(value), "local")
+        .and_then(|text| first_date(&text))
+        .map(|date| (date, None))
+}
+
+fn json_timestamp_ms(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    json_number(Some(value), "epoch_ms")
+        .or_else(|| json_string(Some(value), "utc").and_then(|text| parse_rfc3339_epoch_ms(&text)))
+        .or_else(|| value.as_str().and_then(parse_rfc3339_epoch_ms))
+}
+
+fn parse_rfc3339_epoch_ms(value: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(value.trim())
+        .ok()
+        .map(|datetime| datetime.timestamp_millis())
+}
+
+fn json_string(source: Option<&Value>, key: &str) -> Option<String> {
+    let value = source?.get(key)?.as_str()?.trim();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.chars().take(120).collect())
+    }
+}
+
+fn json_number(source: Option<&Value>, key: &str) -> Option<i64> {
+    normalize_epoch_ms(source?.get(key)?.as_i64())
+}
+
+fn json_bool(source: Option<&Value>, key: &str) -> Option<bool> {
+    source?.get(key)?.as_bool()
+}
+
+fn format_chatgpt_plan(value: &str) -> String {
+    let value = value.trim();
+    let lower = value.to_ascii_lowercase();
+    let plan = if lower.contains("plus") {
+        "ChatGPT Plus".to_string()
+    } else if lower.contains("pro") {
+        "ChatGPT Pro".to_string()
+    } else if lower.contains("team") {
+        "ChatGPT Team".to_string()
+    } else if lower.contains("enterprise") {
+        "ChatGPT Enterprise".to_string()
+    } else if lower.contains("guest") {
+        "ChatGPT Guest".to_string()
+    } else {
+        let normalized = value
+            .chars()
+            .map(|ch| if ch == '_' || ch == '-' { ' ' } else { ch })
+            .collect::<String>()
+            .split_whitespace()
+            .filter(|part| !part.eq_ignore_ascii_case("plan"))
+            .filter(|part| !part.eq_ignore_ascii_case("subscription"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if normalized.to_ascii_lowercase().starts_with("chatgpt") {
+            normalized
+        } else {
+            format!("ChatGPT {normalized}")
+        }
+    };
+
+    plan.chars().take(80).collect()
+}
+
+fn subscription_import_raw_text(
+    plan: &str,
+    renewal_or_expiration_date: &str,
+    status: &str,
+) -> String {
+    if plan.is_empty() || renewal_or_expiration_date.is_empty() {
+        return String::new();
+    }
+
+    let Some(date) = parse_date_input(renewal_or_expiration_date) else {
+        return String::new();
+    };
+    let date_label = format!("{}年{}月{}日", date.year(), date.month(), date.day());
+
+    match status {
+        "auto_renews" => format!("{plan}\n你的套餐将于 {date_label} 自动续订"),
+        "ends" => format!("{plan}\n你的套餐将于 {date_label} 结束"),
+        "expires" => format!("{plan}\n套餐有效期至 {date_label}"),
+        _ => format!("{plan}\n订阅日期 {date_label}"),
+    }
+}
+
+fn date_string(date: NaiveDate) -> String {
+    date.format("%Y-%m-%d").to_string()
 }
 
 fn chatgpt_plan(text: &str) -> Option<String> {
@@ -146,6 +519,26 @@ fn non_empty(value: &str) -> Option<String> {
     } else {
         Some(value.chars().take(80).collect())
     }
+}
+
+fn normalize_epoch_ms(value: Option<i64>) -> Option<i64> {
+    value.filter(|timestamp| *timestamp > 0)
+}
+
+fn matching_precise_epoch_ms(value: Option<i64>, date: NaiveDate) -> Option<i64> {
+    let value = normalize_epoch_ms(value)?;
+    if local_date_from_epoch_ms(value) == Some(date) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn local_date_from_epoch_ms(value: i64) -> Option<NaiveDate> {
+    Local
+        .timestamp_millis_opt(value)
+        .single()
+        .map(|datetime| datetime.date_naive())
 }
 
 fn digit_groups(text: &str) -> Vec<i32> {
@@ -226,6 +619,7 @@ mod tests {
             "ChatGPT Pro 20x\n\n你的套餐将于 2026年7月7日 自动续订",
             "",
             "",
+            None,
         )
         .expect("parsed subscription");
 
@@ -238,14 +632,20 @@ mod tests {
 
     #[test]
     fn skips_planless_text() {
-        assert!(manual_subscription_info("你的套餐将于 2026年7月7日 自动续订", "", "").is_none());
+        assert!(
+            manual_subscription_info("你的套餐将于 2026年7月7日 自动续订", "", "", None).is_none()
+        );
     }
 
     #[test]
     fn accepts_full_width_digits() {
-        let parsed =
-            manual_subscription_info("ChatGPT Plus\n套餐有效期至 ２０２６年０７月０７日", "", "")
-                .expect("parsed full-width date");
+        let parsed = manual_subscription_info(
+            "ChatGPT Plus\n套餐有效期至 ２０２６年０７月０７日",
+            "",
+            "",
+            None,
+        )
+        .expect("parsed full-width date");
 
         assert_eq!(parsed.renewal_or_expiration_date, "2026-07-07");
         assert_eq!(parsed.status, "expires");
@@ -257,6 +657,7 @@ mod tests {
             "ChatGPT Plus\n你的套餐将于 2026年7月7日 自动续订",
             "ChatGPT Pro 20x",
             "2026-08-08",
+            None,
         )
         .expect("parsed explicit subscription");
 
@@ -268,11 +669,13 @@ mod tests {
 
     #[test]
     fn normalizes_empty_fields_from_pasted_text() {
-        let (raw_text, chatgpt_plan, renewal_or_expiration_date) = normalized_subscription_fields(
-            " ChatGPT Pro 20x\n你的套餐将于 2026年7月7日 自动续订 ".to_string(),
-            "".to_string(),
-            "".to_string(),
-        );
+        let (raw_text, chatgpt_plan, renewal_or_expiration_date, renewal_or_expiration_at_ms) =
+            normalized_subscription_fields(
+                " ChatGPT Pro 20x\n你的套餐将于 2026年7月7日 自动续订 ".to_string(),
+                "".to_string(),
+                "".to_string(),
+                None,
+            );
 
         assert_eq!(
             raw_text,
@@ -280,5 +683,93 @@ mod tests {
         );
         assert_eq!(chatgpt_plan, "ChatGPT Pro 20x");
         assert_eq!(renewal_or_expiration_date, "2026-07-07");
+        assert_eq!(renewal_or_expiration_at_ms, None);
+    }
+
+    #[test]
+    fn preserves_precise_subscription_time_when_date_matches() {
+        let precise_ms = Local
+            .with_ymd_and_hms(2026, 7, 7, 21, 55, 58)
+            .single()
+            .expect("local datetime")
+            .timestamp_millis();
+        let (raw_text, chatgpt_plan, renewal_or_expiration_date, renewal_or_expiration_at_ms) =
+            normalized_subscription_fields(
+                "".to_string(),
+                "ChatGPT Pro".to_string(),
+                "".to_string(),
+                Some(precise_ms),
+            );
+
+        assert_eq!(raw_text, "");
+        assert_eq!(chatgpt_plan, "ChatGPT Pro");
+        assert_eq!(renewal_or_expiration_date, "2026-07-07");
+        assert_eq!(renewal_or_expiration_at_ms, Some(precise_ms));
+
+        let parsed = manual_subscription_info("", "ChatGPT Pro", "2026-07-07", Some(precise_ms))
+            .expect("precise subscription");
+        assert_eq!(parsed.renewal_or_expiration_date_ms, Some(precise_ms));
+        assert_eq!(parsed.renewal_or_expiration_at_ms, Some(precise_ms));
+    }
+
+    #[test]
+    fn previews_importable_chatgpt_web_subscription_json() {
+        let precise_ms = Local
+            .with_ymd_and_hms(2026, 7, 7, 21, 55, 58)
+            .single()
+            .expect("local datetime")
+            .timestamp_millis();
+        let payload = format!(
+            r#"{{
+                "checked_at": {{ "epoch_ms": 1783432558948 }},
+                "default_account": {{
+                    "structure": "personal",
+                    "plan_type": "paid",
+                    "entitlement": {{
+                        "has_active_subscription": true,
+                        "subscription_plan": "chatgptproplan",
+                        "renews_at": {{ "epoch_ms": {precise_ms} }}
+                    }}
+                }}
+            }}"#
+        );
+
+        let preview = parse_subscription_import(&payload);
+
+        assert!(preview.recognized);
+        assert!(preview.importable);
+        assert_eq!(preview.source, "chatgpt_web");
+        assert_eq!(preview.chatgpt_plan, "ChatGPT Pro");
+        assert_eq!(preview.renewal_or_expiration_date, "2026-07-07");
+        assert_eq!(preview.renewal_or_expiration_at_ms, Some(precise_ms));
+        assert_eq!(preview.status, "auto_renews");
+        assert_eq!(preview.active, Some(true));
+        assert!(preview.raw_text.contains("自动续订"));
+    }
+
+    #[test]
+    fn previews_inactive_chatgpt_web_subscription_json_without_importing() {
+        let preview = parse_subscription_import(
+            r#"{
+                "checked_at": { "epoch_ms": 1783432558948 },
+                "default_account": {
+                    "structure": "personal",
+                    "plan_type": "guest",
+                    "entitlement": {
+                        "has_active_subscription": false,
+                        "subscription_plan": "chatgptguestplan",
+                        "expires_at": { "utc": null, "local": null, "epoch_ms": null }
+                    }
+                }
+            }"#,
+        );
+
+        assert!(preview.recognized);
+        assert!(!preview.importable);
+        assert_eq!(preview.source, "chatgpt_web");
+        assert_eq!(preview.chatgpt_plan, "ChatGPT Guest");
+        assert_eq!(preview.active, Some(false));
+        assert_eq!(preview.message, "当前账号未检测到有效订阅。");
+        assert_eq!(preview.raw_text, "");
     }
 }

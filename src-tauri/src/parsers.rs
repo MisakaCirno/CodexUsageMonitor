@@ -23,6 +23,7 @@ pub struct ParserWarning {
 pub enum ParsedEndpointData {
     WhamUsage {
         windows: Vec<ParsedUsageWindow>,
+        access: ParsedUsageAccess,
     },
     DailyWorkspaceUsage {
         rows: Vec<DailyUsageRow>,
@@ -32,6 +33,16 @@ pub enum ParsedEndpointData {
         total_earned_count: i64,
         credits: Vec<ParsedResetCredit>,
     },
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedUsageAccess {
+    pub plan_type: Option<String>,
+    pub allowed: Option<bool>,
+    pub limit_reached: Option<bool>,
+    pub rate_limit_reached_type: Option<String>,
+    pub rate_limit_reached_details: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -139,6 +150,7 @@ fn parse_wham_usage(
         ));
         return (None, warnings);
     };
+    let access = parse_usage_access(root);
 
     let Some(rate_limit) = object_field(root, "rate_limit") else {
         warnings.push(warning(
@@ -150,6 +162,7 @@ fn parse_wham_usage(
         return (
             Some(ParsedEndpointData::WhamUsage {
                 windows: Vec::new(),
+                access,
             }),
             warnings,
         );
@@ -178,7 +191,25 @@ fn parse_wham_usage(
         }
     }
 
-    (Some(ParsedEndpointData::WhamUsage { windows }), warnings)
+    (
+        Some(ParsedEndpointData::WhamUsage { windows, access }),
+        warnings,
+    )
+}
+
+fn parse_usage_access(root: &Map<String, Value>) -> ParsedUsageAccess {
+    let rate_limit = object_field(root, "rate_limit");
+    let reached_type = object_field(root, "rate_limit_reached_type");
+
+    ParsedUsageAccess {
+        plan_type: optional_string_field(root, "plan_type"),
+        allowed: rate_limit.and_then(|value| bool_field(value, "allowed")),
+        limit_reached: rate_limit.and_then(|value| bool_field(value, "limit_reached")),
+        rate_limit_reached_type: reached_type
+            .and_then(|value| optional_string_field(value, "type")),
+        rate_limit_reached_details: reached_type
+            .and_then(|value| optional_string_field(value, "details")),
+    }
 }
 
 fn parse_usage_window(
@@ -520,6 +551,10 @@ fn optional_string_field(record: &Map<String, Value>, key: &str) -> Option<Strin
         .map(ToString::to_string)
 }
 
+fn bool_field(record: &Map<String, Value>, key: &str) -> Option<bool> {
+    record.get(key).and_then(Value::as_bool)
+}
+
 fn number_i64(value: Option<&Value>) -> Option<i64> {
     match value {
         Some(Value::Number(number)) => number
@@ -613,7 +648,7 @@ mod tests {
 
         let (parsed, warnings) = parse_endpoint(&WHAM_USAGE, &raw);
         assert!(warnings.is_empty());
-        let Some(ParsedEndpointData::WhamUsage { windows }) = parsed else {
+        let Some(ParsedEndpointData::WhamUsage { windows, .. }) = parsed else {
             panic!("expected wham usage parsed data");
         };
 
@@ -623,6 +658,49 @@ mod tests {
         assert_eq!(windows[0].reset_at_ms, Some(1_800_000_000_000));
         assert_eq!(windows[1].window_key, "secondary");
         assert_eq!(windows[1].reset_at_ms, Some(1_800_000_000_000));
+    }
+
+    #[test]
+    fn parses_free_plan_limit_state_and_monthly_window() {
+        let raw = json!({
+            "plan_type": "free",
+            "rate_limit": {
+                "allowed": false,
+                "limit_reached": true,
+                "primary_window": {
+                    "used_percent": 100,
+                    "limit_window_seconds": 2_592_000,
+                    "reset_at": 1_786_290_910,
+                    "reset_after_seconds": 2_588_767
+                },
+                "secondary_window": null
+            },
+            "rate_limit_reached_type": {
+                "type": "rate_limit_reached",
+                "details": "default"
+            }
+        });
+
+        let (parsed, warnings) = parse_endpoint(&WHAM_USAGE, &raw);
+        let Some(ParsedEndpointData::WhamUsage { windows, access }) = parsed else {
+            panic!("expected wham usage parsed data");
+        };
+
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].warning_key, "missing_rate_limit_window");
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].limit_window_seconds, Some(2_592_000));
+        assert_eq!(access.plan_type.as_deref(), Some("free"));
+        assert_eq!(access.allowed, Some(false));
+        assert_eq!(access.limit_reached, Some(true));
+        assert_eq!(
+            access.rate_limit_reached_type.as_deref(),
+            Some("rate_limit_reached")
+        );
+        assert_eq!(
+            access.rate_limit_reached_details.as_deref(),
+            Some("default")
+        );
     }
 
     #[test]

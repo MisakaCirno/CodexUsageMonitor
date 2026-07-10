@@ -302,7 +302,7 @@ pub fn derive_dashboard_metrics_with_config(
 
 fn usage_windows(parsed: Option<&ParsedEndpointData>) -> &[ParsedUsageWindow] {
     match parsed {
-        Some(ParsedEndpointData::WhamUsage { windows }) => windows,
+        Some(ParsedEndpointData::WhamUsage { windows, .. }) => windows,
         _ => &[],
     }
 }
@@ -812,6 +812,7 @@ mod tests {
     fn derives_remaining_percent_and_weekly_token_estimate() {
         let reset_at_ms = date_to_epoch_ms("2026-06-18").expect("valid test date");
         let usage = ParsedEndpointData::WhamUsage {
+            access: Default::default(),
             windows: vec![
                 ParsedUsageWindow {
                     window_key: "primary".to_string(),
@@ -862,6 +863,7 @@ mod tests {
     fn uses_active_price_profile_and_weekly_fallback_config() {
         let reset_at_ms = date_to_epoch_ms("2026-06-18").expect("valid test date");
         let usage = ParsedEndpointData::WhamUsage {
+            access: Default::default(),
             windows: vec![ParsedUsageWindow {
                 window_key: "secondary".to_string(),
                 used_percent: Some(5.0),
@@ -930,6 +932,7 @@ mod tests {
     fn emits_usage_alerts_for_low_remaining_windows() {
         let reset_at_ms = date_to_epoch_ms("2026-06-18").expect("valid test date");
         let usage = ParsedEndpointData::WhamUsage {
+            access: Default::default(),
             windows: vec![
                 ParsedUsageWindow {
                     window_key: "primary".to_string(),

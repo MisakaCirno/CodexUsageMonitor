@@ -27,7 +27,7 @@ export type ParserWarning = {
 };
 
 export type ParsedEndpointData =
-  | { kind: "wham_usage"; windows: ParsedUsageWindow[] }
+  | { kind: "wham_usage"; windows: ParsedUsageWindow[]; access: ParsedUsageAccess }
   | { kind: "daily_workspace_usage"; rows: ParsedDailyUsageRow[] }
   | {
       kind: "rate_limit_reset_credits";
@@ -35,6 +35,14 @@ export type ParsedEndpointData =
       totalEarnedCount: number;
       credits: ParsedResetCredit[];
     };
+
+export type ParsedUsageAccess = {
+  planType: string | null;
+  allowed: boolean | null;
+  limitReached: boolean | null;
+  rateLimitReachedType: string | null;
+  rateLimitReachedDetails: string | null;
+};
 
 export type ParsedUsageWindow = {
   windowKey: string;
@@ -633,15 +641,35 @@ export type ManualSubscriptionSettings = {
   rawText: string;
   chatgptPlan: string;
   renewalOrExpirationDate: string;
+  renewalOrExpirationAtMs: number | null;
 };
 
 export type ManualSubscriptionInfo = {
   chatgptPlan: string;
   renewalOrExpirationDate: string;
   renewalOrExpirationDateMs: number | null;
+  renewalOrExpirationAtMs: number | null;
   status: string;
   statusLabel: string;
   source: string;
+};
+
+export type SubscriptionImportPreview = {
+  recognized: boolean;
+  importable: boolean;
+  source: string;
+  message: string;
+  chatgptPlan: string;
+  renewalOrExpirationDate: string;
+  renewalOrExpirationAtMs: number | null;
+  status: string;
+  statusLabel: string;
+  active: boolean | null;
+  accountStructure: string | null;
+  accountPlanType: string | null;
+  subscriptionPlan: string | null;
+  checkedAtMs: number | null;
+  rawText: string;
 };
 
 export type PriceProfileSetting = {
