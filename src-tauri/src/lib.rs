@@ -29,13 +29,14 @@ use metrics::{
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::Mutex,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Emitter, Manager};
 
 pub(crate) const SETTINGS_UPDATED_EVENT: &str = "settings-updated";
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CodexDashboardResult {
     success: bool,
@@ -56,6 +57,27 @@ struct CodexDashboardResult {
     error: Option<String>,
 }
 
+struct DashboardRefreshState {
+    gate: tokio::sync::Mutex<()>,
+    latest: Mutex<Option<CompletedDashboardRefresh>>,
+    client: reqwest::Client,
+}
+
+struct CompletedDashboardRefresh {
+    completed_at: Instant,
+    result: CodexDashboardResult,
+}
+
+impl Default for DashboardRefreshState {
+    fn default() -> Self {
+        Self {
+            gate: tokio::sync::Mutex::new(()),
+            latest: Mutex::new(None),
+            client: reqwest::Client::new(),
+        }
+    }
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -73,6 +95,7 @@ pub fn run() {
         .manage(notifications::NotificationState::default())
         .manage(tray::AppExitState::default())
         .manage(tray::TrayUsageState::default())
+        .manage(DashboardRefreshState::default())
         .manage(tray::MainWindowGeometryState::default())
         .manage(tray::MiniWindowGeometryState::default())
         .setup(|app| {
@@ -611,6 +634,41 @@ fn notification_status(
 }
 
 pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardResult {
+    let requested_at = Instant::now();
+    let Some(state) = app.try_state::<DashboardRefreshState>() else {
+        let client = reqwest::Client::new();
+        return collect_dashboard_fresh(app, &client).await;
+    };
+    let _gate = state.gate.lock().await;
+
+    let shared_result = state.latest.lock().ok().and_then(|latest| {
+        latest
+            .as_ref()
+            .filter(|completed| refresh_satisfies_request(completed.completed_at, requested_at))
+            .map(|completed| completed.result.clone())
+    });
+    if let Some(result) = shared_result {
+        return result;
+    }
+
+    let result = collect_dashboard_fresh(app, &state.client).await;
+    if let Ok(mut latest) = state.latest.lock() {
+        *latest = Some(CompletedDashboardRefresh {
+            completed_at: Instant::now(),
+            result: result.clone(),
+        });
+    }
+    result
+}
+
+fn refresh_satisfies_request(completed_at: Instant, requested_at: Instant) -> bool {
+    completed_at >= requested_at
+}
+
+async fn collect_dashboard_fresh(
+    app: &tauri::AppHandle,
+    client: &reqwest::Client,
+) -> CodexDashboardResult {
     let app_settings = match settings::load_settings(app) {
         Ok(settings) => settings,
         Err(error) => {
@@ -668,15 +726,13 @@ pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardR
         }
     };
 
-    let client = reqwest::Client::new();
     let endpoints = core_endpoints();
-    let usage = api_client::query_json_endpoint(
-        &client,
+    let usage_request = api_client::query_json_endpoint(
+        client,
         &endpoints[0],
         token,
         credentials.account_id.as_deref(),
-    )
-    .await;
+    );
     let daily_workspace_range = daily_workspace_usage_date_range(app, &app_settings);
     let daily_workspace_url = api_client::endpoint_url_with_query(
         &endpoints[1],
@@ -685,12 +741,16 @@ pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardR
             ("end_date", daily_workspace_range.end_date.as_str()),
         ],
     );
-    let daily_workspace =
-        match cached_daily_workspace_result(app, &app_settings, &daily_workspace_url, now_ms()) {
-            Ok(Some(result)) => result,
-            Ok(None) | Err(_) => {
+    let cached_daily_workspace =
+        cached_daily_workspace_result(app, &app_settings, &daily_workspace_url, now_ms())
+            .ok()
+            .flatten();
+    let daily_workspace_request = async {
+        match cached_daily_workspace {
+            Some(result) => result,
+            None => {
                 api_client::query_json_endpoint_with_url(
-                    &client,
+                    client,
                     &endpoints[1],
                     &daily_workspace_url,
                     token,
@@ -698,14 +758,19 @@ pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardR
                 )
                 .await
             }
-        };
-    let mut reset_credits = api_client::query_json_endpoint(
-        &client,
+        }
+    };
+    let reset_credits_request = api_client::query_json_endpoint(
+        client,
         &RATE_LIMIT_RESET_CREDITS,
         token,
         credentials.account_id.as_deref(),
-    )
-    .await;
+    );
+    let (usage, daily_workspace, mut reset_credits) = tokio::join!(
+        usage_request,
+        daily_workspace_request,
+        reset_credits_request
+    );
     reset_credits.raw_response = None;
     let credentials = if api_client::endpoint_is_auth_error(&usage)
         || api_client::endpoint_is_auth_error(&daily_workspace)
@@ -1329,6 +1394,16 @@ pub(crate) fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_refresh_only_satisfies_requests_that_were_already_waiting() {
+        let first_request = Instant::now();
+        let completion = first_request + std::time::Duration::from_millis(10);
+        let later_request = completion + std::time::Duration::from_millis(10);
+
+        assert!(refresh_satisfies_request(completion, first_request));
+        assert!(!refresh_satisfies_request(completion, later_request));
+    }
 
     #[test]
     fn daily_workspace_cache_freshness_uses_eight_hour_ttl() {
