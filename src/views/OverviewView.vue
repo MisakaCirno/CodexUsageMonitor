@@ -127,16 +127,6 @@
             </div>
           </header>
 
-          <div
-            v-if="fiveHourQuotaUnavailable"
-            class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900"
-            role="status"
-          >
-            <span class="size-2 shrink-0 rounded-full bg-emerald-500"></span>
-            <strong>5 小时限制当前未启用</strong>
-            <span class="text-emerald-800">接口目前仅返回 7 天额度；历史 5 小时记录仍会保留在图中。</span>
-          </div>
-
           <div v-if="quotaHistoryOption" class="grid gap-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2">
@@ -313,6 +303,10 @@ const settingsQuery = useQuery<SettingsState>({
   queryKey: ["settings"],
   queryFn: backend.getSettings
 });
+const settingsState = computed(() => settingsQuery.data.value ?? null);
+const currentManualSubscription = computed(() => settingsState.value
+  ? settingsState.value.manualSubscription
+  : result.value?.manualSubscription ?? null);
 
 const saveSettingsMutation = useMutation({
   mutationFn: backend.saveSettings,
@@ -360,7 +354,9 @@ const quotaHistoryQuery = useQuery<ReportUsageWindow[]>({
 });
 
 const sevenDayUsageRange = computed(() => currentSevenDayQuotaDateRange(result.value) ?? recentDateRange(7));
-const subscriptionUsageRange = computed(() => subscriptionDateRange(result.value?.manualSubscription?.renewalOrExpirationDate ?? null));
+const subscriptionUsageRange = computed(() => subscriptionDateRange(
+  currentManualSubscription.value?.renewalOrExpirationDate ?? null
+));
 
 const sevenDayUsageReportQuery = useQuery<UsageReport>({
   queryKey: computed(() => [
@@ -442,7 +438,6 @@ const usageSummaryError = computed(() => {
   const error = sevenDayUsageReportQuery.error.value ?? subscriptionUsageReportQuery.error.value;
   return error ? formatError(error) : null;
 });
-const settingsState = computed(() => settingsQuery.data.value ?? null);
 const priceSettingsError = computed(() => {
   const error = settingsQuery.error.value ?? saveSettingsMutation.error.value;
   return error ? formatError(error) : null;

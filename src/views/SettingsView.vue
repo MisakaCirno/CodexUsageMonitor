@@ -65,6 +65,7 @@ const saveMutation = useMutation({
   mutationFn: backend.saveSettings,
   onSuccess: async (state) => {
     appStore.setLocale(state.settings.locale);
+    queryClient.setQueryData(["settings"], state);
     await refreshSettingsData();
   }
 });
@@ -73,6 +74,7 @@ const resetMutation = useMutation({
   mutationFn: backend.resetSettings,
   onSuccess: async (state) => {
     appStore.setLocale(state.settings.locale);
+    queryClient.setQueryData(["settings"], state);
     await refreshSettingsData();
   }
 });

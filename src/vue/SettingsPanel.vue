@@ -199,7 +199,12 @@
           <scheduler-status :status="schedulerStatus" :run-result="schedulerRunResult" />
         </n-card>
 
-        <n-card title="订阅计划" :bordered="false" class="app-surface settings-card">
+        <n-card
+          id="subscription-plan-settings"
+          title="订阅计划"
+          :bordered="false"
+          class="app-surface settings-card"
+        >
           <template #header-extra>
             <n-button size="small" secondary @click="openSubscriptionPasteDialog">网页导入</n-button>
           </template>
@@ -209,6 +214,17 @@
               <span class="settings-label">ChatGPT 套餐</span>
               <div class="settings-value">
                 <n-input v-model:value="draft.manualSubscription.chatgptPlan" clearable placeholder="ChatGPT Pro 20x" />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">订阅周期</span>
+              <div class="settings-value">
+                <n-select
+                  v-model:value="draft.manualSubscription.billingPeriod"
+                  :options="billingPeriodOptions"
+                  clearable
+                  placeholder="未设置"
+                />
               </div>
             </article>
             <article class="settings-row">
@@ -342,7 +358,7 @@
                 readonly
                 :autosize="{ minRows: 5, maxRows: 8 }"
               />
-              <p>在已登录的 chatgpt.com 页面打开 DevTools Console，执行这段脚本，然后复制弹窗里的 JSON。</p>
+              <p>在已登录的 chatgpt.com 页面执行脚本。若脚本进入监听状态，请关闭并重新打开 ChatGPT 的订阅设置；捕获完成后复制弹窗里的 JSON。</p>
             </section>
 
             <section class="subscription-import-section">
@@ -379,6 +395,10 @@
                 <div>
                   <dt>有效订阅</dt>
                   <dd>{{ subscriptionImportActiveLabel(subscriptionImportPreview.active) }}</dd>
+                </div>
+                <div>
+                  <dt>订阅周期</dt>
+                  <dd>{{ subscriptionImportPreview.billingPeriodLabel || subscriptionImportPreview.billingPeriod || "-" }}</dd>
                 </div>
                 <div>
                   <dt>续订/到期</dt>
@@ -425,7 +445,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch, type PropType } from "vue";
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch, type PropType } from "vue";
+import { useRoute } from "vue-router";
 import { RotateCcw, Save } from "lucide-vue-next";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -497,6 +518,7 @@ const emit = defineEmits<{
   runScheduler: [];
 }>();
 
+const route = useRoute();
 const settingsStatusDotClass = computed(() => {
   const normalized = props.status.toLowerCase();
   if (normalized.includes("诊断失败")) return "settings-status-dot--warning";
@@ -526,6 +548,12 @@ const localeOptions = [
   { label: "中文", value: "zh-CN" },
   { label: "English", value: "en-US" }
 ];
+const billingPeriodOptions = [
+  { label: "月度", value: "monthly" },
+  { label: "年度", value: "yearly" },
+  { label: "每周", value: "weekly" },
+  { label: "每日", value: "daily" }
+];
 
 watch(
   () => props.state?.settings,
@@ -539,6 +567,19 @@ watch(subscriptionPasteText, () => {
   subscriptionImportPreview.value = null;
   subscriptionPasteError.value = null;
 });
+
+watch(
+  () => ({ hash: route.hash, ready: Boolean(draft.value) }),
+  async ({ hash, ready }) => {
+    if (hash !== "#subscription-plan-settings" || !ready) return;
+    await nextTick();
+    document.getElementById("subscription-plan-settings")?.scrollIntoView({
+      behavior: "smooth",
+      block: "start"
+    });
+  },
+  { immediate: true }
+);
 
 const fallbackMiniPreviewWindows: MiniQuotaWindow[] = [
   previewWindow("5h", "5 小时", 82),
@@ -698,6 +739,7 @@ function applySubscriptionPasteText(): void {
 
   draft.value.manualSubscription.rawText = preview.rawText || subscriptionPasteText.value.trim();
   draft.value.manualSubscription.chatgptPlan = preview.chatgptPlan;
+  draft.value.manualSubscription.billingPeriod = preview.billingPeriod ?? "";
   draft.value.manualSubscription.renewalOrExpirationDate = preview.renewalOrExpirationDate;
   draft.value.manualSubscription.renewalOrExpirationAtMs = preview.renewalOrExpirationAtMs;
   subscriptionPasteError.value = null;
@@ -965,6 +1007,10 @@ function statusLine(label: string, value: string, detail: string) {
 
 .settings-card {
   width: 100%;
+}
+
+#subscription-plan-settings {
+  scroll-margin-top: 112px;
 }
 
 .settings-card :deep(.n-card-header) {

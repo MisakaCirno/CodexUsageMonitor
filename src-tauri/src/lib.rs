@@ -1066,6 +1066,7 @@ fn finalize_dashboard(
         manual_subscription: subscription::manual_subscription_info(
             &app_settings.manual_subscription.raw_text,
             &app_settings.manual_subscription.chatgpt_plan,
+            &app_settings.manual_subscription.billing_period,
             &app_settings.manual_subscription.renewal_or_expiration_date,
             app_settings.manual_subscription.renewal_or_expiration_at_ms,
         ),

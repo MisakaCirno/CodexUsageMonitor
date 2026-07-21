@@ -6,6 +6,8 @@ use serde_json::Value;
 #[serde(rename_all = "camelCase")]
 pub struct ManualSubscriptionInfo {
     pub chatgpt_plan: String,
+    pub billing_period: Option<String>,
+    pub billing_period_label: Option<String>,
     pub renewal_or_expiration_date: String,
     pub renewal_or_expiration_date_ms: Option<i64>,
     pub renewal_or_expiration_at_ms: Option<i64>,
@@ -22,6 +24,8 @@ pub struct SubscriptionImportPreview {
     pub source: String,
     pub message: String,
     pub chatgpt_plan: String,
+    pub billing_period: Option<String>,
+    pub billing_period_label: Option<String>,
     pub renewal_or_expiration_date: String,
     pub renewal_or_expiration_at_ms: Option<i64>,
     pub status: String,
@@ -51,12 +55,14 @@ struct JsonSubscriptionDate {
 pub fn manual_subscription_info(
     raw_text: &str,
     chatgpt_plan: &str,
+    billing_period: &str,
     renewal_or_expiration_date: &str,
     renewal_or_expiration_at_ms: Option<i64>,
 ) -> Option<ManualSubscriptionInfo> {
     let parsed_text = parse_subscription_text(raw_text);
     let precise_date = renewal_or_expiration_at_ms.and_then(local_date_from_epoch_ms);
     let has_explicit_fields = !chatgpt_plan.trim().is_empty()
+        || !billing_period.trim().is_empty()
         || !renewal_or_expiration_date.trim().is_empty()
         || renewal_or_expiration_at_ms.is_some();
     let chatgpt_plan = non_empty(chatgpt_plan).or_else(|| {
@@ -83,9 +89,13 @@ pub fn manual_subscription_info(
     } else {
         "manual_text"
     };
+    let billing_period = normalize_billing_period(billing_period);
+    let billing_period_label = billing_period.as_deref().map(format_billing_period_label);
 
     Some(ManualSubscriptionInfo {
         chatgpt_plan,
+        billing_period,
+        billing_period_label,
         renewal_or_expiration_date: renewal_or_expiration_date.format("%Y-%m-%d").to_string(),
         renewal_or_expiration_date_ms: renewal_or_expiration_at_ms
             .or_else(|| local_date_ms(renewal_or_expiration_date)),
@@ -133,9 +143,10 @@ pub fn parse_subscription_import(raw_text: &str) -> SubscriptionImportPreview {
 pub fn normalized_subscription_fields(
     raw_text: String,
     chatgpt_plan: String,
+    billing_period: String,
     renewal_or_expiration_date: String,
     renewal_or_expiration_at_ms: Option<i64>,
-) -> (String, String, String, Option<i64>) {
+) -> (String, String, String, String, Option<i64>) {
     let raw_text = raw_text.trim().to_string();
     let parsed_text = parse_subscription_text(&raw_text);
     let renewal_or_expiration_at_ms = normalize_epoch_ms(renewal_or_expiration_at_ms);
@@ -158,10 +169,12 @@ pub fn normalized_subscription_fields(
         .unwrap_or_default();
     let renewal_or_expiration_at_ms = parse_date_input(&renewal_or_expiration_date)
         .and_then(|date| matching_precise_epoch_ms(renewal_or_expiration_at_ms, date));
+    let billing_period = normalize_billing_period(&billing_period).unwrap_or_default();
 
     (
         raw_text,
         chatgpt_plan,
+        billing_period,
         renewal_or_expiration_date,
         renewal_or_expiration_at_ms,
     )
@@ -175,6 +188,8 @@ impl SubscriptionImportPreview {
             source: "unknown".to_string(),
             message: message.to_string(),
             chatgpt_plan: String::new(),
+            billing_period: None,
+            billing_period_label: None,
             renewal_or_expiration_date: String::new(),
             renewal_or_expiration_at_ms: None,
             status: "unknown".to_string(),
@@ -196,6 +211,8 @@ impl SubscriptionImportPreview {
             source: "manual_text".to_string(),
             message: "已识别旧格式订阅文本。".to_string(),
             chatgpt_plan: parsed.chatgpt_plan,
+            billing_period: None,
+            billing_period_label: None,
             renewal_or_expiration_date,
             renewal_or_expiration_at_ms: None,
             status_label: renewal_status_label(&parsed.status).to_string(),
@@ -240,8 +257,16 @@ fn subscription_json_candidate_nodes(payload: &Value) -> Vec<&Value> {
         candidates.push(default_account);
     }
 
+    if let Some(default_account) = payload.get("default").filter(|value| value.is_object()) {
+        candidates.push(default_account);
+    }
+
     if let Some(accounts) = payload.get("accounts").and_then(Value::as_array) {
         candidates.extend(accounts.iter().filter(|value| value.is_object()));
+    }
+
+    if let Some(accounts) = payload.get("accounts").and_then(Value::as_object) {
+        candidates.extend(accounts.values().filter(|value| value.is_object()));
     }
 
     if payload.get("entitlement").is_some() || payload.get("account").is_some() {
@@ -258,11 +283,16 @@ fn parse_subscription_json_node(
     let entitlement = node.get("entitlement").filter(|value| value.is_object());
     let account = node.get("account").filter(|value| value.is_object());
     let active = json_bool(entitlement, "has_active_subscription");
-    let account_structure = json_string(Some(node), "structure");
+    let account_structure =
+        json_string(Some(node), "structure").or_else(|| json_string(account, "structure"));
     let account_plan_type =
         json_string(account, "plan_type").or_else(|| json_string(Some(node), "plan_type"));
     let subscription_plan = json_string(entitlement, "subscription_plan");
-    let workspace_type = json_string(Some(node), "workspace_type");
+    let billing_period = json_string(entitlement, "billing_period")
+        .and_then(|value| normalize_billing_period(&value));
+    let billing_period_label = billing_period.as_deref().map(format_billing_period_label);
+    let workspace_type = json_string(Some(node), "workspace_type")
+        .or_else(|| json_string(account, "workspace_type"));
     let plan = subscription_plan
         .as_deref()
         .or(account_plan_type.as_deref())
@@ -298,6 +328,8 @@ fn parse_subscription_json_node(
         source: "chatgpt_web".to_string(),
         message: message.to_string(),
         chatgpt_plan: plan,
+        billing_period,
+        billing_period_label,
         renewal_or_expiration_date,
         renewal_or_expiration_at_ms,
         status: status.to_string(),
@@ -446,6 +478,32 @@ fn format_chatgpt_plan(value: &str) -> String {
     };
 
     plan.chars().take(80).collect()
+}
+
+fn normalize_billing_period(value: &str) -> Option<String> {
+    let normalized = value.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+
+    let period = match normalized.as_str() {
+        "month" | "monthly" => "monthly".to_string(),
+        "year" | "yearly" | "annual" | "annually" => "yearly".to_string(),
+        "week" | "weekly" => "weekly".to_string(),
+        "day" | "daily" => "daily".to_string(),
+        _ => normalized.chars().take(40).collect(),
+    };
+    Some(period)
+}
+
+fn format_billing_period_label(value: &str) -> String {
+    match value {
+        "monthly" => "月度".to_string(),
+        "yearly" => "年度".to_string(),
+        "weekly" => "每周".to_string(),
+        "daily" => "每日".to_string(),
+        _ => value.to_string(),
+    }
 }
 
 fn subscription_import_raw_text(
@@ -619,6 +677,7 @@ mod tests {
             "ChatGPT Pro 20x\n\n你的套餐将于 2026年7月7日 自动续订",
             "",
             "",
+            "",
             None,
         )
         .expect("parsed subscription");
@@ -633,7 +692,8 @@ mod tests {
     #[test]
     fn skips_planless_text() {
         assert!(
-            manual_subscription_info("你的套餐将于 2026年7月7日 自动续订", "", "", None).is_none()
+            manual_subscription_info("你的套餐将于 2026年7月7日 自动续订", "", "", "", None)
+                .is_none()
         );
     }
 
@@ -641,6 +701,7 @@ mod tests {
     fn accepts_full_width_digits() {
         let parsed = manual_subscription_info(
             "ChatGPT Plus\n套餐有效期至 ２０２６年０７月０７日",
+            "",
             "",
             "",
             None,
@@ -656,6 +717,7 @@ mod tests {
         let parsed = manual_subscription_info(
             "ChatGPT Plus\n你的套餐将于 2026年7月7日 自动续订",
             "ChatGPT Pro 20x",
+            "",
             "2026-08-08",
             None,
         )
@@ -669,19 +731,26 @@ mod tests {
 
     #[test]
     fn normalizes_empty_fields_from_pasted_text() {
-        let (raw_text, chatgpt_plan, renewal_or_expiration_date, renewal_or_expiration_at_ms) =
-            normalized_subscription_fields(
-                " ChatGPT Pro 20x\n你的套餐将于 2026年7月7日 自动续订 ".to_string(),
-                "".to_string(),
-                "".to_string(),
-                None,
-            );
+        let (
+            raw_text,
+            chatgpt_plan,
+            billing_period,
+            renewal_or_expiration_date,
+            renewal_or_expiration_at_ms,
+        ) = normalized_subscription_fields(
+            " ChatGPT Pro 20x\n你的套餐将于 2026年7月7日 自动续订 ".to_string(),
+            "".to_string(),
+            "".to_string(),
+            "".to_string(),
+            None,
+        );
 
         assert_eq!(
             raw_text,
             "ChatGPT Pro 20x\n你的套餐将于 2026年7月7日 自动续订"
         );
         assert_eq!(chatgpt_plan, "ChatGPT Pro 20x");
+        assert_eq!(billing_period, "");
         assert_eq!(renewal_or_expiration_date, "2026-07-07");
         assert_eq!(renewal_or_expiration_at_ms, None);
     }
@@ -693,23 +762,33 @@ mod tests {
             .single()
             .expect("local datetime")
             .timestamp_millis();
-        let (raw_text, chatgpt_plan, renewal_or_expiration_date, renewal_or_expiration_at_ms) =
-            normalized_subscription_fields(
-                "".to_string(),
-                "ChatGPT Pro".to_string(),
-                "".to_string(),
-                Some(precise_ms),
-            );
+        let (
+            raw_text,
+            chatgpt_plan,
+            billing_period,
+            renewal_or_expiration_date,
+            renewal_or_expiration_at_ms,
+        ) = normalized_subscription_fields(
+            "".to_string(),
+            "ChatGPT Pro".to_string(),
+            "ANNUAL".to_string(),
+            "".to_string(),
+            Some(precise_ms),
+        );
 
         assert_eq!(raw_text, "");
         assert_eq!(chatgpt_plan, "ChatGPT Pro");
+        assert_eq!(billing_period, "yearly");
         assert_eq!(renewal_or_expiration_date, "2026-07-07");
         assert_eq!(renewal_or_expiration_at_ms, Some(precise_ms));
 
-        let parsed = manual_subscription_info("", "ChatGPT Pro", "2026-07-07", Some(precise_ms))
-            .expect("precise subscription");
+        let parsed =
+            manual_subscription_info("", "ChatGPT Pro", "yearly", "2026-07-07", Some(precise_ms))
+                .expect("precise subscription");
         assert_eq!(parsed.renewal_or_expiration_date_ms, Some(precise_ms));
         assert_eq!(parsed.renewal_or_expiration_at_ms, Some(precise_ms));
+        assert_eq!(parsed.billing_period.as_deref(), Some("yearly"));
+        assert_eq!(parsed.billing_period_label.as_deref(), Some("年度"));
     }
 
     #[test]
@@ -728,6 +807,7 @@ mod tests {
                     "entitlement": {{
                         "has_active_subscription": true,
                         "subscription_plan": "chatgptproplan",
+                        "billing_period": "monthly",
                         "renews_at": {{ "epoch_ms": {precise_ms} }}
                     }}
                 }}
@@ -740,6 +820,8 @@ mod tests {
         assert!(preview.importable);
         assert_eq!(preview.source, "chatgpt_web");
         assert_eq!(preview.chatgpt_plan, "ChatGPT Pro");
+        assert_eq!(preview.billing_period.as_deref(), Some("monthly"));
+        assert_eq!(preview.billing_period_label.as_deref(), Some("月度"));
         assert_eq!(preview.renewal_or_expiration_date, "2026-07-07");
         assert_eq!(preview.renewal_or_expiration_at_ms, Some(precise_ms));
         assert_eq!(preview.status, "auto_renews");
@@ -771,5 +853,38 @@ mod tests {
         assert_eq!(preview.active, Some(false));
         assert_eq!(preview.message, "当前账号未检测到有效订阅。");
         assert_eq!(preview.raw_text, "");
+    }
+
+    #[test]
+    fn previews_raw_accounts_check_payload() {
+        let preview = parse_subscription_import(
+            r#"{
+                "accounts": {
+                    "account-id": {
+                        "account": {
+                            "structure": "personal",
+                            "plan_type": "pro"
+                        },
+                        "entitlement": {
+                            "has_active_subscription": true,
+                            "subscription_plan": "chatgptpro",
+                            "billing_period": "monthly",
+                            "renews_at": "2026-08-10T16:39:26+00:00"
+                        },
+                        "last_active_subscription": {
+                            "will_renew": true
+                        }
+                    }
+                },
+                "account_ordering": ["account-id"]
+            }"#,
+        );
+
+        assert!(preview.recognized);
+        assert!(preview.importable);
+        assert_eq!(preview.chatgpt_plan, "ChatGPT Pro");
+        assert_eq!(preview.billing_period.as_deref(), Some("monthly"));
+        assert_eq!(preview.billing_period_label.as_deref(), Some("月度"));
+        assert_eq!(preview.status, "auto_renews");
     }
 }

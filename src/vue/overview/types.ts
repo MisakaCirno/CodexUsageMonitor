@@ -19,6 +19,8 @@ export type QuotaWindowDisplay = {
   resetIn: string;
   usedPercent: number | null;
   tone: Tone;
+  availability: "available" | "temporarily_unavailable";
+  unavailableHint: string | null;
 };
 
 export type EndpointDisplay = {

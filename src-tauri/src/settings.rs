@@ -10,7 +10,7 @@ use tauri::Manager;
 
 use crate::{storage, subscription};
 
-pub const SETTINGS_SCHEMA_VERSION: u16 = 8;
+pub const SETTINGS_SCHEMA_VERSION: u16 = 9;
 pub const DEFAULT_SETTINGS_FILE_NAME: &str = "settings.json";
 pub const PORTABLE_MARKER_FILE_NAME: &str = "portable.json";
 pub const PORTABLE_DATA_DIR_NAME: &str = "data";
@@ -77,6 +77,7 @@ pub struct UsageAlertSettings {
 pub struct ManualSubscriptionSettings {
     pub raw_text: String,
     pub chatgpt_plan: String,
+    pub billing_period: String,
     pub renewal_or_expiration_date: String,
     pub renewal_or_expiration_at_ms: Option<i64>,
 }
@@ -423,6 +424,7 @@ fn settings_state_from_settings(
         manual_subscription: subscription::manual_subscription_info(
             &settings.manual_subscription.raw_text,
             &settings.manual_subscription.chatgpt_plan,
+            &settings.manual_subscription.billing_period,
             &settings.manual_subscription.renewal_or_expiration_date,
             settings.manual_subscription.renewal_or_expiration_at_ms,
         ),
@@ -443,11 +445,13 @@ fn normalize_settings(mut settings: AppSettings) -> AppSettings {
     (
         settings.manual_subscription.raw_text,
         settings.manual_subscription.chatgpt_plan,
+        settings.manual_subscription.billing_period,
         settings.manual_subscription.renewal_or_expiration_date,
         settings.manual_subscription.renewal_or_expiration_at_ms,
     ) = subscription::normalized_subscription_fields(
         settings.manual_subscription.raw_text,
         settings.manual_subscription.chatgpt_plan,
+        settings.manual_subscription.billing_period,
         settings.manual_subscription.renewal_or_expiration_date,
         settings.manual_subscription.renewal_or_expiration_at_ms,
     );
@@ -740,6 +744,7 @@ mod tests {
         assert_eq!(settings.main_window.width, None);
         assert!(!settings.main_window.maximized);
         assert!(!settings.overview_ui.reset_credit_list_collapsed);
+        assert_eq!(settings.manual_subscription.billing_period, "");
     }
 
     #[test]
@@ -810,6 +815,12 @@ mod tests {
                 output_per_million: 2.0,
             }],
             active_price_profile_id: "missing".to_string(),
+            manual_subscription: ManualSubscriptionSettings {
+                chatgpt_plan: "ChatGPT Pro".to_string(),
+                billing_period: "ANNUAL".to_string(),
+                renewal_or_expiration_date: "2026-08-10".to_string(),
+                ..ManualSubscriptionSettings::default()
+            },
             ..AppSettings::default()
         };
 
@@ -833,6 +844,7 @@ mod tests {
             100.0
         );
         assert_eq!(loaded.active_price_profile_id, "custom");
+        assert_eq!(loaded.manual_subscription.billing_period, "yearly");
         assert_eq!(loaded.main_window.position_x, None);
         assert_eq!(loaded.main_window.position_y, None);
         assert_eq!(loaded.main_window.width, Some(820));

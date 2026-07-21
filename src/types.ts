@@ -709,12 +709,15 @@ export type OverviewUiSettings = {
 export type ManualSubscriptionSettings = {
   rawText: string;
   chatgptPlan: string;
+  billingPeriod: string;
   renewalOrExpirationDate: string;
   renewalOrExpirationAtMs: number | null;
 };
 
 export type ManualSubscriptionInfo = {
   chatgptPlan: string;
+  billingPeriod: string | null;
+  billingPeriodLabel: string | null;
   renewalOrExpirationDate: string;
   renewalOrExpirationDateMs: number | null;
   renewalOrExpirationAtMs: number | null;
@@ -729,6 +732,8 @@ export type SubscriptionImportPreview = {
   source: string;
   message: string;
   chatgptPlan: string;
+  billingPeriod: string | null;
+  billingPeriodLabel: string | null;
   renewalOrExpirationDate: string;
   renewalOrExpirationAtMs: number | null;
   status: string;

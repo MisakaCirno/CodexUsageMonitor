@@ -28,12 +28,47 @@
         class="overflow-hidden rounded-lg border bg-white text-sm shadow-sm"
         :class="subscriptionBanner ? subscriptionBannerToneClass : 'border-dashed border-slate-300 bg-white/70'"
       >
-        <div class="grid gap-2 px-4 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-          <div class="min-w-0">
+        <div
+          class="px-4"
+          :class="resetCreditListCollapsed
+            ? 'flex min-h-11 items-center justify-between gap-3 py-2'
+            : 'grid gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center'"
+        >
+          <div v-if="resetCreditListCollapsed" class="flex min-w-0 items-center gap-2 overflow-hidden text-xs">
+            <span class="shrink-0 font-medium text-slate-400">订阅计划</span>
+            <span class="h-3 w-px shrink-0 bg-slate-200" aria-hidden="true"></span>
+            <template v-if="subscriptionBanner">
+              <strong class="min-w-0 truncate text-sm font-semibold text-slate-950">{{ subscriptionBanner.plan }}</strong>
+              <span v-if="subscriptionBanner.billingPeriodLabel" class="shrink-0 text-slate-500">{{ subscriptionBanner.billingPeriodLabel }}</span>
+              <span class="shrink-0 font-medium text-slate-700">{{ subscriptionBanner.remainingLabel }}</span>
+              <button
+                v-if="subscriptionBanner.expired"
+                type="button"
+                class="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-red-200 bg-white/80 px-1.5 text-[11px] font-medium text-red-700 transition hover:border-red-300 hover:bg-white"
+                @click="openSubscriptionSettings"
+              >
+                <pencil-line class="h-3 w-3" aria-hidden="true" />
+                填写
+              </button>
+              <span class="hidden truncate text-slate-500 sm:inline">{{ subscriptionBanner.dateLabel }}</span>
+            </template>
+            <span v-else class="truncate font-medium text-slate-600">未设置订阅计划</span>
+          </div>
+          <div v-else class="min-w-0">
             <span class="text-xs font-medium text-slate-400">订阅计划</span>
             <strong v-if="subscriptionBanner" class="mt-0.5 block truncate text-base font-semibold text-slate-950">{{ subscriptionBanner.plan }}</strong>
             <span v-if="subscriptionBanner" class="mt-1 block truncate text-xs text-slate-500">
+              <span v-if="subscriptionBanner.billingPeriodLabel" class="mr-2">{{ subscriptionBanner.billingPeriodLabel }}</span>
               <span class="font-medium text-slate-700">{{ subscriptionBanner.remainingLabel }}</span>
+              <button
+                v-if="subscriptionBanner.expired"
+                type="button"
+                class="ml-2 inline-flex h-6 items-center gap-1 rounded border border-red-200 bg-white/80 px-1.5 align-middle text-[11px] font-medium text-red-700 transition hover:border-red-300 hover:bg-white"
+                @click="openSubscriptionSettings"
+              >
+                <pencil-line class="h-3 w-3" aria-hidden="true" />
+                填写
+              </button>
               <span class="ml-2">{{ subscriptionBanner.dateLabel }}</span>
             </span>
             <span v-else class="mt-0.5 block text-sm text-slate-500">
@@ -44,12 +79,18 @@
           <button
             v-if="resetCreditRows.length"
             type="button"
-            class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+            class="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+            :class="resetCreditListCollapsed ? 'h-8 px-2.5' : 'h-9 px-3'"
             :aria-expanded="!resetCreditListCollapsed"
+            :aria-label="resetCreditListCollapsed ? `展开 ${resetCreditRows.length} 张重置卡` : '折叠重置卡列表'"
             @click="toggleResetCreditList"
           >
             <span>重置卡 {{ resetCreditRows.length }}</span>
-            <span class="text-slate-400">{{ resetCreditListCollapsed ? "展开" : "折叠" }}</span>
+            <chevron-down
+              class="h-3.5 w-3.5 text-slate-400 transition-transform"
+              :class="{ 'rotate-180': !resetCreditListCollapsed }"
+              aria-hidden="true"
+            />
           </button>
         </div>
         <div v-if="resetCreditRows.length && !resetCreditListCollapsed" class="border-t border-slate-200">
@@ -312,7 +353,9 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import { useRouter } from "vue-router";
 import { NAlert, NButton, NInput, NInputNumber } from "naive-ui";
+import { ChevronDown, PencilLine } from "lucide-vue-next";
 import {
   clampPercent,
   formatCompact,
@@ -350,9 +393,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 type SubscriptionBanner = {
   plan: string;
+  billingPeriodLabel: string | null;
   remainingLabel: string;
   dateLabel: string;
   tone: Tone;
+  expired: boolean;
 };
 
 type UsageAccessState = {
@@ -415,6 +460,7 @@ const emit = defineEmits<{
   setResetCreditListCollapsed: [collapsed: boolean];
 }>();
 
+const router = useRouter();
 const priceSettingsCollapsed = usePersistentBoolean("codex-usage-monitor:overview:price-settings-collapsed", true);
 const resetCreditListCollapsed = ref(false);
 const priceDraft = ref<AppSettings | null>(null);
@@ -439,6 +485,10 @@ function toggleResetCreditList(): void {
   const collapsed = !resetCreditListCollapsed.value;
   resetCreditListCollapsed.value = collapsed;
   emit("setResetCreditListCollapsed", collapsed);
+}
+
+function openSubscriptionSettings(): void {
+  void router.push({ name: "settings", hash: "#subscription-plan-settings" });
 }
 
 const guidance = computed(() => {
@@ -546,21 +596,26 @@ const usageAccessState = computed<UsageAccessState | null>(() => {
     };
   }
 
-  const hasFiveHourWindow = parsed.windows.some((window) => window.limitWindowSeconds === 18_000);
-  const hasSevenDayWindow = parsed.windows.some((window) => window.limitWindowSeconds === 604_800);
-  if (hasSevenDayWindow && !hasFiveHourWindow) {
-    return {
-      type: "info",
-      title: "5 小时额度窗口当前未提供",
-      message: "OpenAI 实时接口目前仅返回 7 天额度窗口。7 天数据仍然有效；5 小时额度不是 0%，也不是已用尽。"
-    };
-  }
-
   return null;
 });
 
-const quotaWindows = computed<QuotaWindowDisplay[]>(() => displayedQuotaWindows.value
-  .map((window) => {
+const fiveHourQuotaUnavailable = computed(() => {
+  const parsed = props.result?.usage.parsedResponse;
+  if (!parsed || parsed.kind !== "wham_usage") return false;
+  if (parsed.access.planType?.trim().toLowerCase() === "free") return false;
+  const hasFiveHourWindow = parsed.windows.some((window) => (
+    window.limitWindowSeconds === 18_000
+    || (window.limitWindowSeconds === null && window.windowKey === "primary")
+  ));
+  const hasSevenDayWindow = parsed.windows.some((window) => (
+    window.limitWindowSeconds === 604_800
+    || (window.limitWindowSeconds === null && window.windowKey === "secondary")
+  ));
+  return hasSevenDayWindow && !hasFiveHourWindow;
+});
+
+const quotaWindows = computed<QuotaWindowDisplay[]>(() => {
+  const windows: QuotaWindowDisplay[] = displayedQuotaWindows.value.map((window) => {
     const remaining = quotaRemainingPercent(window);
     return {
       key: window.key,
@@ -573,9 +628,32 @@ const quotaWindows = computed<QuotaWindowDisplay[]>(() => displayedQuotaWindows.
       resetAt: formatDateTime(window.resetAtMs),
       resetIn: formatDurationSeconds(window.resetAfterSeconds),
       usedPercent: window.usedPercent,
-      tone: quotaTone(remaining)
+      tone: quotaTone(remaining),
+      availability: "available" as const,
+      unavailableHint: null
     };
-  }));
+  });
+
+  if (fiveHourQuotaUnavailable.value && !windows.some((window) => window.shortLabel === "5h")) {
+    windows.unshift({
+      key: "five-hour-temporarily-unavailable",
+      label: "5 小时额度",
+      shortLabel: "5h",
+      remainingLabel: "-",
+      remainingPercent: null,
+      usedLabel: "-",
+      windowSize: "5 小时",
+      resetAt: "-",
+      resetIn: "-",
+      usedPercent: null,
+      tone: "neutral",
+      availability: "temporarily_unavailable",
+      unavailableHint: "OpenAI 实时接口当前仅返回 7 天额度。5 小时额度不是 0%，也不是已用尽；历史采样仍保留在额度变化图中。"
+    });
+  }
+
+  return windows;
+});
 
 const quotaEmptyMessage = computed(() => props.result && !props.result.usage.ok
   ? "额度接口请求失败，且没有可用的历史额度记录。"
@@ -583,7 +661,9 @@ const quotaEmptyMessage = computed(() => props.result && !props.result.usage.ok
 );
 
 const subscriptionBanner = computed<SubscriptionBanner | null>(() => {
-  const subscription = props.result?.manualSubscription;
+  const subscription = props.settingsState
+    ? props.settingsState.manualSubscription
+    : props.result?.manualSubscription;
   if (!subscription) return null;
 
   const expiryMs = subscription.renewalOrExpirationAtMs ?? subscription.renewalOrExpirationDateMs;
@@ -592,9 +672,11 @@ const subscriptionBanner = computed<SubscriptionBanner | null>(() => {
 
   return {
     plan: subscription.chatgptPlan,
+    billingPeriodLabel: subscription.billingPeriodLabel,
     remainingLabel: remaining.label ?? subscription.statusLabel,
     dateLabel: `${subscriptionDateLabel(subscription.renewalOrExpirationDate, subscription.renewalOrExpirationAtMs)} ${subscription.statusLabel}`,
-    tone
+    tone,
+    expired: remaining.label === "已过期"
   };
 });
 
