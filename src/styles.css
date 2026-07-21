@@ -56,6 +56,14 @@ body {
   overflow-x: hidden;
 }
 
+html.mini-window-html,
+body.mini-window-body,
+body.mini-window-body #app {
+  background: transparent !important;
+  min-width: 0;
+  overflow: hidden;
+}
+
 ::selection {
   background: rgba(37, 99, 235, 0.16);
 }

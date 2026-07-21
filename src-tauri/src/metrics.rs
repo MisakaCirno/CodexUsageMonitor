@@ -439,10 +439,8 @@ fn derive_remaining_metrics(
     rows: &[DailyUsageRow],
     weekly_quota: &WeeklyQuotaConfig,
 ) -> RemainingMetrics {
-    let primary = windows.iter().find(|window| window.window_key == "primary");
-    let secondary = windows
-        .iter()
-        .find(|window| window.window_key == "secondary");
+    let primary = find_quota_window(windows, 18_000, "primary");
+    let secondary = find_quota_window(windows, 604_800, "secondary");
 
     RemainingMetrics {
         primary_remaining_percent: remaining_percent(
@@ -457,6 +455,21 @@ fn derive_remaining_metrics(
 
 fn remaining_percent(used_percent: Option<f64>) -> Option<f64> {
     used_percent.map(|value| (100.0 - value).clamp(0.0, 100.0))
+}
+
+fn find_quota_window<'a>(
+    windows: &'a [ParsedUsageWindow],
+    window_seconds: i64,
+    fallback_key: &str,
+) -> Option<&'a ParsedUsageWindow> {
+    windows
+        .iter()
+        .find(|window| window.limit_window_seconds == Some(window_seconds))
+        .or_else(|| {
+            windows.iter().find(|window| {
+                window.limit_window_seconds.is_none() && window.window_key == fallback_key
+            })
+        })
 }
 
 fn estimate_weekly_remaining(
@@ -672,9 +685,19 @@ fn push_low_remaining_alert(
     window_key: &str,
     threshold: f64,
 ) {
+    let expected_seconds = if window_key == "primary" {
+        18_000
+    } else {
+        604_800
+    };
     let Some(window) = window_estimates
         .iter()
-        .find(|window| window.window_key == window_key)
+        .find(|window| window.limit_window_seconds == Some(expected_seconds))
+        .or_else(|| {
+            window_estimates.iter().find(|window| {
+                window.limit_window_seconds.is_none() && window.window_key == window_key
+            })
+        })
     else {
         return;
     };
@@ -857,6 +880,27 @@ mod tests {
             Some(100.0)
         );
         assert_eq!(metrics.usage_estimate.window_estimates.len(), 2);
+    }
+
+    #[test]
+    fn treats_weekly_primary_window_as_seven_day_quota() {
+        let usage = ParsedEndpointData::WhamUsage {
+            access: Default::default(),
+            windows: vec![ParsedUsageWindow {
+                window_key: "primary".to_string(),
+                used_percent: Some(58.0),
+                limit_window_seconds: Some(604_800),
+                reset_at: None,
+                reset_at_ms: Some(date_to_epoch_ms("2026-07-18").expect("valid date")),
+                reset_after_seconds: None,
+            }],
+        };
+
+        let metrics = derive_dashboard_metrics(Some(&usage), None);
+
+        assert_eq!(metrics.remaining.primary_remaining_percent, None);
+        assert_eq!(metrics.remaining.secondary_remaining_percent, Some(42.0));
+        assert_eq!(metrics.usage_estimate.window_estimates.len(), 1);
     }
 
     #[test]

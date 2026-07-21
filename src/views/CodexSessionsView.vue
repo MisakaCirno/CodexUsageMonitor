@@ -409,6 +409,7 @@ import {
 } from "../formatters";
 import { useAppStore } from "../stores/app";
 import PageToolbar from "../vue/layout/PageToolbar.vue";
+import { oneOf, usePersistentUiState } from "../vue/persistentUiState";
 import type {
   CodexConversationTimelineItem,
   CodexModelUsageSummary,
@@ -451,8 +452,16 @@ const queryClient = useQueryClient();
 const appStore = useAppStore();
 const searchText = ref("");
 const includeArchived = ref(false);
-const sortMode = ref<ConversationSortMode>("recent");
-const threadScope = ref<ConversationThreadScope>("main");
+const sortMode = usePersistentUiState<ConversationSortMode>(
+  "codex-usage-monitor:codex-sessions:sort-mode",
+  "recent",
+  oneOf<ConversationSortMode>(["recent", "tokens", "cost"])
+);
+const threadScope = usePersistentUiState<ConversationThreadScope>(
+  "codex-usage-monitor:codex-sessions:thread-scope",
+  "main",
+  oneOf<ConversationThreadScope>(["main", "all", "subagent"])
+);
 const selectedThreadId = ref<string | null>(null);
 const conversationThreadId = ref<string | null>(null);
 const detailScrollRef = ref<HTMLElement | null>(null);

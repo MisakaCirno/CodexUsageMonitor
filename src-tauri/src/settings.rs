@@ -3,13 +3,14 @@ use std::{
     env, fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::Manager;
 
 use crate::{storage, subscription};
 
-pub const SETTINGS_SCHEMA_VERSION: u16 = 4;
+pub const SETTINGS_SCHEMA_VERSION: u16 = 8;
 pub const DEFAULT_SETTINGS_FILE_NAME: &str = "settings.json";
 pub const PORTABLE_MARKER_FILE_NAME: &str = "portable.json";
 pub const PORTABLE_DATA_DIR_NAME: &str = "data";
@@ -17,6 +18,7 @@ const CODEX_AUTH_PATH_ENV: &str = "CODEX_AUTH_PATH";
 const CODEX_HOME_ENV: &str = "CODEX_HOME";
 const DATABASE_PATH_ENV: &str = "CODEX_USAGE_MONITOR_DB_PATH";
 const DEFAULT_LOCALE: &str = "zh-CN";
+static SETTINGS_FILE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -37,6 +39,10 @@ pub struct AppSettings {
     pub weekly_quota: WeeklyQuotaSettings,
     pub usage_alerts: UsageAlertSettings,
     pub manual_subscription: ManualSubscriptionSettings,
+    pub main_window: MainWindowSettings,
+    #[serde(alias = "miniWindowAppearance")]
+    pub mini_window: MiniWindowSettings,
+    pub overview_ui: OverviewUiSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -75,6 +81,35 @@ pub struct ManualSubscriptionSettings {
     pub renewal_or_expiration_at_ms: Option<i64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MiniWindowSettings {
+    pub enabled: bool,
+    pub display_mode: String,
+    pub content_padding_px: u16,
+    pub border_radius_px: u16,
+    pub position_x: Option<i32>,
+    pub position_y: Option<i32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MainWindowSettings {
+    pub position_x: Option<i32>,
+    pub position_y: Option<i32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OverviewUiSettings {
+    pub reset_credit_list_collapsed: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsState {
@@ -106,6 +141,9 @@ impl Default for AppSettings {
             weekly_quota: WeeklyQuotaSettings::default(),
             usage_alerts: UsageAlertSettings::default(),
             manual_subscription: ManualSubscriptionSettings::default(),
+            main_window: MainWindowSettings::default(),
+            mini_window: MiniWindowSettings::default(),
+            overview_ui: OverviewUiSettings::default(),
         }
     }
 }
@@ -143,11 +181,36 @@ impl Default for UsageAlertSettings {
     }
 }
 
+impl Default for MiniWindowSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            display_mode: "ring".to_string(),
+            content_padding_px: 2,
+            border_radius_px: 6,
+            position_x: None,
+            position_y: None,
+            width: None,
+            height: None,
+        }
+    }
+}
+
 pub fn load_settings(app: &tauri::AppHandle) -> Result<AppSettings, String> {
     load_settings_file(&settings_path(app)?)
 }
 
 pub fn save_settings(
+    app: &tauri::AppHandle,
+    settings: AppSettings,
+) -> Result<SettingsState, String> {
+    let _guard = SETTINGS_FILE_LOCK
+        .lock()
+        .map_err(|_| "Settings file lock is poisoned.".to_string())?;
+    save_settings_unlocked(app, settings)
+}
+
+fn save_settings_unlocked(
     app: &tauri::AppHandle,
     settings: AppSettings,
 ) -> Result<SettingsState, String> {
@@ -201,6 +264,94 @@ pub fn save_settings_file(path: &Path, settings: &AppSettings) -> Result<(), Str
     let content = serde_json::to_string_pretty(&settings)
         .map_err(|error| format!("Failed to serialize settings: {error}"))?;
     atomic_write_string(path, &content)
+}
+
+pub fn save_mini_window_mode(
+    app: &tauri::AppHandle,
+    display_mode: String,
+) -> Result<AppSettings, String> {
+    update_settings(app, |settings| {
+        settings.mini_window.display_mode = display_mode;
+    })
+}
+
+pub fn save_mini_window_position(
+    app: &tauri::AppHandle,
+    position_x: i32,
+    position_y: i32,
+) -> Result<AppSettings, String> {
+    update_settings(app, |settings| {
+        settings.mini_window.position_x = Some(position_x);
+        settings.mini_window.position_y = Some(position_y);
+    })
+}
+
+pub fn save_mini_window_geometry(
+    app: &tauri::AppHandle,
+    position: Option<(i32, i32)>,
+    size: Option<(u32, u32)>,
+) -> Result<AppSettings, String> {
+    update_settings(app, |settings| {
+        if let Some((position_x, position_y)) = position {
+            settings.mini_window.position_x = Some(position_x);
+            settings.mini_window.position_y = Some(position_y);
+        }
+        if let Some((width, height)) = size {
+            settings.mini_window.width = Some(width);
+            settings.mini_window.height = Some(height);
+        }
+    })
+}
+
+pub fn save_main_window_geometry(
+    app: &tauri::AppHandle,
+    position: Option<(i32, i32)>,
+    size: Option<(u32, u32)>,
+    maximized: Option<bool>,
+) -> Result<AppSettings, String> {
+    update_settings(app, |settings| {
+        if let Some((position_x, position_y)) = position {
+            settings.main_window.position_x = Some(position_x);
+            settings.main_window.position_y = Some(position_y);
+        }
+        if let Some((width, height)) = size {
+            settings.main_window.width = Some(width);
+            settings.main_window.height = Some(height);
+        }
+        if let Some(maximized) = maximized {
+            settings.main_window.maximized = maximized;
+        }
+    })
+}
+
+pub fn save_mini_window_enabled(
+    app: &tauri::AppHandle,
+    enabled: bool,
+) -> Result<AppSettings, String> {
+    update_settings(app, |settings| {
+        settings.mini_window.enabled = enabled;
+    })
+}
+
+pub fn save_overview_reset_credit_list_collapsed(
+    app: &tauri::AppHandle,
+    collapsed: bool,
+) -> Result<AppSettings, String> {
+    update_settings(app, |settings| {
+        settings.overview_ui.reset_credit_list_collapsed = collapsed;
+    })
+}
+
+fn update_settings(
+    app: &tauri::AppHandle,
+    update: impl FnOnce(&mut AppSettings),
+) -> Result<AppSettings, String> {
+    let _guard = SETTINGS_FILE_LOCK
+        .lock()
+        .map_err(|_| "Settings file lock is poisoned.".to_string())?;
+    let mut settings = load_settings(app)?;
+    update(&mut settings);
+    save_settings_unlocked(app, settings).map(|state| state.settings)
 }
 
 pub(crate) fn normalize_app_settings(settings: AppSettings) -> AppSettings {
@@ -318,6 +469,48 @@ fn normalize_settings(mut settings: AppSettings) -> AppSettings {
         settings.usage_alerts.secondary_remaining_percent_warning,
         20.0,
     );
+    if settings.main_window.position_x.is_none() || settings.main_window.position_y.is_none() {
+        settings.main_window.position_x = None;
+        settings.main_window.position_y = None;
+    }
+    if settings.main_window.width.is_none() || settings.main_window.height.is_none() {
+        settings.main_window.width = None;
+        settings.main_window.height = None;
+    } else {
+        settings.main_window.width = settings
+            .main_window
+            .width
+            .map(|width| width.clamp(820, 8_192));
+        settings.main_window.height = settings
+            .main_window
+            .height
+            .map(|height| height.clamp(560, 8_192));
+    }
+    settings.mini_window.display_mode = match settings.mini_window.display_mode.trim() {
+        "horizontal" => "horizontal",
+        "vertical" => "vertical",
+        _ => "ring",
+    }
+    .to_string();
+    settings.mini_window.content_padding_px = settings.mini_window.content_padding_px.clamp(0, 16);
+    settings.mini_window.border_radius_px = settings.mini_window.border_radius_px.clamp(0, 24);
+    if settings.mini_window.position_x.is_none() || settings.mini_window.position_y.is_none() {
+        settings.mini_window.position_x = None;
+        settings.mini_window.position_y = None;
+    }
+    if settings.mini_window.width.is_none() || settings.mini_window.height.is_none() {
+        settings.mini_window.width = None;
+        settings.mini_window.height = None;
+    } else {
+        settings.mini_window.width = settings
+            .mini_window
+            .width
+            .map(|width| width.clamp(24, 2_048));
+        settings.mini_window.height = settings
+            .mini_window
+            .height
+            .map(|height| height.clamp(24, 2_048));
+    }
 
     settings.price_profiles = normalize_price_profiles(settings.price_profiles);
     if !settings
@@ -537,6 +730,41 @@ mod tests {
             settings.usage_alerts.primary_remaining_percent_warning,
             20.0
         );
+        assert_eq!(settings.mini_window.display_mode, "ring");
+        assert_eq!(settings.mini_window.content_padding_px, 2);
+        assert_eq!(settings.mini_window.border_radius_px, 6);
+        assert_eq!(settings.mini_window.position_x, None);
+        assert_eq!(settings.mini_window.width, None);
+        assert!(!settings.mini_window.enabled);
+        assert_eq!(settings.main_window.position_x, None);
+        assert_eq!(settings.main_window.width, None);
+        assert!(!settings.main_window.maximized);
+        assert!(!settings.overview_ui.reset_credit_list_collapsed);
+    }
+
+    #[test]
+    fn migrates_legacy_mini_window_appearance_settings() {
+        let path = temp_settings_path("legacy-mini-window-settings.json");
+        let _ = fs::remove_file(&path);
+        fs::write(
+            &path,
+            r#"{
+                "miniWindowAppearance": {
+                    "contentPaddingPx": 5,
+                    "borderRadiusPx": 9
+                }
+            }"#,
+        )
+        .expect("write legacy settings");
+
+        let settings = load_settings_file(&path).expect("load legacy settings");
+
+        assert_eq!(settings.mini_window.display_mode, "ring");
+        assert_eq!(settings.mini_window.content_padding_px, 5);
+        assert_eq!(settings.mini_window.border_radius_px, 9);
+        assert_eq!(settings.mini_window.position_x, None);
+
+        let _ = fs::remove_file(path);
     }
 
     #[test]
@@ -556,6 +784,23 @@ mod tests {
                 primary_remaining_percent_warning: f64::NAN,
                 secondary_remaining_percent_warning: 200.0,
                 ..UsageAlertSettings::default()
+            },
+            main_window: MainWindowSettings {
+                position_x: Some(120),
+                position_y: None,
+                width: Some(100),
+                height: Some(10_000),
+                maximized: true,
+            },
+            mini_window: MiniWindowSettings {
+                enabled: true,
+                display_mode: " unsupported ".to_string(),
+                content_padding_px: 100,
+                border_radius_px: 100,
+                position_x: Some(120),
+                position_y: None,
+                width: Some(10_000),
+                height: Some(10),
             },
             price_profiles: vec![PriceProfileSetting {
                 id: " custom ".to_string(),
@@ -588,6 +833,19 @@ mod tests {
             100.0
         );
         assert_eq!(loaded.active_price_profile_id, "custom");
+        assert_eq!(loaded.main_window.position_x, None);
+        assert_eq!(loaded.main_window.position_y, None);
+        assert_eq!(loaded.main_window.width, Some(820));
+        assert_eq!(loaded.main_window.height, Some(8_192));
+        assert!(loaded.main_window.maximized);
+        assert_eq!(loaded.mini_window.display_mode, "ring");
+        assert_eq!(loaded.mini_window.content_padding_px, 16);
+        assert_eq!(loaded.mini_window.border_radius_px, 24);
+        assert_eq!(loaded.mini_window.position_x, None);
+        assert_eq!(loaded.mini_window.position_y, None);
+        assert_eq!(loaded.mini_window.width, Some(2_048));
+        assert_eq!(loaded.mini_window.height, Some(24));
+        assert!(loaded.mini_window.enabled);
 
         let _ = fs::remove_file(path);
     }

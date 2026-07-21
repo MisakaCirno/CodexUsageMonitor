@@ -46,7 +46,7 @@
             type="button"
             class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
             :aria-expanded="!resetCreditListCollapsed"
-            @click="resetCreditListCollapsed = !resetCreditListCollapsed"
+            @click="toggleResetCreditList"
           >
             <span>重置卡 {{ resetCreditRows.length }}</span>
             <span class="text-slate-400">{{ resetCreditListCollapsed ? "展开" : "折叠" }}</span>
@@ -61,7 +61,7 @@
         v-if="!quotaWindows.length"
         class="rounded-lg border border-dashed border-slate-300 bg-white/70 px-4 py-8 text-center text-sm text-slate-500"
       >
-        没有解析到额度窗口。
+        {{ quotaEmptyMessage }}
       </div>
       <div v-else class="grid gap-3 md:grid-cols-2">
         <quota-window-panel
@@ -331,6 +331,7 @@ import type {
   ParsedResetCredit,
   PriceProfileSetting,
   QuotaWindow,
+  ReportUsageWindow,
   SettingsState,
   Totals,
   UsageReport
@@ -355,7 +356,7 @@ type SubscriptionBanner = {
 };
 
 type UsageAccessState = {
-  type: "warning" | "error";
+  type: "info" | "warning" | "error";
   title: string;
   message: string;
 };
@@ -411,10 +412,11 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   savePriceSettings: [settings: AppSettings];
+  setResetCreditListCollapsed: [collapsed: boolean];
 }>();
 
 const priceSettingsCollapsed = usePersistentBoolean("codex-usage-monitor:overview:price-settings-collapsed", true);
-const resetCreditListCollapsed = usePersistentBoolean("codex-usage-monitor:overview:reset-credit-list-collapsed", false);
+const resetCreditListCollapsed = ref(false);
 const priceDraft = ref<AppSettings | null>(null);
 
 watch(
@@ -424,6 +426,20 @@ watch(
   },
   { immediate: true }
 );
+
+watch(
+  () => props.settingsState?.settings.overviewUi.resetCreditListCollapsed,
+  (collapsed) => {
+    if (typeof collapsed === "boolean") resetCreditListCollapsed.value = collapsed;
+  },
+  { immediate: true }
+);
+
+function toggleResetCreditList(): void {
+  const collapsed = !resetCreditListCollapsed.value;
+  resetCreditListCollapsed.value = collapsed;
+  emit("setResetCreditListCollapsed", collapsed);
+}
 
 const guidance = computed(() => {
   const result = props.result;
@@ -465,10 +481,45 @@ const guidance = computed(() => {
   return null;
 });
 
+const liveQuotaWindows = computed(() => orderedQuotaWindows(
+  quotaWindowsFromParsed(props.result?.usage.parsedResponse ?? null)
+));
+const cachedQuotaWindowRows = computed(() => props.sevenDayUsageReport?.latestUsageWindows ?? []);
+const cachedQuotaWindows = computed(() => orderedQuotaWindows(
+  quotaWindowsFromReport(cachedQuotaWindowRows.value)
+));
+const usingCachedQuotaWindows = computed(() => Boolean(
+  props.result
+  && !props.result.usage.ok
+  && !liveQuotaWindows.value.length
+  && cachedQuotaWindows.value.length
+));
+const displayedQuotaWindows = computed(() => {
+  if (liveQuotaWindows.value.length) return liveQuotaWindows.value;
+  return usingCachedQuotaWindows.value ? cachedQuotaWindows.value : [];
+});
+const cachedQuotaCollectedAtMs = computed(() => cachedQuotaWindowRows.value.reduce(
+  (latest, window) => Math.max(latest, window.sourceCollectedAtMs),
+  0
+) || null);
+
 const usageAccessState = computed<UsageAccessState | null>(() => {
   const result = props.result;
   const parsed = result?.usage.parsedResponse;
-  if (!result || !result.usage.ok || !parsed || parsed.kind !== "wham_usage") return null;
+  if (!result) return null;
+
+  if (usingCachedQuotaWindows.value) {
+    const collectedAt = cachedQuotaCollectedAtMs.value;
+    return {
+      type: "warning",
+      title: "当前额度使用最近缓存",
+      message: collectedAt
+        ? `本次额度接口请求失败，正在显示 ${formatFullDateTime(collectedAt)} 的最近一次成功数据；实际额度可能已经变化。`
+        : "本次额度接口请求失败，正在显示最近一次成功数据；实际额度可能已经变化。"
+    };
+  }
+
+  if (!result.usage.ok || !parsed || parsed.kind !== "wham_usage") return null;
 
   const planType = parsed.access.planType?.trim().toLowerCase() ?? null;
   const blocked = parsed.access.allowed === false || parsed.access.limitReached === true;
@@ -495,10 +546,20 @@ const usageAccessState = computed<UsageAccessState | null>(() => {
     };
   }
 
+  const hasFiveHourWindow = parsed.windows.some((window) => window.limitWindowSeconds === 18_000);
+  const hasSevenDayWindow = parsed.windows.some((window) => window.limitWindowSeconds === 604_800);
+  if (hasSevenDayWindow && !hasFiveHourWindow) {
+    return {
+      type: "info",
+      title: "5 小时额度窗口当前未提供",
+      message: "OpenAI 实时接口目前仅返回 7 天额度窗口。7 天数据仍然有效；5 小时额度不是 0%，也不是已用尽。"
+    };
+  }
+
   return null;
 });
 
-const quotaWindows = computed<QuotaWindowDisplay[]>(() => orderedQuotaWindows(quotaWindowsFromParsed(props.result?.usage.parsedResponse ?? null))
+const quotaWindows = computed<QuotaWindowDisplay[]>(() => displayedQuotaWindows.value
   .map((window) => {
     const remaining = quotaRemainingPercent(window);
     return {
@@ -515,6 +576,11 @@ const quotaWindows = computed<QuotaWindowDisplay[]>(() => orderedQuotaWindows(qu
       tone: quotaTone(remaining)
     };
   }));
+
+const quotaEmptyMessage = computed(() => props.result && !props.result.usage.ok
+  ? "额度接口请求失败，且没有可用的历史额度记录。"
+  : "没有解析到额度窗口。"
+);
 
 const subscriptionBanner = computed<SubscriptionBanner | null>(() => {
   const subscription = props.result?.manualSubscription;
@@ -739,12 +805,31 @@ function quotaWindowsFromParsed(parsed: DashboardResult["usage"]["parsedResponse
   });
 }
 
+function quotaWindowsFromReport(windows: ReportUsageWindow[]): QuotaWindow[] {
+  return windows.map((window) => {
+    const fallbackLabel = window.windowKey === "primary"
+      ? "主窗口"
+      : window.windowKey === "secondary"
+        ? "次窗口"
+        : window.windowKey;
+    return {
+      key: window.windowKey,
+      label: formatWindowLabel(window.limitWindowSeconds, fallbackLabel),
+      usedPercent: clampPercent(window.usedPercent),
+      resetAtMs: window.resetAtMs,
+      resetAfterSeconds: window.resetAfterSeconds,
+      windowSeconds: window.limitWindowSeconds
+    };
+  });
+}
+
 function orderedQuotaWindows(windows: QuotaWindow[]): QuotaWindow[] {
-  const primary = windows.find((window) => window.key === "primary" || window.windowSeconds === 18_000);
-  const secondary = windows.find((window) => window.key === "secondary" || window.windowSeconds === 604_800);
-  const ordered = [primary, secondary].filter((window): window is QuotaWindow => Boolean(window));
-  const orderedKeys = new Set(ordered.map((window) => window.key));
-  return [...ordered, ...windows.filter((window) => !orderedKeys.has(window.key))];
+  const fiveHour = windows.find((window) => window.windowSeconds === 18_000)
+    ?? windows.find((window) => window.windowSeconds === null && window.key === "primary");
+  const sevenDay = windows.find((window) => window.windowSeconds === 604_800)
+    ?? windows.find((window) => window.windowSeconds === null && window.key === "secondary");
+  const ordered = [fiveHour, sevenDay].filter((window): window is QuotaWindow => Boolean(window));
+  return [...ordered, ...windows.filter((window) => !ordered.includes(window))];
 }
 
 function quotaRemainingPercent(window: QuotaWindow): number | null {

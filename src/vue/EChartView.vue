@@ -16,6 +16,7 @@ const props = withDefaults(defineProps<{
   group?: string | null;
   chartHeight?: number;
   framed?: boolean;
+  seriesDensityRules?: readonly SeriesDensityRule[];
 }>(), {
   framed: true
 });
@@ -28,6 +29,13 @@ const emit = defineEmits<{
 type DataZoomRange = {
   startValue: number;
   endValue: number;
+};
+
+type SeriesDensityRule = {
+  seriesName: string;
+  intervalMs: number;
+  hideBelowPixels: number;
+  showAbovePixels: number;
 };
 
 type ChartClickPoint = {
@@ -53,6 +61,7 @@ const host = ref<HTMLElement | null>(null);
 let chart: EChartsType | null = null;
 let mountVersion = 0;
 let resizeObserver: ResizeObserver | null = null;
+const densityVisibility = new Map<string, boolean>();
 
 const resolvedChartHeight = computed(() => Math.max(180, props.chartHeight ?? 320));
 const hostStyle = computed(() => ({
@@ -73,6 +82,7 @@ watch(
 onMounted(() => {
   resizeObserver = new ResizeObserver(() => {
     chart?.resize();
+    syncSeriesDensityVisibility();
   });
   if (host.value) resizeObserver.observe(host.value);
   void scheduleMount(props.option);
@@ -111,8 +121,12 @@ async function mountChart(option: EChartsOption, version: number): Promise<void>
     chart.setOption(option, true);
     chart.on("datazoom", emitDataZoomRange);
     chart.on("click", emitChartClick);
+    syncSeriesDensityVisibility();
     requestAnimationFrame(() => {
-      if (version === mountVersion) chart?.resize();
+      if (version === mountVersion) {
+        chart?.resize();
+        syncSeriesDensityVisibility();
+      }
     });
   } catch (error) {
     if (version === mountVersion) {
@@ -125,11 +139,38 @@ async function mountChart(option: EChartsOption, version: number): Promise<void>
 function disposeChart(): void {
   chart?.dispose();
   chart = null;
+  densityVisibility.clear();
 }
 
 function emitDataZoomRange(): void {
   const range = currentDataZoomRange();
   if (range) emit("dataZoom", range);
+  syncSeriesDensityVisibility(range);
+}
+
+function syncSeriesDensityVisibility(range = currentDataZoomRange()): void {
+  if (!chart || !range || !props.seriesDensityRules?.length) return;
+
+  const visibleSpanMs = range.endValue - range.startValue;
+  const chartWidth = chart.getWidth();
+  if (!Number.isFinite(visibleSpanMs) || visibleSpanMs <= 0 || !Number.isFinite(chartWidth) || chartWidth <= 0) return;
+
+  props.seriesDensityRules.forEach((rule) => {
+    if (!Number.isFinite(rule.intervalMs) || rule.intervalMs <= 0) return;
+
+    const pixelsPerInterval = chartWidth * rule.intervalMs / visibleSpanMs;
+    const previousVisible = densityVisibility.get(rule.seriesName);
+    const visible = previousVisible === false
+      ? pixelsPerInterval >= rule.showAbovePixels
+      : pixelsPerInterval >= rule.hideBelowPixels;
+
+    if (previousVisible === visible) return;
+    densityVisibility.set(rule.seriesName, visible);
+    chart?.dispatchAction({
+      type: visible ? "legendSelect" : "legendUnSelect",
+      name: rule.seriesName
+    });
+  });
 }
 
 function emitChartClick(params: unknown): void {

@@ -9,6 +9,7 @@ mod migrations;
 mod notifications;
 mod parsers;
 mod projector;
+mod quota_resets;
 mod replay;
 mod report_export;
 mod scheduler;
@@ -30,7 +31,9 @@ use std::{
     collections::BTreeMap,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tauri::Manager;
+use tauri::{Emitter, Manager};
+
+pub(crate) const SETTINGS_UPDATED_EVENT: &str = "settings-updated";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,11 +73,19 @@ pub fn run() {
         .manage(notifications::NotificationState::default())
         .manage(tray::AppExitState::default())
         .manage(tray::TrayUsageState::default())
+        .manage(tray::MainWindowGeometryState::default())
+        .manage(tray::MiniWindowGeometryState::default())
         .setup(|app| {
             tray::setup(app)?;
             match settings::load_settings(app.handle()) {
                 Ok(app_settings) => {
                     let _ = startup::sync_autostart(app.handle(), &app_settings);
+                    tray::restore_main_window_geometry(app.handle(), &app_settings);
+                    tray::restore_mini_window_geometry(app.handle(), &app_settings);
+                    tray::apply_mini_window_visibility(
+                        app.handle(),
+                        app_settings.mini_window.enabled,
+                    );
                     startup::apply_initial_window_visibility(app.handle(), &app_settings);
                 }
                 Err(_) => {
@@ -111,9 +122,18 @@ pub fn run() {
             list_collection_runs,
             list_endpoint_samples,
             get_snapshot_detail,
+            get_daily_usage_history_bounds,
             get_usage_report,
             get_usage_trends,
             get_usage_window_history,
+            get_quota_reset_events,
+            get_mini_usage,
+            show_mini_window,
+            hide_mini_window,
+            save_mini_window_mode,
+            save_overview_reset_credit_list_collapsed,
+            recenter_mini_window,
+            open_main_window,
             get_history_sync_status,
             run_history_backfill,
             list_codex_threads,
@@ -193,8 +213,16 @@ fn get_settings(app: tauri::AppHandle) -> Result<settings::SettingsState, String
 fn save_settings(
     app: tauri::AppHandle,
     scheduler_state: tauri::State<scheduler::SchedulerState>,
-    app_settings: settings::AppSettings,
+    mut app_settings: settings::AppSettings,
 ) -> Result<settings::SettingsState, String> {
+    if let Ok(current_settings) = settings::load_settings(&app) {
+        app_settings.mini_window.position_x = current_settings.mini_window.position_x;
+        app_settings.mini_window.position_y = current_settings.mini_window.position_y;
+        app_settings.mini_window.width = current_settings.mini_window.width;
+        app_settings.mini_window.height = current_settings.mini_window.height;
+        app_settings.main_window = current_settings.main_window;
+        app_settings.overview_ui = current_settings.overview_ui;
+    }
     let settings_state = save_settings_with_external_side_effects(&app, app_settings)?;
     scheduler::configure_with_settings(
         app.clone(),
@@ -202,7 +230,9 @@ fn save_settings(
         &settings_state.settings,
         false,
     )?;
+    tray::apply_mini_window_visibility(&app, settings_state.settings.mini_window.enabled);
     tray::refresh_status(&app);
+    let _ = app.emit(SETTINGS_UPDATED_EVENT, settings_state.settings.clone());
     Ok(settings_state)
 }
 
@@ -219,7 +249,9 @@ fn reset_settings(
         &settings_state.settings,
         false,
     )?;
+    tray::apply_mini_window_visibility(&app, settings_state.settings.mini_window.enabled);
     tray::refresh_status(&app);
+    let _ = app.emit(SETTINGS_UPDATED_EVENT, settings_state.settings.clone());
     Ok(settings_state)
 }
 
@@ -325,6 +357,15 @@ fn get_snapshot_detail(
 }
 
 #[tauri::command]
+fn get_daily_usage_history_bounds(
+    app: tauri::AppHandle,
+) -> Result<storage::DailyUsageHistoryBounds, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    storage::daily_usage_history_bounds(&db_path)
+}
+
+#[tauri::command]
 fn get_usage_report(
     app: tauri::AppHandle,
     from_date: Option<String>,
@@ -376,6 +417,36 @@ fn get_usage_window_history(
     let app_settings = settings::load_settings(&app)?;
     let db_path = settings::resolve_database_path(&app, &app_settings)?;
     storage::list_usage_window_history(&db_path, limit.unwrap_or(500), from_ms, to_ms)
+}
+
+#[tauri::command]
+fn get_quota_reset_events(
+    app: tauri::AppHandle,
+    limit: Option<u32>,
+) -> Result<Vec<quota_resets::QuotaResetEvent>, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    let history = storage::list_usage_window_history(&db_path, 50_000, None, None)?;
+    let mut events = quota_resets::detect_reset_events(&history);
+    let keep = usize::try_from(limit.unwrap_or(100).clamp(1, 1_000)).unwrap_or(100);
+    if events.len() > keep {
+        events.drain(0..events.len() - keep);
+    }
+    Ok(events)
+}
+
+#[tauri::command]
+fn get_mini_usage(app: tauri::AppHandle) -> quota_resets::MiniUsageSummary {
+    let live = tray::usage_summary(&app);
+    let history_result = settings::load_settings(&app)
+        .and_then(|app_settings| settings::resolve_database_path(&app, &app_settings))
+        .and_then(|db_path| storage::list_usage_window_history(&db_path, 3_000, None, None));
+    let (history, storage_error) = match history_result {
+        Ok(history) => (history, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+
+    quota_resets::build_mini_usage(&history, live.as_ref(), now_ms(), storage_error)
 }
 
 #[tauri::command]
@@ -450,6 +521,51 @@ fn save_usage_report_export(
 #[tauri::command]
 async fn refresh_dashboard(app: tauri::AppHandle) -> CodexDashboardResult {
     collect_dashboard(&app).await
+}
+
+#[tauri::command]
+fn show_mini_window(app: tauri::AppHandle) -> Result<(), String> {
+    tray::show_mini_window(&app)
+}
+
+#[tauri::command]
+fn hide_mini_window(app: tauri::AppHandle) -> Result<(), String> {
+    tray::hide_mini_window(&app)
+}
+
+#[tauri::command]
+fn save_mini_window_mode(
+    app: tauri::AppHandle,
+    display_mode: String,
+) -> Result<settings::MiniWindowSettings, String> {
+    let app_settings = settings::save_mini_window_mode(&app, display_mode)?;
+    let mini_window = app_settings.mini_window.clone();
+    let _ = app.emit(SETTINGS_UPDATED_EVENT, app_settings);
+    Ok(mini_window)
+}
+
+#[tauri::command]
+fn save_overview_reset_credit_list_collapsed(
+    app: tauri::AppHandle,
+    collapsed: bool,
+) -> Result<settings::AppSettings, String> {
+    let app_settings = settings::save_overview_reset_credit_list_collapsed(&app, collapsed)?;
+    let _ = app.emit(SETTINGS_UPDATED_EVENT, app_settings.clone());
+    Ok(app_settings)
+}
+
+#[tauri::command]
+fn recenter_mini_window(app: tauri::AppHandle) -> Result<settings::MiniWindowSettings, String> {
+    let position = tray::center_mini_window(&app)?;
+    let app_settings = settings::save_mini_window_position(&app, position.x, position.y)?;
+    let mini_window = app_settings.mini_window.clone();
+    let _ = app.emit(SETTINGS_UPDATED_EVENT, app_settings);
+    Ok(mini_window)
+}
+
+#[tauri::command]
+fn open_main_window(app: tauri::AppHandle) {
+    tray::show_main_window(&app);
 }
 
 #[tauri::command]
@@ -981,6 +1097,7 @@ fn record_tray_usage_summary(app: &tauri::AppHandle, result: &CodexDashboardResu
                 .secondary_remaining_percent,
             alert_count: usage_estimate.alerts.len(),
             confidence: usage_estimate.confidence.clone(),
+            windows: usage_estimate.window_estimates.clone(),
             error: result
                 .storage_error
                 .clone()

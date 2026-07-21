@@ -60,7 +60,8 @@ pub struct StorageMaintenanceStatus {
     pub latest_collection_run_started_at_ms: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DailyUsageHistoryBounds {
     pub row_count: i64,
     pub first_usage_date: Option<String>,

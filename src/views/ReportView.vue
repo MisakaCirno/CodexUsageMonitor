@@ -3,12 +3,6 @@
     <page-toolbar eyebrow="分析范围" :summary="toolbarDescription">
       <template #actions>
         <div class="report-toolbar-actions">
-          <n-form-item label="起始日期" label-placement="top" :show-feedback="false">
-            <n-date-picker v-model:formatted-value="filters.fromDate" type="date" value-format="yyyy-MM-dd" clearable />
-          </n-form-item>
-          <n-form-item label="结束日期" label-placement="top" :show-feedback="false">
-            <n-date-picker v-model:formatted-value="filters.toDate" type="date" value-format="yyyy-MM-dd" clearable />
-          </n-form-item>
           <n-button type="primary" :loading="reportBusy" @click="refreshReport">
             <template #icon><n-icon :component="RefreshCw" /></template>
             刷新
@@ -23,6 +17,45 @@
           </n-button>
         </div>
       </template>
+      <div class="report-range-controls">
+        <div class="report-range-presets">
+          <span>快捷范围</span>
+          <n-button-group>
+            <n-button
+              v-for="preset in dateRangePresets"
+              :key="preset.value"
+              size="small"
+              :type="activeDateRangePreset === preset.value ? 'primary' : 'default'"
+              :secondary="activeDateRangePreset !== preset.value"
+              :disabled="!preset.range"
+              :title="preset.title"
+              @click="selectDateRangePreset(preset.value)"
+            >
+              {{ preset.label }}
+            </n-button>
+          </n-button-group>
+        </div>
+        <div class="report-date-fields">
+          <n-form-item label="起始日期" label-placement="left" :show-feedback="false">
+            <n-date-picker
+              :formatted-value="filters.fromDate"
+              type="date"
+              value-format="yyyy-MM-dd"
+              clearable
+              @update:formatted-value="updateFromDate"
+            />
+          </n-form-item>
+          <n-form-item label="结束日期" label-placement="left" :show-feedback="false">
+            <n-date-picker
+              :formatted-value="filters.toDate"
+              type="date"
+              value-format="yyyy-MM-dd"
+              clearable
+              @update:formatted-value="updateToDate"
+            />
+          </n-form-item>
+        </div>
+      </div>
     </page-toolbar>
 
     <n-alert v-if="pageError" type="error" :show-icon="false">
@@ -40,7 +73,7 @@
       </n-grid-item>
     </n-grid>
 
-    <n-tabs type="segment" animated class="report-tabs">
+    <n-tabs v-model:value="activeReportTab" type="segment" animated class="report-tabs">
       <n-tab-pane name="overview" tab="综合视图">
         <div class="analysis-layout">
           <n-card title="Token 趋势" :bordered="false" class="surface-card">
@@ -93,6 +126,44 @@
               :chart-height="COMPOSITE_CHART_HEIGHT"
               :group="COMPOSITE_CHART_GROUP"
               @chart-click="selectDailyChartPoint"
+            />
+          </n-card>
+
+          <n-card title="额度使用趋势" :bordered="false" class="surface-card">
+            <template #header-extra>
+              <div class="mode-switch">
+                <n-button
+                  size="small"
+                  :type="reportQuotaValueMode === 'remaining' ? 'primary' : 'default'"
+                  :secondary="reportQuotaValueMode !== 'remaining'"
+                  @click="reportQuotaValueMode = 'remaining'"
+                >
+                  剩余
+                </n-button>
+                <n-button
+                  size="small"
+                  :type="reportQuotaValueMode === 'used' ? 'primary' : 'default'"
+                  :secondary="reportQuotaValueMode !== 'used'"
+                  @click="reportQuotaValueMode = 'used'"
+                >
+                  已用
+                </n-button>
+              </div>
+            </template>
+            <n-alert v-if="reportQuotaHistoryError" type="warning" :show-icon="false" class="mb-3">
+              {{ reportQuotaHistoryError }}
+            </n-alert>
+            <n-empty
+              v-if="!reportQuotaHistoryOption"
+              :description="reportQuotaHistoryQuery.isFetching.value ? '正在读取额度采样。' : '所选时间段内没有额度采样。'"
+            />
+            <e-chart-view
+              v-else
+              :option="reportQuotaHistoryOption"
+              chart-label="所选日期范围内的 5 小时和 7 天额度趋势图"
+              :series-density-rules="QUOTA_WINDOW_SERIES_DENSITY_RULES"
+              :framed="false"
+              :chart-height="300"
             />
           </n-card>
 
@@ -381,12 +452,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch, watchEffect } from "vue";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/vue-query";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, watchEffect } from "vue";
+import { useMutation, useQuery } from "@tanstack/vue-query";
 import { FileSpreadsheet, FileText, RefreshCw } from "lucide-vue-next";
 import {
   NAlert,
   NButton,
+  NButtonGroup,
   NCard,
   NDatePicker,
   NEmpty,
@@ -402,33 +474,44 @@ import {
 } from "naive-ui";
 import * as backend from "../backend";
 import {
+  QUOTA_WINDOW_SERIES_DENSITY_RULES,
   dailyCategoryLineChartOption,
   dailyActivityChartOption,
   dailyTokenChartOption,
+  quotaWindowCombinedChartOption,
+  quotaWindowCombinedChartRows,
   type DailyActivityChartRow,
   type DailyChartLayoutOptions,
   type DailyCategoryChartRow,
-  type DailyChartRow
+  type DailyChartRow,
+  type QuotaWindowChartDisplayOptions,
+  type QuotaWindowChartValueMode,
+  type QuotaWindowCombinedChartRows,
+  type TimeDomain,
+  type UsageWindowChartRow
 } from "../charts";
 import EChartView from "../vue/EChartView.vue";
 import PageToolbar from "../vue/layout/PageToolbar.vue";
+import { oneOf, usePersistentUiState } from "../vue/persistentUiState";
 import {
   formatBytes,
   formatCompact,
   formatDateTime,
   formatDecimal,
   formatError,
-  formatNullableDateRange,
   formatNullablePercent,
   formatNumber
 } from "../formatters";
 import { useAppStore } from "../stores/app";
 import type {
   ReportClientUsageTotal,
+  DailyUsageHistoryBounds,
   ReportDailyClientUsageTotal,
   ReportDailyModelUsageTotal,
   ReportDailyUsageTotal,
   ReportModelUsageTotal,
+  ReportUsageWindow,
+  SettingsState,
   Totals,
   UsageReport,
   UsageReportExportFormat
@@ -470,6 +553,18 @@ type ChartClickPoint = {
 };
 
 type DistributionChartMode = "client_tokens" | "model_turns";
+type DateRangePreset = "current-seven-day" | "current-subscription" | "recent-thirty-days" | "all";
+type ReportTab = "overview" | "tokens" | "distribution" | "activity";
+
+type ReportDateRange = {
+  fromDate: string;
+  toDate: string;
+};
+
+type ReportQuotaTimeRange = {
+  fromMs: number;
+  toMs: number;
+};
 
 const TOKEN_COLORS = {
   uncached: "#2563eb",
@@ -483,6 +578,7 @@ const distributionModeOptions = [
 ] as const;
 const COMPOSITE_CHART_GROUP = "daily-analysis-overview";
 const COMPOSITE_CHART_HEIGHT = 240;
+const REPORT_QUOTA_HISTORY_LIMIT = 50_000;
 const COMPOSITE_CHART_LAYOUT: DailyChartLayoutOptions = {
   gridTop: 58,
   gridRight: 58,
@@ -494,17 +590,70 @@ const COMPOSITE_CHART_LAYOUT: DailyChartLayoutOptions = {
 
 const appStore = useAppStore();
 const message = useMessage();
-const queryClient = useQueryClient();
+const initialReportRange = recentReportDateRange(7);
 const filters = reactive({
-  fromDate: null as string | null,
-  toDate: null as string | null
+  fromDate: initialReportRange.fromDate as string | null,
+  toDate: initialReportRange.toDate as string | null
 });
+const dateRangeInitialized = ref(true);
+const activeDateRangePreset = ref<DateRangePreset | null>("current-seven-day");
+const todayDate = ref(formatLocalDate(new Date()));
 const selectedDate = ref<string | null>(null);
-const distributionChartMode = ref<DistributionChartMode>("client_tokens");
+const activeReportTab = usePersistentUiState<ReportTab>(
+  "codex-usage-monitor:report:active-tab",
+  "overview",
+  oneOf<ReportTab>(["overview", "tokens", "distribution", "activity"])
+);
+const distributionChartMode = usePersistentUiState<DistributionChartMode>(
+  "codex-usage-monitor:report:distribution-mode",
+  "client_tokens",
+  oneOf<DistributionChartMode>(["client_tokens", "model_turns"])
+);
+const reportQuotaValueMode = usePersistentUiState<QuotaWindowChartValueMode>(
+  "codex-usage-monitor:quota-chart:value-mode",
+  "remaining",
+  oneOf<QuotaWindowChartValueMode>(["remaining", "used"])
+);
+let todayRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+const dailyUsageBoundsQuery = useQuery<DailyUsageHistoryBounds>({
+  queryKey: ["daily-usage-history-bounds"],
+  queryFn: backend.getDailyUsageHistoryBounds
+});
+
+const settingsQuery = useQuery<SettingsState>({
+  queryKey: ["settings"],
+  queryFn: backend.getSettings
+});
 
 const reportQuery = useQuery<UsageReport>({
   queryKey: computed(() => ["report", filters.fromDate, filters.toDate]),
-  queryFn: () => backend.getUsageReport(normalizedReportArgs())
+  queryFn: () => backend.getUsageReport(normalizedReportArgs()),
+  enabled: computed(() => dateRangeInitialized.value)
+});
+
+const reportQuotaTimeRange = computed(() => quotaHistoryTimeRange(
+  filters.fromDate,
+  filters.toDate,
+  dailyUsageBoundsQuery.data.value ?? null
+));
+const reportQuotaHistoryQuery = useQuery<ReportUsageWindow[]>({
+  queryKey: computed(() => [
+    "report",
+    "quota-window-history",
+    reportQuotaTimeRange.value?.fromMs ?? null,
+    reportQuotaTimeRange.value?.toMs ?? null
+  ]),
+  queryFn: () => {
+    const range = reportQuotaTimeRange.value;
+    if (!range) return [];
+    return backend.getUsageWindowHistory({
+      limit: REPORT_QUOTA_HISTORY_LIMIT,
+      fromMs: range.fromMs,
+      toMs: range.toMs
+    });
+  },
+  enabled: computed(() => dateRangeInitialized.value && Boolean(reportQuotaTimeRange.value))
 });
 
 const exportMarkdownMutation = useMutation({
@@ -528,13 +677,75 @@ const exportCsvMutation = useMutation({
 });
 
 const report = computed(() => reportQuery.data.value ?? null);
-const pageError = computed(() => reportQuery.error.value ? formatError(reportQuery.error.value) : null);
-const reportBusy = computed(() => reportQuery.isFetching.value);
+const pageError = computed(() => {
+  const error = dailyUsageBoundsQuery.error.value ?? reportQuery.error.value;
+  return error ? formatError(error) : null;
+});
+const reportBusy = computed(() => (
+  !dateRangeInitialized.value
+  || dailyUsageBoundsQuery.isFetching.value
+  || reportQuery.isFetching.value
+  || reportQuotaHistoryQuery.isFetching.value
+));
 const dailyRows = computed(() => report.value?.dailyTotals ?? []);
 const clientTotalRows = computed(() => report.value?.clientTotals ?? []);
 const modelTotalRows = computed(() => report.value?.modelTotals ?? []);
 const dailyClientRows = computed(() => report.value?.dailyClientTotals ?? []);
 const dailyModelRows = computed(() => report.value?.dailyModelTotals ?? []);
+const reportQuotaHistoryRows = computed(() => reportQuotaHistoryQuery.data.value ?? []);
+const reportQuotaChartRows = computed(() => reportUsageWindowChartRows(
+  reportQuotaHistoryRows.value,
+  reportQuotaTimeRange.value
+));
+const reportQuotaUnavailableFromMs = computed(() => observedQuotaUnavailableFromMs(reportQuotaChartRows.value));
+const reportQuotaHistoryDisplay = computed<QuotaWindowChartDisplayOptions>(() => ({
+  showPrimaryPoints: true,
+  showSecondaryPoints: true,
+  valueMode: reportQuotaValueMode.value,
+  fiveHourUnavailableFromMs: reportQuotaUnavailableFromMs.value
+}));
+const reportQuotaHistoryOption = computed(() => reportQuotaChartRows.value
+  ? quotaWindowCombinedChartOption(reportQuotaChartRows.value, reportQuotaHistoryDisplay.value)
+  : null);
+const reportQuotaHistoryError = computed(() => reportQuotaHistoryQuery.error.value
+  ? `额度采样读取失败：${formatError(reportQuotaHistoryQuery.error.value)}`
+  : null);
+const allDataRange = computed<ReportDateRange | null>(() => {
+  const bounds = dailyUsageBoundsQuery.data.value;
+  if (!bounds?.firstUsageDate || !bounds.latestUsageDate) return null;
+  return normalizeDateRange(bounds.firstUsageDate, bounds.latestUsageDate);
+});
+const currentSevenDayRange = computed(() => currentSevenDayReportRange(report.value));
+const currentSubscriptionRange = computed(() => subscriptionReportRange(
+  settingsQuery.data.value?.manualSubscription?.renewalOrExpirationDate ?? null
+));
+const recentThirtyDaysRange = computed(() => recentReportDateRange(30, todayDate.value));
+const dateRangePresets = computed(() => [
+  {
+    value: "current-seven-day" as const,
+    label: "当前 7d 窗口",
+    range: currentSevenDayRange.value,
+    title: currentSevenDayRange.value ? "查看当前 7 天额度窗口对应的每日数据" : "暂未取得当前 7 天额度窗口"
+  },
+  {
+    value: "current-subscription" as const,
+    label: "当前订阅窗口",
+    range: currentSubscriptionRange.value,
+    title: currentSubscriptionRange.value ? "查看当前订阅期对应的每日数据" : "请先设置订阅续订或到期日期"
+  },
+  {
+    value: "recent-thirty-days" as const,
+    label: "最近 30 天",
+    range: recentThirtyDaysRange.value,
+    title: "查看包含今天在内的最近 30 个自然日"
+  },
+  {
+    value: "all" as const,
+    label: "全部",
+    range: allDataRange.value,
+    title: allDataRange.value ? "查看本地已有的全部每日数据" : "本地还没有每日数据"
+  }
+]);
 const selectedDailyRow = computed(() => dailyRows.value.find((row) => row.usageDate === selectedDate.value) ?? null);
 const dailyChartRows = computed<DailyChartRow[]>(() => dailyRows.value.map(reportDailyToChartRow));
 const dailyActivityRows = computed<DailyActivityChartRow[]>(() => dailyRows.value.map(reportDailyToActivityRow));
@@ -593,11 +804,6 @@ const selectedInputTokenTotal = computed(() => {
   const row = selectedDailyRow.value;
   return row ? row.uncachedTextInputTokens + row.cachedTextInputTokens : 0;
 });
-const observedRangeLabel = computed(() => {
-  const firstDate = dailyRows.value[0]?.usageDate ?? null;
-  const lastDate = dailyRows.value[dailyRows.value.length - 1]?.usageDate ?? null;
-  return formatNullableDateRange(firstDate, lastDate);
-});
 const filterRangeLabel = computed(() => report.value
   ? reportRangeLabel(report.value.range)
   : reportRangeLabel({ fromDate: filters.fromDate, toDate: filters.toDate }));
@@ -605,8 +811,7 @@ const toolbarDescription = computed(() => {
   if (reportBusy.value) return "正在读取所选时间段的每日用量";
   if (pageError.value) return pageError.value;
   if (!report.value) return "选择时间段后查看每日用量可视化";
-  const range = observedRangeLabel.value === "-" ? filterRangeLabel.value : observedRangeLabel.value;
-  return `${range} · ${formatNumber(dailyRows.value.length)} 天`;
+  return `${filterRangeLabel.value} · ${formatNumber(dailyRows.value.length)} 天有数据`;
 });
 const summaryCards = computed<SummaryCard[]>(() => {
   const totalsValue = totals.value;
@@ -618,7 +823,7 @@ const summaryCards = computed<SummaryCard[]>(() => {
     {
       label: "统计天数",
       value: `${formatNumber(dayCount)} 天`,
-      detail: observedRangeLabel.value === "-" ? filterRangeLabel.value : observedRangeLabel.value
+      detail: filterRangeLabel.value
     },
     {
       label: "Token 总量",
@@ -638,7 +843,7 @@ const summaryCards = computed<SummaryCard[]>(() => {
   ];
 });
 const compositeRangeMetrics = computed<DetailMetric[]>(() => [
-  { label: "日期范围", value: observedRangeLabel.value === "-" ? filterRangeLabel.value : observedRangeLabel.value },
+  { label: "日期范围", value: filterRangeLabel.value },
   { label: "Token 总量", value: formatNumber(totals.value.totalTokens) },
   { label: "缓存命中", value: formatNullablePercent(percentOf(totals.value.cachedInputTokens, inputTokenTotal.value)) },
   { label: "Turns / Threads", value: `${formatNumber(totals.value.turns)} / ${formatNumber(totals.value.threads)}` },
@@ -788,6 +993,43 @@ const selectedDistributionMetrics = computed<DetailMetric[]>(() => {
 });
 
 watch(
+  currentSevenDayRange,
+  (range) => {
+    if (!range || activeDateRangePreset.value !== "current-seven-day") return;
+    if (filters.fromDate === range.fromDate && filters.toDate === range.toDate) return;
+    applyReportDateRange(range);
+  },
+  { immediate: true }
+);
+
+watch(
+  [allDataRange, () => dailyUsageBoundsQuery.error.value],
+  ([range, boundsError]) => {
+    if (range) {
+      if (!dateRangeInitialized.value || activeDateRangePreset.value === "all") {
+        applyReportDateRange(range);
+        activeDateRangePreset.value = "all";
+      }
+      dateRangeInitialized.value = true;
+      return;
+    }
+
+    if (boundsError || dailyUsageBoundsQuery.data.value) {
+      dateRangeInitialized.value = true;
+    }
+  },
+  { immediate: true }
+);
+
+onMounted(() => {
+  scheduleTodayRefresh();
+});
+
+onBeforeUnmount(() => {
+  if (todayRefreshTimer !== null) clearTimeout(todayRefreshTimer);
+});
+
+watch(
   dailyRows,
   (rows) => {
     if (!rows.length) {
@@ -821,8 +1063,43 @@ function normalizedReportArgs() {
   };
 }
 
-function refreshReport(): void {
-  void queryClient.invalidateQueries({ queryKey: ["report"] });
+async function refreshReport(): Promise<void> {
+  await dailyUsageBoundsQuery.refetch();
+  await Promise.all([
+    reportQuery.refetch(),
+    reportQuotaHistoryQuery.refetch()
+  ]);
+}
+
+function selectDateRangePreset(preset: DateRangePreset): void {
+  if (preset === "recent-thirty-days") {
+    todayDate.value = formatLocalDate(new Date());
+    activeDateRangePreset.value = preset;
+    applyReportDateRange(recentReportDateRange(30, todayDate.value));
+    return;
+  }
+
+  const selected = dateRangePresets.value.find((item) => item.value === preset);
+  if (!selected?.range) return;
+  activeDateRangePreset.value = preset;
+  applyReportDateRange(selected.range);
+}
+
+function updateFromDate(value: string | null): void {
+  activeDateRangePreset.value = null;
+  filters.fromDate = value;
+  if (value && filters.toDate && value > filters.toDate) filters.toDate = value;
+}
+
+function updateToDate(value: string | null): void {
+  activeDateRangePreset.value = null;
+  filters.toDate = value;
+  if (value && filters.fromDate && value < filters.fromDate) filters.fromDate = value;
+}
+
+function applyReportDateRange(range: ReportDateRange): void {
+  filters.fromDate = range.fromDate;
+  filters.toDate = range.toDate;
 }
 
 function exportReport(format: UsageReportExportFormat): void {
@@ -1009,6 +1286,170 @@ function selectDailyChartPoint(point: ChartClickPoint): void {
   if (nextDate) selectedDate.value = nextDate;
 }
 
+function quotaHistoryTimeRange(
+  fromDate: string | null,
+  toDate: string | null,
+  bounds: DailyUsageHistoryBounds | null
+): ReportQuotaTimeRange | null {
+  const from = parseLocalDate(fromDate ?? bounds?.firstUsageDate ?? null);
+  const to = parseLocalDate(toDate ?? bounds?.latestUsageDate ?? null);
+  if (!from || !to) return null;
+
+  const [rangeStart, rangeEnd] = from.getTime() <= to.getTime() ? [from, to] : [to, from];
+  const endExclusive = new Date(
+    rangeEnd.getFullYear(),
+    rangeEnd.getMonth(),
+    rangeEnd.getDate() + 1
+  ).getTime();
+  return {
+    fromMs: localDateStart(rangeStart).getTime(),
+    toMs: endExclusive - 1
+  };
+}
+
+function reportUsageWindowChartRows(
+  rows: ReportUsageWindow[],
+  range: ReportQuotaTimeRange | null
+): QuotaWindowCombinedChartRows | null {
+  if (!range) return null;
+
+  const primaryRows = filterReportUsageWindowRows(rows, "primary", 18_000);
+  const secondaryRows = filterReportUsageWindowRows(rows, "secondary", 604_800);
+  if (!primaryRows.length && !secondaryRows.length) return null;
+
+  const domain: TimeDomain = {
+    min: range.fromMs,
+    max: range.toMs,
+    startValue: range.fromMs,
+    endValue: range.toMs
+  };
+  const chartRows = quotaWindowCombinedChartRows(primaryRows, secondaryRows, domain);
+  return chartRows.primaryRows.length || chartRows.secondaryRows.length ? chartRows : null;
+}
+
+function filterReportUsageWindowRows(
+  rows: ReportUsageWindow[],
+  windowKey: string,
+  limitWindowSeconds: number
+): UsageWindowChartRow[] {
+  return rows
+    .filter((row) => row.limitWindowSeconds === null
+      ? row.windowKey === windowKey
+      : row.limitWindowSeconds === limitWindowSeconds)
+    .sort((left, right) => (
+      left.sourceCollectedAtMs - right.sourceCollectedAtMs
+      || left.sourceSnapshotId.localeCompare(right.sourceSnapshotId)
+    ));
+}
+
+function observedQuotaUnavailableFromMs(rows: QuotaWindowCombinedChartRows | null): number | null {
+  if (!rows?.secondaryRows.length) return null;
+
+  const primarySnapshots = new Set(rows.primaryRows.map((row) => row.sourceSnapshotId));
+  let unavailableFromMs: number | null = null;
+  let consecutiveMissingCount = 0;
+  for (let index = rows.secondaryRows.length - 1; index >= 0; index -= 1) {
+    const row = rows.secondaryRows[index];
+    if (!row || primarySnapshots.has(row.sourceSnapshotId)) break;
+    unavailableFromMs = row.sourceCollectedAtMs;
+    consecutiveMissingCount += 1;
+  }
+  return consecutiveMissingCount >= 2 ? unavailableFromMs : null;
+}
+
+function currentSevenDayReportRange(currentReport: UsageReport | null): ReportDateRange | null {
+  const row = currentReport?.latestUsageWindows.find((window) => window.limitWindowSeconds === 604_800)
+    ?? currentReport?.latestUsageWindows.find((window) => window.windowKey === "secondary");
+  if (!row) return null;
+
+  const resetAtMs = row.resetAtMs
+    ?? (row.resetAfterSeconds === null ? null : row.sourceCollectedAtMs + row.resetAfterSeconds * 1000);
+  if (resetAtMs === null || !Number.isFinite(resetAtMs)) return null;
+
+  const windowMs = (row.limitWindowSeconds && row.limitWindowSeconds > 0
+    ? row.limitWindowSeconds
+    : 604_800) * 1000;
+  const from = new Date(resetAtMs - windowMs);
+  const to = new Date(Math.min(resetAtMs - 1, Date.now()));
+  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) return null;
+
+  return normalizeDateRange(formatLocalDate(from), formatLocalDate(to));
+}
+
+function subscriptionReportRange(renewalOrExpirationDate: string | null): ReportDateRange | null {
+  const endExclusive = parseLocalDate(renewalOrExpirationDate);
+  if (!endExclusive) return null;
+
+  const from = previousCalendarMonthDate(endExclusive);
+  const to = new Date(endExclusive);
+  to.setDate(to.getDate() - 1);
+  return normalizeDateRange(formatLocalDate(from), formatLocalDate(to));
+}
+
+function recentReportDateRange(days: number, toDate = formatLocalDate(new Date())): ReportDateRange {
+  const to = parseLocalDate(toDate) ?? localDateStart(new Date());
+  const from = new Date(to);
+  from.setDate(from.getDate() - Math.max(1, days) + 1);
+  return normalizeDateRange(formatLocalDate(from), formatLocalDate(to));
+}
+
+function scheduleTodayRefresh(): void {
+  if (todayRefreshTimer !== null) clearTimeout(todayRefreshTimer);
+  const now = new Date();
+  const nextDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  todayRefreshTimer = setTimeout(() => {
+    todayDate.value = formatLocalDate(new Date());
+    if (activeDateRangePreset.value === "recent-thirty-days") {
+      applyReportDateRange(recentReportDateRange(30, todayDate.value));
+    }
+    scheduleTodayRefresh();
+  }, Math.max(1_000, nextDay.getTime() - now.getTime() + 1_000));
+}
+
+function normalizeDateRange(fromDate: string, toDate: string): ReportDateRange {
+  return fromDate <= toDate
+    ? { fromDate, toDate }
+    : { fromDate: toDate, toDate: fromDate };
+}
+
+function parseLocalDate(value: string | null): Date | null {
+  if (!value) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return date;
+}
+
+function previousCalendarMonthDate(value: Date): Date {
+  const targetMonthStart = new Date(value.getFullYear(), value.getMonth() - 1, 1);
+  const lastDay = new Date(
+    targetMonthStart.getFullYear(),
+    targetMonthStart.getMonth() + 1,
+    0
+  ).getDate();
+  return new Date(
+    targetMonthStart.getFullYear(),
+    targetMonthStart.getMonth(),
+    Math.min(value.getDate(), lastDay)
+  );
+}
+
+function localDateStart(value: Date): Date {
+  return new Date(value.getFullYear(), value.getMonth(), value.getDate());
+}
+
+function formatLocalDate(value: Date): string {
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, "0");
+  const day = String(value.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 function reportRangeLabel(range: { fromDate: string | null; toDate: string | null }): string {
   return `${range.fromDate ?? "最早"} - ${range.toDate ?? "最新"}`;
 }
@@ -1020,7 +1461,7 @@ function reportRangeLabel(range: { fromDate: string | null; toDate: string | nul
 }
 
 .report-toolbar-actions {
-  align-items: flex-end;
+  align-items: center;
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -1028,12 +1469,60 @@ function reportRangeLabel(range: { fromDate: string | null; toDate: string | nul
   min-width: 0;
 }
 
-.report-toolbar-actions :deep(.n-form-item) {
+.report-range-controls {
+  align-items: center;
+  border-top: 1px solid rgba(152, 162, 179, 0.18);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  justify-content: space-between;
+  padding-top: 12px;
+}
+
+.report-range-presets,
+.report-date-fields {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.report-range-presets > span {
+  color: var(--color-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.report-date-fields :deep(.n-form-item) {
   margin-bottom: 0;
 }
 
-.report-toolbar-actions :deep(.n-date-picker) {
+.report-date-fields :deep(.n-form-item-label) {
+  padding-right: 7px;
+}
+
+.report-date-fields :deep(.n-date-picker) {
   width: 148px;
+}
+
+@media (max-width: 760px) {
+  .report-range-controls,
+  .report-date-fields {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .report-range-presets :deep(.n-button-group) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .report-date-fields :deep(.n-form-item),
+  .report-date-fields :deep(.n-date-picker) {
+    width: 100%;
+  }
 }
 
 .summary-card {

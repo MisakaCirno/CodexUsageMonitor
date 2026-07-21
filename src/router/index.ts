@@ -50,6 +50,17 @@ export const routes: RouteRecordRaw[] = [
       label: "设置",
       description: "采集、通知、路径和套餐"
     }
+  },
+  {
+    path: "/mini",
+    name: "mini",
+    component: () => import("../views/MiniWindowView.vue"),
+    meta: {
+      label: "迷你额度",
+      description: "5h 与 7d 当前额度",
+      navigation: false,
+      layout: "mini"
+    }
   }
 ];
 

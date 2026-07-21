@@ -76,6 +76,96 @@
           </div>
         </n-card>
 
+        <n-card title="悬浮窗" :bordered="false" class="app-surface settings-card">
+          <div class="settings-row-grid">
+            <article class="settings-row">
+              <span class="settings-label">启用悬浮窗</span>
+              <div class="settings-value settings-value--switch">
+                <n-switch v-model:value="draft.miniWindow.enabled" />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">显示模式</span>
+              <div class="settings-value">
+                <n-radio-group v-model:value="draft.miniWindow.displayMode" size="small">
+                  <n-radio-button
+                    v-for="option in MINI_WINDOW_DISPLAY_MODES"
+                    :key="option.value"
+                    :value="option.value"
+                    :label="option.label"
+                  />
+                </n-radio-group>
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">内容留白</span>
+              <div class="settings-value settings-value--range">
+                <n-slider
+                  v-model:value="draft.miniWindow.contentPaddingPx"
+                  :min="0"
+                  :max="16"
+                  :step="1"
+                />
+                <n-input-number
+                  v-model:value="draft.miniWindow.contentPaddingPx"
+                  :min="0"
+                  :max="16"
+                  :step="1"
+                >
+                  <template #suffix>px</template>
+                </n-input-number>
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">底板圆角</span>
+              <div class="settings-value settings-value--range">
+                <n-slider
+                  v-model:value="draft.miniWindow.borderRadiusPx"
+                  :min="0"
+                  :max="24"
+                  :step="1"
+                />
+                <n-input-number
+                  v-model:value="draft.miniWindow.borderRadiusPx"
+                  :min="0"
+                  :max="24"
+                  :step="1"
+                >
+                  <template #suffix>px</template>
+                </n-input-number>
+              </div>
+            </article>
+            <article class="settings-row settings-row--preview">
+              <span class="settings-label">效果预览</span>
+              <div class="settings-value mini-preview-stage">
+                <mini-quota-display
+                  class="mini-settings-preview"
+                  :style="miniPreviewStyle"
+                  :display-mode="draft.miniWindow.displayMode"
+                  :windows="miniPreviewWindows"
+                  :content-padding-px="draft.miniWindow.contentPaddingPx"
+                  :border-radius-px="draft.miniWindow.borderRadiusPx"
+                />
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">窗口位置</span>
+              <div class="settings-value settings-value--position">
+                <span>{{ miniWindowPositionLabel }}</span>
+                <n-button size="small" secondary :loading="recenteringMiniWindow" @click="recenterMiniWindow">
+                  重新居中
+                </n-button>
+              </div>
+            </article>
+            <article class="settings-row">
+              <span class="settings-label">窗口尺寸</span>
+              <div class="settings-value">
+                <span>{{ miniWindowSizeLabel }}</span>
+              </div>
+            </article>
+          </div>
+        </n-card>
+
         <n-card title="采集计划" :bordered="false" class="app-surface settings-card">
           <template #header-extra>
             <n-space>
@@ -219,7 +309,7 @@
         </n-card>
 
         <n-card title="高级信息" :bordered="false" class="app-surface settings-card">
-          <n-collapse>
+          <n-collapse v-model:expanded-names="expandedAdvancedPanels">
             <n-collapse-item title="诊断信息" name="diagnostics">
               <settings-diagnostics
                 :state="state"
@@ -335,8 +425,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, ref, watch, type PropType } from "vue";
+import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch, type PropType } from "vue";
 import { RotateCcw, Save } from "lucide-vue-next";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   NAlert,
   NButton,
@@ -349,7 +441,10 @@ import {
   NInputNumber,
   NIcon,
   NModal,
+  NRadioButton,
+  NRadioGroup,
   NSelect,
+  NSlider,
   NSpace,
   NSwitch,
   NTable
@@ -361,9 +456,18 @@ import {
   formatNumber
 } from "../formatters";
 import * as backend from "../backend";
+import {
+  MINI_WINDOW_DISPLAY_MODES,
+  miniWindowRecommendedSize,
+  visibleMiniQuotaWindows
+} from "../miniWindow";
+import MiniQuotaDisplay from "./MiniQuotaDisplay.vue";
+import { arrayOf, oneOf, usePersistentUiState } from "./persistentUiState";
 import subscriptionDialogScript from "../../scripts/chatgpt-subscription-dialog.js?raw";
 import type {
   AppSettings,
+  MiniQuotaWindow,
+  MiniUsageSummary,
   NotificationStatus as NotificationStatusType,
   SchedulerRunResult,
   SchedulerStatus as SchedulerStatusType,
@@ -402,12 +506,21 @@ const settingsStatusDotClass = computed(() => {
 });
 
 const draft = ref<AppSettings | null>(null);
+type AdvancedSettingsPanel = "diagnostics" | "notifications";
+const expandedAdvancedPanels = usePersistentUiState<AdvancedSettingsPanel[]>(
+  "codex-usage-monitor:settings:expanded-advanced-panels",
+  [],
+  arrayOf(oneOf<AdvancedSettingsPanel>(["diagnostics", "notifications"]))
+);
 const subscriptionPasteModalVisible = ref(false);
 const subscriptionPasteText = ref("");
 const subscriptionPasteError = ref<string | null>(null);
 const subscriptionImportPreview = ref<SubscriptionImportPreview | null>(null);
 const subscriptionImportBusy = ref(false);
 const subscriptionScriptCopyLabel = ref("复制脚本");
+const miniPreviewSummary = ref<MiniUsageSummary | null>(null);
+const recenteringMiniWindow = ref(false);
+let unlistenSettings: UnlistenFn | null = null;
 
 const localeOptions = [
   { label: "中文", value: "zh-CN" },
@@ -425,6 +538,71 @@ watch(
 watch(subscriptionPasteText, () => {
   subscriptionImportPreview.value = null;
   subscriptionPasteError.value = null;
+});
+
+const fallbackMiniPreviewWindows: MiniQuotaWindow[] = [
+  previewWindow("5h", "5 小时", 82),
+  previewWindow("7d", "7 天", 46)
+];
+
+const miniPreviewWindows = computed(() => {
+  const summary = miniPreviewSummary.value;
+  if (!summary?.windows.some((window) => window.remainingPercent !== null)) {
+    return fallbackMiniPreviewWindows;
+  }
+  return visibleMiniQuotaWindows(summary.windows, summary.quotaMode);
+});
+
+const miniPreviewStyle = computed(() => {
+  const mode = draft.value?.miniWindow.displayMode ?? "ring";
+  const size = miniWindowRecommendedSize(
+    mode,
+    miniPreviewWindows.value.length,
+    draft.value?.miniWindow.contentPaddingPx ?? 2
+  );
+  return {
+    height: `${size.height}px`,
+    width: `${size.width}px`
+  };
+});
+
+const miniWindowPositionLabel = computed(() => {
+  const settings = draft.value?.miniWindow;
+  if (settings?.positionX === null || settings?.positionY === null || !settings) {
+    return "尚未记录，启动时居中";
+  }
+  return `X ${settings.positionX} · Y ${settings.positionY}`;
+});
+
+const miniWindowSizeLabel = computed(() => {
+  const settings = draft.value?.miniWindow;
+  if (settings?.width === null || settings?.height === null || !settings) {
+    return "尚未记录，首次显示时使用推荐尺寸";
+  }
+  return `${settings.width} × ${settings.height} px`;
+});
+
+onMounted(() => {
+  void backend.getMiniUsage().then((summary) => {
+    miniPreviewSummary.value = summary;
+  }).catch(() => undefined);
+
+  if (isTauri()) {
+    void listen<AppSettings>("settings-updated", (event) => {
+      if (!draft.value) return;
+      draft.value.miniWindow.enabled = event.payload.miniWindow.enabled;
+      draft.value.miniWindow.positionX = event.payload.miniWindow.positionX;
+      draft.value.miniWindow.positionY = event.payload.miniWindow.positionY;
+      draft.value.miniWindow.width = event.payload.miniWindow.width;
+      draft.value.miniWindow.height = event.payload.miniWindow.height;
+    }).then((unlisten) => {
+      unlistenSettings = unlisten;
+    }).catch(() => undefined);
+  }
+});
+
+onBeforeUnmount(() => {
+  unlistenSettings?.();
 });
 
 const manualSubscriptionDate = computed<string | null>({
@@ -447,6 +625,37 @@ function emitSave(): void {
 
 function cloneSettings(settings: AppSettings): AppSettings {
   return JSON.parse(JSON.stringify(settings)) as AppSettings;
+}
+
+async function recenterMiniWindow(): Promise<void> {
+  if (!draft.value) return;
+  recenteringMiniWindow.value = true;
+  try {
+    const settings = await backend.recenterMiniWindow();
+    draft.value.miniWindow.positionX = settings.positionX;
+    draft.value.miniWindow.positionY = settings.positionY;
+  } catch (error) {
+    console.error("Failed to recenter mini window", error);
+  } finally {
+    recenteringMiniWindow.value = false;
+  }
+}
+
+function previewWindow(
+  windowKey: "5h" | "7d",
+  label: string,
+  remainingPercent: number
+): MiniQuotaWindow {
+  return {
+    windowKey,
+    label,
+    usedPercent: 100 - remainingPercent,
+    remainingPercent,
+    resetAtMs: null,
+    collectedAtMs: null,
+    availability: "available",
+    lastReset: null
+  };
 }
 
 function openSubscriptionPasteDialog(): void {
@@ -797,6 +1006,14 @@ function statusLine(label: string, value: string, detail: string) {
   align-items: start;
 }
 
+.settings-row--preview {
+  align-items: start;
+}
+
+.settings-row--preview .settings-label {
+  padding-top: 8px;
+}
+
 .settings-row--textarea .settings-label {
   padding-top: 6px;
 }
@@ -821,6 +1038,35 @@ function statusLine(label: string, value: string, detail: string) {
 
 .settings-value--switch {
   justify-content: flex-start;
+}
+
+.settings-value--range {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(120px, 1fr) 104px;
+}
+
+.settings-value--position {
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.settings-value--position > span {
+  color: #52607a;
+  font-size: 0.84rem;
+}
+
+.mini-preview-stage {
+  align-items: center;
+  background: #eef2f7;
+  border: 1px dashed #c7d0df;
+  justify-content: center;
+  min-height: 116px;
+  padding: 12px;
+}
+
+.mini-settings-preview {
+  flex: 0 0 auto;
 }
 
 .settings-row--wide .settings-value {

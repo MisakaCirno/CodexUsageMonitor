@@ -402,6 +402,41 @@ export type QuotaWindow = {
   windowSeconds: number | null;
 };
 
+export type QuotaResetEvent = {
+  windowKey: "5h" | "7d";
+  kind: "scheduled" | "manual_or_compensation" | "early_unknown";
+  confidence: "high" | "medium" | "low";
+  detectedAtMs: number;
+  effectiveAtMs: number | null;
+  occurredAfterMs: number;
+  occurredBeforeMs: number;
+  previousResetAtMs: number;
+  nextResetAtMs: number;
+  previousUsedPercent: number | null;
+  currentUsedPercent: number | null;
+  explanation: string;
+};
+
+export type MiniQuotaWindow = {
+  windowKey: "5h" | "7d";
+  label: string;
+  usedPercent: number | null;
+  remainingPercent: number | null;
+  resetAtMs: number | null;
+  collectedAtMs: number | null;
+  availability: "available" | "temporarily_unavailable" | "unknown";
+  lastReset: QuotaResetEvent | null;
+};
+
+export type MiniUsageSummary = {
+  queriedAtMs: number | null;
+  success: boolean;
+  stale: boolean;
+  quotaMode: "standard" | "weekly_only" | "unknown";
+  windows: MiniQuotaWindow[];
+  error: string | null;
+};
+
 export type DailyRow = {
   date: string;
   users: number;
@@ -525,6 +560,12 @@ export type UsageReportRange = {
   topN: number | null;
 };
 
+export type DailyUsageHistoryBounds = {
+  rowCount: number;
+  firstUsageDate: string | null;
+  latestUsageDate: string | null;
+};
+
 export type ReportSnapshotStats = {
   totalSnapshots: number;
   successSnapshots: number;
@@ -635,6 +676,34 @@ export type AppSettings = {
   weeklyQuota: WeeklyQuotaSettings;
   usageAlerts: UsageAlertSettings;
   manualSubscription: ManualSubscriptionSettings;
+  mainWindow: MainWindowSettings;
+  miniWindow: MiniWindowSettings;
+  overviewUi: OverviewUiSettings;
+};
+
+export type MiniWindowDisplayMode = "ring" | "horizontal" | "vertical";
+
+export type MainWindowSettings = {
+  positionX: number | null;
+  positionY: number | null;
+  width: number | null;
+  height: number | null;
+  maximized: boolean;
+};
+
+export type MiniWindowSettings = {
+  enabled: boolean;
+  displayMode: MiniWindowDisplayMode;
+  contentPaddingPx: number;
+  borderRadiusPx: number;
+  positionX: number | null;
+  positionY: number | null;
+  width: number | null;
+  height: number | null;
+};
+
+export type OverviewUiSettings = {
+  resetCreditListCollapsed: boolean;
 };
 
 export type ManualSubscriptionSettings = {

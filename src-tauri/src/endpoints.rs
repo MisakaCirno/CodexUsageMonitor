@@ -36,7 +36,7 @@ pub const WHAM_USAGE: EndpointDefinition = EndpointDefinition {
     timeout_seconds: 20,
     parser: ParserDefinition {
         name: "wham_usage",
-        version: 1,
+        version: 2,
     },
     purpose: "Quota windows, reset timing, and usage percentage.",
 };
@@ -90,7 +90,7 @@ mod tests {
         assert_eq!(endpoints.len(), 2);
         assert_eq!(endpoints[0].key, "wham_usage");
         assert_eq!(endpoints[0].parser.name, "wham_usage");
-        assert_eq!(endpoints[0].parser.version, 1);
+        assert_eq!(endpoints[0].parser.version, 2);
         assert_eq!(endpoints[1].key, "daily_workspace_usage");
         assert_eq!(endpoints[1].parser.name, "daily_workspace_usage");
         assert_eq!(endpoints[1].parser.version, 1);

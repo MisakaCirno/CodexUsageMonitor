@@ -19,6 +19,25 @@
         "minWidth": 820,
         "minHeight": 560,
         "visible": false
+      },
+      {
+        "label": "mini",
+        "title": "Codex 额度",
+        "url": "index.html#/mini",
+        "width": 160,
+        "height": 84,
+        "minWidth": 32,
+        "minHeight": 20,
+        "center": true,
+        "visible": false,
+        "decorations": false,
+        "resizable": true,
+        "maximizable": false,
+        "minimizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "transparent": true
       }
     ],
     "security": {

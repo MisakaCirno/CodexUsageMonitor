@@ -116,6 +116,7 @@
       :price-settings-status="priceSettingsStatus"
       :price-settings-error="priceSettingsError"
       @save-price-settings="savePriceSettings"
+      @set-reset-credit-list-collapsed="setResetCreditListCollapsed"
     >
       <template #quota-detail>
         <section class="grid gap-3">
@@ -126,50 +127,36 @@
             </div>
           </header>
 
-          <div v-if="quotaHistoryOption" class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
-                :class="quotaHistoryChartPreset === 'current-window' ? 'border-slate-300 bg-slate-100 text-slate-950' : 'border-slate-200 bg-white text-slate-600'"
-                title="回到当前 5h 窗口"
-                @click="fitQuotaChartToCurrentWindow"
-              >
-                <Focus class="size-3.5" aria-hidden="true" />
-                <span>当前 5h</span>
-              </button>
-              <button
-                type="button"
-                class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
-                :class="quotaHistoryChartPreset === 'today' ? 'border-slate-300 bg-slate-100 text-slate-950' : 'border-slate-200 bg-white text-slate-600'"
-                title="缩放到今天"
-                @click="fitQuotaChartToToday"
-              >
-                <CalendarDays class="size-3.5" aria-hidden="true" />
-                <span>今天</span>
-              </button>
-              <button
-                type="button"
-                class="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
-                :class="quotaHistoryChartPreset === 'current-seven-day' ? 'border-slate-300 bg-slate-100 text-slate-950' : 'border-slate-200 bg-white text-slate-600'"
-                title="回到当前 7 天额度窗口"
-                @click="fitQuotaChartToCurrentSevenDayWindow"
-              >
-                <CalendarRange class="size-3.5" aria-hidden="true" />
-                <span>当前 7 天</span>
-              </button>
-              <n-date-picker
-                v-model:value="quotaHistoryRangePickerValue"
-                type="datetimerange"
-                class="w-full sm:w-[310px]"
-                size="small"
-                format="yyyy/MM/dd HH:mm"
-                :clearable="false"
-                :actions="['confirm']"
-                aria-label="额度变化显示范围"
-              />
-            </div>
-            <div class="flex flex-wrap items-center justify-end gap-2 text-xs text-slate-600">
+          <div
+            v-if="fiveHourQuotaUnavailable"
+            class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900"
+            role="status"
+          >
+            <span class="size-2 shrink-0 rounded-full bg-emerald-500"></span>
+            <strong>5 小时限制当前未启用</strong>
+            <span class="text-emerald-800">接口目前仅返回 7 天额度；历史 5 小时记录仍会保留在图中。</span>
+          </div>
+
+          <div v-if="quotaHistoryOption" class="grid gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs font-semibold text-slate-500">快捷范围</span>
+                <n-button-group>
+                  <n-button
+                    v-for="preset in quotaHistoryRangePresets"
+                    :key="preset.value"
+                    size="small"
+                    :type="quotaHistoryChartPreset === preset.value ? 'primary' : 'default'"
+                    :secondary="quotaHistoryChartPreset !== preset.value"
+                    :disabled="preset.disabled"
+                    :title="preset.title"
+                    @click="selectQuotaHistoryRangePreset(preset.value)"
+                  >
+                    {{ preset.label }}
+                  </n-button>
+                </n-button-group>
+              </div>
+              <div class="flex flex-wrap items-center justify-end gap-2 text-xs text-slate-600">
               <div class="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-white p-0.5 font-medium" aria-label="额度图表指标">
                 <button
                   type="button"
@@ -205,6 +192,7 @@
                 />
                 <span>7天</span>
               </label>
+              </div>
             </div>
           </div>
 
@@ -227,6 +215,7 @@
             :key="quotaHistoryChartKey"
             :option="quotaHistoryOption"
             :chart-label="quotaHistoryChartAriaLabel"
+            :series-density-rules="QUOTA_WINDOW_SERIES_DENSITY_RULES"
             @data-zoom="handleQuotaHistoryDataZoom"
           />
         </section>
@@ -236,12 +225,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watchEffect } from "vue";
+import { computed, ref, watch, watchEffect } from "vue";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/vue-query";
-import { CalendarDays, CalendarRange, ChevronDown, Focus, RefreshCw } from "lucide-vue-next";
-import { NAlert, NDatePicker, NTooltip } from "naive-ui";
+import { ChevronDown, RefreshCw } from "lucide-vue-next";
+import { NAlert, NButton, NButtonGroup, NTooltip } from "naive-ui";
 import * as backend from "../backend";
 import {
+  QUOTA_WINDOW_SERIES_DENSITY_RULES,
   quotaWindowCombinedChartDomain,
   quotaWindowCombinedChartOption,
   quotaWindowCombinedChartRows,
@@ -253,7 +243,7 @@ import {
 } from "../charts";
 import EChartView from "../vue/EChartView.vue";
 import OverviewPanel from "../vue/OverviewPanel.vue";
-import { usePersistentBoolean } from "../vue/persistentUiState";
+import { oneOf, usePersistentBoolean, usePersistentUiState } from "../vue/persistentUiState";
 import { formatDateTime, formatError } from "../formatters";
 import { useAppStore } from "../stores/app";
 import type { AppSettings, DashboardResult, ParsedUsageAccess, ReportUsageWindow, SettingsState, UsageReport } from "../types";
@@ -285,7 +275,8 @@ type EndpointSummary = {
 
 type EndpointTone = "ok" | "warning" | "error";
 
-type QuotaHistoryChartFocus = "current-window" | "current-seven-day" | "today" | "custom-range";
+type QuotaHistoryChartFocus = "current-window" | "current-seven-day" | "today";
+type QuotaHistoryRangePreset = QuotaHistoryChartFocus;
 type DataZoomRange = {
   startValue: number;
   endValue: number;
@@ -294,13 +285,22 @@ type DataZoomRange = {
 const appStore = useAppStore();
 const queryClient = useQueryClient();
 const endpointListCollapsed = usePersistentBoolean("codex-usage-monitor:overview:endpoint-list-collapsed", false);
-const quotaHistoryChartFocus = ref<QuotaHistoryChartFocus>("current-window");
-const quotaHistoryChartPreset = ref<QuotaHistoryChartFocus | null>("current-window");
+const preferredQuotaHistoryChartFocus = usePersistentUiState<QuotaHistoryChartFocus>(
+  "codex-usage-monitor:overview:quota-range-preset",
+  "current-window",
+  oneOf<QuotaHistoryChartFocus>(["current-window", "current-seven-day", "today"])
+);
+const quotaHistoryChartFocus = ref<QuotaHistoryChartFocus>(preferredQuotaHistoryChartFocus.value);
+const quotaHistoryChartPreset = ref<QuotaHistoryChartFocus | null>(preferredQuotaHistoryChartFocus.value);
+const quotaHistoryUsingUnavailableFallback = ref(false);
 const quotaHistoryChartResetRevision = ref(0);
-const customQuotaHistoryRange = ref<UsageWindowHistoryRange | null>(null);
-const quotaHistoryValueMode = ref<QuotaWindowChartValueMode>("remaining");
-const showPrimaryQuotaPoints = ref(true);
-const showSecondaryQuotaPoints = ref(true);
+const quotaHistoryValueMode = usePersistentUiState<QuotaWindowChartValueMode>(
+  "codex-usage-monitor:quota-chart:value-mode",
+  "remaining",
+  oneOf<QuotaWindowChartValueMode>(["remaining", "used"])
+);
+const showPrimaryQuotaPoints = usePersistentBoolean("codex-usage-monitor:overview:show-primary-quota-points", true);
+const showSecondaryQuotaPoints = usePersistentBoolean("codex-usage-monitor:overview:show-secondary-quota-points", true);
 
 const dashboardQuery = useQuery<DashboardResult>({
   queryKey: ["dashboard"],
@@ -324,28 +324,20 @@ const saveSettingsMutation = useMutation({
   }
 });
 
+const saveResetCreditListCollapsedMutation = useMutation({
+  mutationFn: backend.saveOverviewResetCreditListCollapsed,
+  onSuccess: async () => {
+    await queryClient.invalidateQueries({ queryKey: ["settings"] });
+  }
+});
+
 const quotaHistorySeedQuery = useQuery<ReportUsageWindow[]>({
   queryKey: ["overview", "quota-window-history", "seed"],
   queryFn: () => backend.getUsageWindowHistory({ limit: QUOTA_HISTORY_SEED_LIMIT })
 });
 
 const currentQuotaHistoryRange = computed(() => usageWindowHistoryRange(quotaHistorySeedQuery.data.value ?? []));
-const quotaHistoryRequestRange = computed(() => customQuotaHistoryRange.value ?? currentQuotaHistoryRange.value);
-const quotaHistoryRangePickerValue = computed<[number, number] | null>({
-  get: () => {
-    const range = quotaHistoryRequestRange.value;
-    return range ? [range.fromMs, range.toMs] as [number, number] : null;
-  },
-  set: (value: [number, number] | null) => {
-    if (!value) return;
-    const [fromMs, toMs] = value;
-    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) return;
-    customQuotaHistoryRange.value = { fromMs, toMs };
-    quotaHistoryChartFocus.value = "custom-range";
-    quotaHistoryChartPreset.value = null;
-    quotaHistoryChartResetRevision.value += 1;
-  }
-});
+const quotaHistoryRequestRange = computed(() => currentQuotaHistoryRange.value);
 
 const quotaHistoryQuery = useQuery<ReportUsageWindow[]>({
   queryKey: computed(() => [
@@ -465,18 +457,43 @@ const priceSettingsStatus = computed(() => {
 const quotaHistoryRows = computed(() => quotaHistoryQuery.data.value ?? quotaHistorySeedQuery.data.value ?? []);
 const quotaHistoryChartRows = computed(() => usageWindowChartRows(
   quotaHistoryRows.value,
-  customQuotaHistoryRange.value
+  null
 ));
+const fiveHourQuotaUnavailable = computed(() => isFiveHourQuotaUnavailable(result.value));
+const fiveHourUnavailableFromMs = computed(() => fiveHourQuotaUnavailable.value
+  ? observedFiveHourUnavailableFromMs(quotaHistoryChartRows.value) ?? result.value?.queriedAt ?? null
+  : null);
 const quotaHistoryFocusedChartRows = computed(() => quotaHistoryChartRows.value
   ? focusQuotaHistoryChartRows(quotaHistoryChartRows.value, quotaHistoryChartFocus.value)
   : null);
+const quotaHistoryRangePresets = computed(() => [
+  {
+    value: "current-window" as const,
+    label: "当前 5h 窗口",
+    disabled: fiveHourQuotaUnavailable.value,
+    title: fiveHourQuotaUnavailable.value ? "5 小时限制当前未启用" : "回到当前 5 小时额度窗口"
+  },
+  {
+    value: "current-seven-day" as const,
+    label: "当前 7d 窗口",
+    disabled: false,
+    title: "回到当前 7 天额度窗口"
+  },
+  {
+    value: "today" as const,
+    label: "今天",
+    disabled: false,
+    title: "缩放到今天"
+  }
+]);
 const quotaHistoryOption = computed(() => quotaHistoryFocusedChartRows.value
   ? quotaWindowCombinedChartOption(quotaHistoryFocusedChartRows.value, quotaHistoryChartDisplay.value)
   : null);
 const quotaHistoryChartDisplay = computed<QuotaWindowChartDisplayOptions>(() => ({
   showPrimaryPoints: showPrimaryQuotaPoints.value,
   showSecondaryPoints: showSecondaryQuotaPoints.value,
-  valueMode: quotaHistoryValueMode.value
+  valueMode: quotaHistoryValueMode.value,
+  fiveHourUnavailableFromMs: fiveHourUnavailableFromMs.value
 }));
 const quotaHistoryChartKey = computed(() => {
   const rows = quotaHistoryFocusedChartRows.value;
@@ -491,11 +508,12 @@ const quotaHistoryChartKey = computed(() => {
     quotaHistoryValueMode.value,
     showPrimaryQuotaPoints.value,
     showSecondaryQuotaPoints.value,
+    fiveHourUnavailableFromMs.value,
     quotaHistoryChartResetRevision.value
   ].join(":");
 });
 const quotaHistoryChartAriaLabel = computed(() =>
-  `默认聚焦当前 5h、可拖拽查看完整 7d 的${quotaHistoryValueMode.value === "remaining" ? "剩余百分比" : "已用百分比"}折线图`
+  `${fiveHourQuotaUnavailable.value ? "当前仅显示 7 天额度窗口" : "默认聚焦当前 5h、可拖拽查看完整 7d"}的${quotaHistoryValueMode.value === "remaining" ? "剩余百分比" : "已用百分比"}折线图`
 );
 const quotaWindowRange = computed(() => {
   const rows = quotaHistoryChartRows.value;
@@ -529,6 +547,18 @@ watchEffect(() => {
   }
 });
 
+watch(fiveHourQuotaUnavailable, (unavailable) => {
+  if (unavailable && quotaHistoryChartPreset.value === "current-window") {
+    quotaHistoryUsingUnavailableFallback.value = true;
+    applyQuotaHistoryChartFocus("current-seven-day", false);
+    return;
+  }
+  if (!unavailable && quotaHistoryUsingUnavailableFallback.value) {
+    quotaHistoryUsingUnavailableFallback.value = false;
+    applyQuotaHistoryChartFocus(preferredQuotaHistoryChartFocus.value, false);
+  }
+}, { immediate: true });
+
 async function refreshDashboard(): Promise<void> {
   await dashboardQuery.refetch();
   await quotaHistorySeedQuery.refetch();
@@ -541,30 +571,51 @@ function savePriceSettings(settings: AppSettings): void {
   saveSettingsMutation.mutate(settings);
 }
 
+function setResetCreditListCollapsed(collapsed: boolean): void {
+  saveResetCreditListCollapsedMutation.mutate(collapsed);
+}
+
 function fitQuotaChartToCurrentWindow(): void {
-  customQuotaHistoryRange.value = null;
-  quotaHistoryChartFocus.value = "current-window";
-  quotaHistoryChartPreset.value = "current-window";
-  quotaHistoryChartResetRevision.value += 1;
+  if (fiveHourQuotaUnavailable.value) {
+    fitQuotaChartToCurrentSevenDayWindow();
+    return;
+  }
+  applyQuotaHistoryChartFocus("current-window");
 }
 
 function fitQuotaChartToToday(): void {
-  customQuotaHistoryRange.value = null;
-  quotaHistoryChartFocus.value = "today";
-  quotaHistoryChartPreset.value = "today";
-  quotaHistoryChartResetRevision.value += 1;
+  applyQuotaHistoryChartFocus("today");
 }
 
 function fitQuotaChartToCurrentSevenDayWindow(): void {
-  customQuotaHistoryRange.value = null;
-  quotaHistoryChartFocus.value = "current-seven-day";
-  quotaHistoryChartPreset.value = "current-seven-day";
+  applyQuotaHistoryChartFocus("current-seven-day");
+}
+
+function applyQuotaHistoryChartFocus(focus: QuotaHistoryChartFocus, persist = true): void {
+  quotaHistoryChartFocus.value = focus;
+  quotaHistoryChartPreset.value = focus;
+  if (persist) {
+    preferredQuotaHistoryChartFocus.value = focus;
+    quotaHistoryUsingUnavailableFallback.value = false;
+  }
   quotaHistoryChartResetRevision.value += 1;
 }
 
 function handleQuotaHistoryDataZoom(range: DataZoomRange): void {
   if (!Number.isFinite(range.startValue) || !Number.isFinite(range.endValue)) return;
   quotaHistoryChartPreset.value = null;
+}
+
+function selectQuotaHistoryRangePreset(preset: QuotaHistoryRangePreset): void {
+  if (preset === "current-window") {
+    fitQuotaChartToCurrentWindow();
+    return;
+  }
+  if (preset === "current-seven-day") {
+    fitQuotaChartToCurrentSevenDayWindow();
+    return;
+  }
+  fitQuotaChartToToday();
 }
 
 function usageWindowHistoryRange(rows: ReportUsageWindow[]): UsageWindowHistoryRange | null {
@@ -698,17 +749,6 @@ function focusQuotaHistoryChartRows(
     };
   }
 
-  if (focus === "custom-range") {
-    return {
-      ...rows,
-      domain: {
-        ...rows.domain,
-        startValue: rows.domain.min,
-        endValue: rows.domain.max
-      }
-    };
-  }
-
   const todayRange = todayDomainRange(rows.domain);
   if (!todayRange) return rows;
 
@@ -763,6 +803,37 @@ function filterUsageWindowHistory(
       ? row.windowKey === windowKey
       : row.limitWindowSeconds === limitWindowSeconds)
     .sort((left, right) => left.sourceCollectedAtMs - right.sourceCollectedAtMs || left.sourceSnapshotId.localeCompare(right.sourceSnapshotId));
+}
+
+function isFiveHourQuotaUnavailable(dashboard: DashboardResult | null): boolean {
+  const parsed = dashboard?.usage.parsedResponse;
+  if (!parsed || parsed.kind !== "wham_usage") return false;
+  if (parsed.access.planType?.trim().toLowerCase() === "free") return false;
+
+  const hasFiveHourWindow = parsed.windows.some((window) =>
+    window.limitWindowSeconds === 18_000
+    || (window.limitWindowSeconds === null && window.windowKey === "primary")
+  );
+  const hasSevenDayWindow = parsed.windows.some((window) =>
+    window.limitWindowSeconds === 604_800
+    || (window.limitWindowSeconds === null && window.windowKey === "secondary")
+  );
+  return hasSevenDayWindow && !hasFiveHourWindow;
+}
+
+function observedFiveHourUnavailableFromMs(rows: QuotaWindowCombinedChartRows | null): number | null {
+  if (!rows?.secondaryRows.length) return null;
+
+  const primarySnapshots = new Set(rows.primaryRows.map((row) => row.sourceSnapshotId));
+  let unavailableFromMs: number | null = null;
+
+  for (let index = rows.secondaryRows.length - 1; index >= 0; index -= 1) {
+    const row = rows.secondaryRows[index];
+    if (!row || primarySnapshots.has(row.sourceSnapshotId)) break;
+    unavailableFromMs = row.sourceCollectedAtMs;
+  }
+
+  return unavailableFromMs;
 }
 
 function endpointParserLabel(endpoint: DashboardResult["usage"]): string {

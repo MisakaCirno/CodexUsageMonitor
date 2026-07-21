@@ -2,7 +2,10 @@
   <n-config-provider :theme-overrides="naiveThemeOverrides">
     <n-global-style />
     <n-message-provider>
-      <div class="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
+      <RouterView v-if="isMiniRoute" v-slot="{ Component }">
+        <component :is="Component" :key="routeViewKey" />
+      </RouterView>
+      <div v-else class="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
         <div class="flex min-h-screen flex-col lg:flex-row">
           <aside class="border-b border-[var(--color-border)] bg-white lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:flex-col lg:border-b-0 lg:border-r">
             <div class="flex min-h-16 items-center gap-3 px-4 lg:min-h-20 lg:px-5">
@@ -51,6 +54,19 @@
                   <p class="mt-1 truncate text-sm text-slate-500">{{ pageDescription }}</p>
                 </div>
                 <div class="flex shrink-0 items-center gap-2">
+                  <n-tooltip trigger="hover">
+                    <template #trigger>
+                      <button
+                        type="button"
+                        class="inline-flex size-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
+                        aria-label="打开迷你额度窗"
+                        @click="openMiniWindow"
+                      >
+                        <PictureInPicture2 class="size-4" aria-hidden="true" />
+                      </button>
+                    </template>
+                    打开迷你额度窗
+                  </n-tooltip>
                   <span
                     class="inline-flex h-8 items-center gap-2 rounded-md border px-2.5 text-xs font-semibold"
                     :class="statusBadgeClass"
@@ -102,17 +118,19 @@ import {
   History,
   LayoutDashboard,
   MessagesSquare,
+  PictureInPicture2,
   Settings
 } from "lucide-vue-next";
 import {
   NConfigProvider,
   NGlobalStyle,
-  NMessageProvider
+  NMessageProvider,
+  NTooltip
 } from "naive-ui";
 import { naiveThemeOverrides } from "./vue/theme";
 import { routes } from "./router";
 import { useAppStore } from "./stores/app";
-import { COLLECTION_RUN_FINISHED_EVENT } from "./backend";
+import { COLLECTION_RUN_FINISHED_EVENT, showMiniWindow } from "./backend";
 import type { CollectionRunFinishedEvent } from "./types";
 
 const route = useRoute();
@@ -132,7 +150,7 @@ const iconByRouteName = {
 } as const;
 
 const navItems = computed(() => routes
-  .filter((item) => item.name)
+  .filter((item) => item.name && item.meta?.navigation !== false)
   .map((item) => {
     const name = String(item.name);
     return {
@@ -146,6 +164,7 @@ const selectedMenuKey = computed(() => String(route.name ?? "overview"));
 const pageTitle = computed(() => String(route.meta.label ?? "Codex Usage Monitor"));
 const pageDescription = computed(() => String(route.meta.description ?? "用量监测与本地分析"));
 const isFullWidthPage = computed(() => route.meta.contentWidth === "full");
+const isMiniRoute = computed(() => route.meta.layout === "mini");
 const routeViewKey = computed(() => `${route.fullPath}:${routeViewVersion.value}`);
 const statusBadgeClass = computed(() => {
   if (appStore.statusTone === "success") return "border-emerald-100 bg-emerald-50 text-emerald-700";
@@ -206,10 +225,18 @@ function handleCollectionRunFinished(event: CollectionRunFinishedEvent): void {
     queryClient.invalidateQueries({ queryKey: ["history"] }),
     queryClient.invalidateQueries({ queryKey: ["scheduler-status"] }),
     queryClient.invalidateQueries({ queryKey: ["storage-maintenance-status"] }),
-    queryClient.invalidateQueries({ queryKey: ["notification-status"] })
+    queryClient.invalidateQueries({ queryKey: ["notification-status"] }),
+    queryClient.invalidateQueries({ queryKey: ["mini-usage"] })
   ];
   void Promise.all(refreshes);
   appStore.setStatus(event.run.success ? "后台采集完成" : "后台采集失败", event.run.success ? "success" : "warning");
+}
+
+function openMiniWindow(): void {
+  void showMiniWindow().catch((error: unknown) => {
+    appStore.setStatus("迷你窗打开失败", "error");
+    console.error("Failed to show mini usage window", error);
+  });
 }
 
 function formatUnknownError(error: unknown): string {

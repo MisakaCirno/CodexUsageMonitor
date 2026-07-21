@@ -169,26 +169,43 @@ fn parse_wham_usage(
     };
 
     let mut windows = Vec::new();
-    for (window_key, json_key) in [
-        ("primary", "primary_window"),
-        ("secondary", "secondary_window"),
-    ] {
-        let path = format!("$.rate_limit.{json_key}");
-        match object_field(rate_limit, json_key) {
-            Some(window) => windows.push(parse_usage_window(
-                endpoint,
-                window_key,
-                window,
-                &path,
-                &mut warnings,
-            )),
-            None => warnings.push(warning(
+    let primary_window = object_field(rate_limit, "primary_window");
+    match primary_window {
+        Some(window) => windows.push(parse_usage_window(
+            endpoint,
+            "primary",
+            window,
+            "$.rate_limit.primary_window",
+            &mut warnings,
+        )),
+        None => warnings.push(warning(
+            endpoint,
+            "missing_rate_limit_window",
+            "Missing primary_window object.",
+            Some("$.rate_limit.primary_window"),
+        )),
+    }
+
+    match object_field(rate_limit, "secondary_window") {
+        Some(window) => windows.push(parse_usage_window(
+            endpoint,
+            "secondary",
+            window,
+            "$.rate_limit.secondary_window",
+            &mut warnings,
+        )),
+        None if !primary_window.is_some_and(|window| {
+            number_i64(window.get("limit_window_seconds")) == Some(604_800)
+        }) =>
+        {
+            warnings.push(warning(
                 endpoint,
                 "missing_rate_limit_window",
-                format!("Missing {json_key} object."),
-                Some(path),
-            )),
+                "Missing secondary_window object.",
+                Some("$.rate_limit.secondary_window"),
+            ))
         }
+        None => {}
     }
 
     (
@@ -658,6 +675,35 @@ mod tests {
         assert_eq!(windows[0].reset_at_ms, Some(1_800_000_000_000));
         assert_eq!(windows[1].window_key, "secondary");
         assert_eq!(windows[1].reset_at_ms, Some(1_800_000_000_000));
+    }
+
+    #[test]
+    fn accepts_weekly_only_primary_window_without_shape_warning() {
+        let raw = json!({
+            "plan_type": "pro",
+            "rate_limit": {
+                "allowed": true,
+                "limit_reached": false,
+                "primary_window": {
+                    "used_percent": 58,
+                    "limit_window_seconds": 604800,
+                    "reset_at": 1_800_000_000
+                },
+                "secondary_window": null
+            }
+        });
+
+        let (parsed, warnings) = parse_endpoint(&WHAM_USAGE, &raw);
+        assert!(warnings.is_empty());
+        let Some(ParsedEndpointData::WhamUsage { windows, access }) = parsed else {
+            panic!("expected wham usage parsed data");
+        };
+
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].window_key, "primary");
+        assert_eq!(windows[0].limit_window_seconds, Some(604_800));
+        assert_eq!(access.plan_type.as_deref(), Some("pro"));
+        assert_eq!(access.allowed, Some(true));
     }
 
     #[test]

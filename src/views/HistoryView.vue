@@ -209,7 +209,7 @@
                   </dl>
                 </section>
 
-                <n-collapse :default-expanded-names="defaultExpandedPanels">
+                <n-collapse v-model:expanded-names="expandedDetailPanels">
                   <n-collapse-item name="parsed" title="解析结果">
                     <div class="parsed-stack">
                       <usage-window-table v-if="selectedUsageWindows.length" :rows="selectedUsageWindows" />
@@ -308,6 +308,7 @@ import {
 } from "../formatters";
 import { useAppStore } from "../stores/app";
 import PageToolbar from "../vue/layout/PageToolbar.vue";
+import { arrayOf, oneOf, usePersistentUiState } from "../vue/persistentUiState";
 import type {
   CollectionRunRecord,
   DailyClientRowRecord,
@@ -344,9 +345,14 @@ type ResetCreditSummary = {
 };
 
 type JsonRecord = Record<string, unknown>;
+type HistoryDetailPanel = "parsed" | "breakdown" | "warnings" | "raw" | "maintenance";
 
 const ENDPOINT_ORDER = ["wham_usage", "daily_workspace_usage", "rate_limit_reset_credits"];
-const defaultExpandedPanels = ["parsed", "raw"];
+const expandedDetailPanels = usePersistentUiState<HistoryDetailPanel[]>(
+  "codex-usage-monitor:history:expanded-detail-panels",
+  ["parsed", "raw"],
+  arrayOf(oneOf<HistoryDetailPanel>(["parsed", "breakdown", "warnings", "raw", "maintenance"]))
+);
 
 const appStore = useAppStore();
 const message = useMessage();

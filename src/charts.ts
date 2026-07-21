@@ -76,9 +76,11 @@ export type QuotaWindowChartDisplayOptions = {
   showPrimaryPoints: boolean;
   showSecondaryPoints: boolean;
   valueMode: QuotaWindowChartValueMode;
+  fiveHourUnavailableFromMs: number | null;
 };
 
 type QuotaWindowPointValue = [number, number | null, string, number | null, number | null, number | null];
+type QuotaWindowStatusPointValue = [number, number, string];
 type QuotaWindowPointData = QuotaWindowPointValue | {
   value: QuotaWindowPointValue;
   symbol: string;
@@ -117,6 +119,8 @@ const FIVE_HOUR_WINDOW_MS = 5 * HOUR_MS;
 const SEVEN_DAY_WINDOW_MS = 7 * 24 * HOUR_MS;
 const QUOTA_WINDOW_DOMAIN_PADDING_RATIO = 0.02;
 const FIVE_HOUR_SEGMENT_RESET_TOLERANCE_MS = 30 * MINUTE_MS;
+const FIVE_HOUR_UNAVAILABLE_STATUS = "five_hour_unavailable";
+const MAX_UNAVAILABLE_VISIBLE_POINTS = 80;
 const MAX_PRIMARY_VISIBLE_POINTS = 180;
 const MAX_SECONDARY_VISIBLE_POINTS = 180;
 const MAX_IDLE_VISIBLE_POINTS = 120;
@@ -141,11 +145,15 @@ const QUOTA_SECONDARY_LINE_OPACITY = 0.48;
 const FIVE_HOUR_SEGMENT_COLORS = [
   "#0f62fe",
   "#8a3ffc",
-  "#1192e8",
-  "#ff832b",
-  "#fa4d56",
-  "#198038",
-  "#6929c4"
+  "#ff832b"
+] as const;
+export const QUOTA_WINDOW_SERIES_DENSITY_RULES = [
+  {
+    seriesName: "5小时额度",
+    intervalMs: FIVE_HOUR_WINDOW_MS,
+    hideBelowPixels: 8,
+    showAbovePixels: 10
+  }
 ] as const;
 const CATEGORY_SERIES_COLORS = [
   "#2563eb",
@@ -162,7 +170,8 @@ const CATEGORY_SERIES_COLORS = [
 const DEFAULT_QUOTA_WINDOW_CHART_DISPLAY: QuotaWindowChartDisplayOptions = {
   showPrimaryPoints: true,
   showSecondaryPoints: true,
-  valueMode: "remaining"
+  valueMode: "remaining",
+  fiveHourUnavailableFromMs: null
 };
 export function dailyTokenChartOption(
   rows: DailyChartRow[],
@@ -504,6 +513,11 @@ export function quotaWindowCombinedChartOption(
   const denseSecondary = rows.secondaryRows.length > 240;
   const densePrimary = rows.primaryRows.length > 720;
   const resetBoundaries = fiveHourResetBoundaries(rows.primaryRows, rows.domain);
+  const unavailableRange = fiveHourUnavailableRange(rows.domain, display.fiveHourUnavailableFromMs);
+  const unavailableRows = fiveHourUnavailableRows(
+    rows.secondaryRows,
+    display.fiveHourUnavailableFromMs
+  );
 
   return {
     aria: { enabled: true },
@@ -552,18 +566,26 @@ export function quotaWindowCombinedChartOption(
       axisLine: { lineStyle: { color: CHART_COLORS.axis } },
       axisTick: { show: false }
     },
-    yAxis: {
-      type: "value",
-      min: 0,
-      max: 100,
-      axisLabel: {
-        color: CHART_COLORS.muted,
-        fontSize: 11,
-        margin: 3,
-        formatter: "{value}%"
+    yAxis: [
+      {
+        type: "value",
+        min: 0,
+        max: 100,
+        axisLabel: {
+          color: CHART_COLORS.muted,
+          fontSize: 11,
+          margin: 3,
+          formatter: "{value}%"
+        },
+        splitLine: { lineStyle: { color: CHART_COLORS.grid, type: "dashed" } }
       },
-      splitLine: { lineStyle: { color: CHART_COLORS.grid, type: "dashed" } }
-    },
+      {
+        type: "value",
+        min: 0,
+        max: 1,
+        show: false
+      }
+    ],
     dataZoom: [
       {
         type: "inside",
@@ -596,9 +618,11 @@ export function quotaWindowCombinedChartOption(
         denseSecondary,
         display.showSecondaryPoints,
         display.valueMode,
-        resetBoundaries
+        resetBoundaries,
+        unavailableRange
       ),
-      ...primaryWindowLineSeries(rows.primaryRows, densePrimary, display.showPrimaryPoints, display.valueMode)
+      ...primaryWindowLineSeries(rows.primaryRows, densePrimary, display.showPrimaryPoints, display.valueMode),
+      ...(unavailableRows.length ? [fiveHourUnavailableSeries(unavailableRows)] : [])
     ]
   };
 }
@@ -715,15 +739,34 @@ function currentQuotaWindowDomain(
 ): TimeDomain | null {
   const latestPrimary = latestUsageWindowRow(primaryRows);
   const latestSecondary = latestUsageWindowRow(secondaryRows);
-  const latest = latestPrimary ?? latestSecondary;
+  const currentPrimary = latestPrimary && (
+    !latestSecondary
+    || latestPrimary.sourceSnapshotId === latestSecondary.sourceSnapshotId
+    || latestPrimary.sourceCollectedAtMs >= latestSecondary.sourceCollectedAtMs
+  )
+    ? latestPrimary
+    : undefined;
+  const latest = currentPrimary ?? latestSecondary;
 
   if (!latest) {
     return null;
   }
 
-  const activeRange = latestPrimary
-    ? quotaWindowRange(latestPrimary, FIVE_HOUR_WINDOW_MS, quotaWindowDomainPadding(FIVE_HOUR_WINDOW_MS))
-    : quotaWindowRangeWithDuration(latest, FIVE_HOUR_WINDOW_MS, quotaWindowDomainPadding(FIVE_HOUR_WINDOW_MS));
+  if (!currentPrimary && latestSecondary) {
+    const sevenDayRange = quotaWindowRange(latestSecondary, SEVEN_DAY_WINDOW_MS, 0);
+    return {
+      min: sevenDayRange.min,
+      max: sevenDayRange.max,
+      startValue: sevenDayRange.min,
+      endValue: sevenDayRange.max
+    };
+  }
+
+  const activeRange = quotaWindowRange(
+    latest,
+    FIVE_HOUR_WINDOW_MS,
+    quotaWindowDomainPadding(FIVE_HOUR_WINDOW_MS)
+  );
   const fullRange = latestSecondary
     ? quotaWindowRange(latestSecondary, SEVEN_DAY_WINDOW_MS, 0)
     : sevenDayRangeContaining(activeRange);
@@ -866,12 +909,20 @@ function secondaryWindowLineSeries(
   dense: boolean,
   showPoints: boolean,
   valueMode: QuotaWindowChartValueMode,
-  resetBoundaries: number[]
+  resetBoundaries: number[],
+  unavailableRange: QuotaWindowRange | null
 ): Record<string, unknown>[] {
   const pointKeys = sampledPointKeys(rows, showPoints, MAX_SECONDARY_VISIBLE_POINTS, HIDE_SECONDARY_POINTS_ABOVE);
 
   return secondaryWindowSegments(rows).map((segment, index) =>
-    sevenDayWindowSeries(segment.rows, dense, pointKeys, valueMode, index === 0 ? resetBoundaries : [])
+    sevenDayWindowSeries(
+      segment.rows,
+      dense,
+      pointKeys,
+      valueMode,
+      index === 0 ? resetBoundaries : [],
+      index === 0 ? unavailableRange : null
+    )
   );
 }
 
@@ -885,11 +936,31 @@ function primaryWindowLineSeries(
   const activeRows = rows.filter((row) => !isIdleFiveHourWindow(row));
   const activePointKeys = sampledPointKeys(activeRows, showPoints, MAX_PRIMARY_VISIBLE_POINTS, HIDE_PRIMARY_POINTS_ABOVE);
   const idlePointKeys = sampledPointKeys(idleRows, showPoints, MAX_IDLE_VISIBLE_POINTS, HIDE_IDLE_POINTS_ABOVE);
-  const activeSeries = primaryWindowSegments(activeRows).map((segment, index) => {
-    const color = fiveHourSegmentColor(index);
+  const seriesByColor = new Map<string, { data: QuotaWindowPointData[]; lastAtMs: number | null }>();
 
-    return fiveHourWindowSeries(segment.rows, color, dense, activePointKeys, valueMode);
+  primaryWindowSegments(activeRows).forEach((segment, index) => {
+    const color = fiveHourSegmentColor(index);
+    const group = seriesByColor.get(color) ?? { data: [], lastAtMs: null };
+    const firstAtMs = segment.rows[0]?.sourceCollectedAtMs ?? null;
+
+    if (group.lastAtMs !== null && firstAtMs !== null && firstAtMs > group.lastAtMs) {
+      const separatorAtMs = group.lastAtMs + Math.max(1, Math.floor((firstAtMs - group.lastAtMs) / 2));
+      group.data.push([separatorAtMs, null, "", null, null, null]);
+    }
+
+    group.data.push(...segment.rows.map((row) => quotaWindowPointValue(row, valueMode, {
+      visible: isSampledPoint(row, activePointKeys),
+      symbol: "circle",
+      symbolSize: dense ? 4 : 7,
+      color
+    })));
+    group.lastAtMs = segment.rows.at(-1)?.sourceCollectedAtMs ?? group.lastAtMs;
+    seriesByColor.set(color, group);
   });
+
+  const activeSeries = [...seriesByColor.entries()].map(([color, group]) =>
+    fiveHourWindowSeries(group.data, color, dense)
+  );
 
   return idleRows.length && idlePointKeys
     ? [...activeSeries, idleFiveHourWindowSeries(idleRows.filter((row) => isSampledPoint(row, idlePointKeys)), dense, valueMode)]
@@ -901,7 +972,8 @@ function sevenDayWindowSeries(
   dense: boolean,
   pointKeys: Set<string> | null,
   valueMode: QuotaWindowChartValueMode,
-  resetBoundaries: number[]
+  resetBoundaries: number[],
+  unavailableRange: QuotaWindowRange | null
 ): Record<string, unknown> {
   return {
     name: "7天额度",
@@ -945,6 +1017,24 @@ function sevenDayWindowSeries(
           data: resetBoundaries.map((value) => ({ xAxis: value }))
         }
       : undefined,
+    markArea: unavailableRange
+      ? {
+          silent: true,
+          z: 0,
+          itemStyle: { color: "rgba(16, 185, 129, 0.16)" },
+          label: {
+            show: true,
+            position: "insideTop",
+            color: "#047857",
+            fontSize: 11,
+            formatter: "5h 当前不限制"
+          },
+          data: [[
+            { xAxis: unavailableRange.min },
+            { xAxis: unavailableRange.max }
+          ]]
+        }
+      : undefined,
     data: rows.map((row) => quotaWindowPointValue(row, valueMode, {
       visible: isSampledPoint(row, pointKeys),
       symbol: "rect",
@@ -955,12 +1045,71 @@ function sevenDayWindowSeries(
   };
 }
 
-function fiveHourWindowSeries(
+function fiveHourUnavailableRange(
+  domain: TimeDomain,
+  unavailableFromMs: number | null
+): QuotaWindowRange | null {
+  if (unavailableFromMs === null || !Number.isFinite(unavailableFromMs)) return null;
+
+  const min = Math.max(domain.min, unavailableFromMs);
+  const max = Math.min(domain.max, Date.now());
+  return min < max ? { min, max } : null;
+}
+
+function fiveHourUnavailableRows(
   rows: UsageWindowChartRow[],
+  unavailableFromMs: number | null
+): UsageWindowChartRow[] {
+  if (unavailableFromMs === null || !Number.isFinite(unavailableFromMs)) return [];
+
+  const unavailableRows = rows.filter((row) => row.sourceCollectedAtMs >= unavailableFromMs);
+  if (unavailableRows.length <= MAX_UNAVAILABLE_VISIBLE_POINTS) return unavailableRows;
+
+  const stride = Math.ceil(unavailableRows.length / MAX_UNAVAILABLE_VISIBLE_POINTS);
+  return unavailableRows.filter((_, index) => (
+    index === 0
+    || index === unavailableRows.length - 1
+    || index % stride === 0
+  ));
+}
+
+function fiveHourUnavailableSeries(rows: UsageWindowChartRow[]): Record<string, unknown> {
+  return {
+    name: "5小时不限",
+    type: "scatter",
+    yAxisIndex: 1,
+    symbol: "diamond",
+    symbolSize: 8,
+    z: 5,
+    itemStyle: {
+      color: "#10b981",
+      opacity: 0.92,
+      borderColor: "#ffffff",
+      borderWidth: 1
+    },
+    emphasis: {
+      focus: "series",
+      scale: 1.4,
+      itemStyle: {
+        color: "#059669",
+        borderColor: "#ffffff",
+        borderWidth: 2,
+        shadowBlur: 8,
+        shadowColor: "rgba(5, 150, 105, 0.35)"
+      }
+    },
+    data: rows.map<QuotaWindowStatusPointValue>((row) => [
+      row.sourceCollectedAtMs,
+      0.96,
+      FIVE_HOUR_UNAVAILABLE_STATUS
+    ])
+  };
+}
+
+function fiveHourWindowSeries(
+  data: QuotaWindowPointData[],
   color: string,
-  dense: boolean,
-  pointKeys: Set<string> | null,
-  valueMode: QuotaWindowChartValueMode
+  dense: boolean
 ): Record<string, unknown> {
   return {
     name: "5小时额度",
@@ -995,12 +1144,7 @@ function fiveHourWindowSeries(
         shadowColor: `${color}55`
       }
     },
-    data: rows.map((row) => quotaWindowPointValue(row, valueMode, {
-      visible: isSampledPoint(row, pointKeys),
-      symbol: "circle",
-      symbolSize: dense ? 4 : 7,
-      color
-    }))
+    data
   };
 }
 
@@ -1192,6 +1336,15 @@ function quotaWindowTooltip(params: unknown, valueMode: QuotaWindowChartValueMod
   const lines = items.map((item) => {
     const data = tooltipDataValue(item.data);
     const collectedAt = Number(data[0] ?? item.axisValue ?? 0);
+    if (data[2] === FIVE_HOUR_UNAVAILABLE_STATUS) {
+      return [
+        `${item.marker ?? ""}<strong>${escapeHtml(item.seriesName ?? "5小时不限")}</strong>`,
+        "状态: <strong>5 小时限制未启用</strong>",
+        `采集: <strong>${escapeHtml(formatFullDateTime(collectedAt))}</strong>`,
+        "本次采集仅返回 7 天额度窗口"
+      ].join("<br/>");
+    }
+
     const displayed = data[1] === null || data[1] === undefined ? null : Number(data[1]);
     const used = data[5] === null || data[5] === undefined ? displayed : Number(data[5]);
     const remaining = quotaWindowDisplayValue(used, "remaining");

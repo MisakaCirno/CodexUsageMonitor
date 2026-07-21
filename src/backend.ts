@@ -6,11 +6,16 @@ import type {
   CodexThreadListResult,
   CodexThreadSummary,
   CodexThreadTimelinePage,
+  DailyUsageHistoryBounds,
   DashboardResult,
   EndpointSampleRecord,
   HistoryBackfillResult,
   HistorySyncStatus,
+  MiniUsageSummary,
+  MiniWindowDisplayMode,
+  MiniWindowSettings,
   NotificationStatus,
+  QuotaResetEvent,
   ReprojectBatchResult,
   ReprojectSnapshotResult,
   ReportUsageWindow,
@@ -49,6 +54,38 @@ export function getUsageWindowHistory(args: UsageWindowHistoryArgs): Promise<Rep
   return invoke<ReportUsageWindow[]>("get_usage_window_history", args);
 }
 
+export function getQuotaResetEvents(limit = 100): Promise<QuotaResetEvent[]> {
+  return invoke<QuotaResetEvent[]>("get_quota_reset_events", { limit });
+}
+
+export function getMiniUsage(): Promise<MiniUsageSummary> {
+  return invoke<MiniUsageSummary>("get_mini_usage");
+}
+
+export function showMiniWindow(): Promise<void> {
+  return invoke<void>("show_mini_window");
+}
+
+export function hideMiniWindow(): Promise<void> {
+  return invoke<void>("hide_mini_window");
+}
+
+export function saveMiniWindowMode(displayMode: MiniWindowDisplayMode): Promise<MiniWindowSettings> {
+  return invoke<MiniWindowSettings>("save_mini_window_mode", { displayMode });
+}
+
+export function saveOverviewResetCreditListCollapsed(collapsed: boolean): Promise<AppSettings> {
+  return invoke<AppSettings>("save_overview_reset_credit_list_collapsed", { collapsed });
+}
+
+export function recenterMiniWindow(): Promise<MiniWindowSettings> {
+  return invoke<MiniWindowSettings>("recenter_mini_window");
+}
+
+export function openMainWindow(): Promise<void> {
+  return invoke<void>("open_main_window");
+}
+
 export function listSnapshots(limit: number): Promise<SnapshotSummary[]> {
   return invoke<SnapshotSummary[]>("list_snapshots", { limit });
 }
@@ -83,6 +120,10 @@ export function reprojectAllSnapshots(limit: number): Promise<ReprojectBatchResu
 
 export function getUsageReport(args: UsageReportArgs): Promise<UsageReport> {
   return invoke<UsageReport>("get_usage_report", args);
+}
+
+export function getDailyUsageHistoryBounds(): Promise<DailyUsageHistoryBounds> {
+  return invoke<DailyUsageHistoryBounds>("get_daily_usage_history_bounds");
 }
 
 export function getUsageTrends(args: Omit<UsageReportArgs, "topN">): Promise<UsageTrends> {
