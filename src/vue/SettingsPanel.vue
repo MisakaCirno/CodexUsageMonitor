@@ -349,17 +349,50 @@
           <div class="subscription-import-stack">
             <section class="subscription-import-section">
               <div class="subscription-import-title">
-                <strong>1. 复制脚本</strong>
-                <n-button size="small" secondary @click="copySubscriptionScript">{{ subscriptionScriptCopyLabel }}</n-button>
+                <strong>1. 添加 JS 书签</strong>
+                <span>推荐方式</span>
               </div>
-              <n-input
-                :value="subscriptionDialogScript"
-                type="textarea"
-                readonly
-                :autosize="{ minRows: 5, maxRows: 8 }"
-              />
-              <p>在已登录的 chatgpt.com 页面执行脚本。若脚本进入监听状态，请关闭并重新打开 ChatGPT 的订阅设置；捕获完成后复制弹窗里的 JSON。</p>
+              <div class="subscription-bookmarklet-row">
+                <a
+                  :href="subscriptionBookmarkletUrl"
+                  class="subscription-bookmarklet-link"
+                  draggable="true"
+                  title="拖到浏览器书签栏"
+                  @click.prevent="copySubscriptionBookmarklet"
+                >
+                  <bookmark class="size-4" aria-hidden="true" />
+                  Codex 订阅采集
+                </a>
+                <n-button size="small" secondary @click="copySubscriptionBookmarklet">
+                  <template #icon><copy class="size-4" aria-hidden="true" /></template>
+                  {{ subscriptionBookmarkletCopyLabel }}
+                </n-button>
+              </div>
+              <p>将蓝色链接拖到浏览器书签栏；若无法跨窗口拖动，复制地址后新建书签。使用时在已登录的 chatgpt.com 页面点击该书签。</p>
             </section>
+
+            <n-collapse
+              v-model:expanded-names="subscriptionImportExpandedPanels"
+              class="subscription-console-fallback"
+            >
+              <n-collapse-item title="控制台脚本（备用）" name="console-script">
+                <div class="subscription-import-section">
+                  <div class="subscription-import-title">
+                    <span>复制后在 chatgpt.com 的 DevTools Console 中执行。</span>
+                    <n-button size="small" secondary @click="copySubscriptionScript">
+                      <template #icon><copy class="size-4" aria-hidden="true" /></template>
+                      {{ subscriptionScriptCopyLabel }}
+                    </n-button>
+                  </div>
+                  <n-input
+                    :value="subscriptionDialogScript"
+                    type="textarea"
+                    readonly
+                    :autosize="{ minRows: 5, maxRows: 8 }"
+                  />
+                </div>
+              </n-collapse-item>
+            </n-collapse>
 
             <section class="subscription-import-section">
               <div class="subscription-import-title">
@@ -431,10 +464,10 @@
               <n-button secondary :loading="subscriptionImportBusy" @click="parseSubscriptionPasteText">解析结果</n-button>
               <n-button
                 type="primary"
-                :disabled="!subscriptionImportPreview?.importable"
+                :disabled="busy || !subscriptionImportPreview?.importable"
                 @click="applySubscriptionPasteText"
               >
-                应用到设置
+                导入并保存
               </n-button>
             </n-space>
           </template>
@@ -447,7 +480,7 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch, type PropType } from "vue";
 import { useRoute } from "vue-router";
-import { RotateCcw, Save } from "lucide-vue-next";
+import { Bookmark, Copy, RotateCcw, Save } from "lucide-vue-next";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -484,6 +517,7 @@ import {
 } from "../miniWindow";
 import MiniQuotaDisplay from "./MiniQuotaDisplay.vue";
 import { arrayOf, oneOf, usePersistentUiState } from "./persistentUiState";
+import subscriptionBookmarkletScript from "../../scripts/chatgpt-subscription-bookmarklet.js?raw";
 import subscriptionDialogScript from "../../scripts/chatgpt-subscription-dialog.js?raw";
 import type {
   AppSettings,
@@ -539,7 +573,10 @@ const subscriptionPasteText = ref("");
 const subscriptionPasteError = ref<string | null>(null);
 const subscriptionImportPreview = ref<SubscriptionImportPreview | null>(null);
 const subscriptionImportBusy = ref(false);
+const subscriptionImportExpandedPanels = ref<string[]>(["console-script"]);
 const subscriptionScriptCopyLabel = ref("复制脚本");
+const subscriptionBookmarkletCopyLabel = ref("复制书签地址");
+const subscriptionBookmarkletUrl = `javascript:${encodeURIComponent(subscriptionBookmarkletScript.trim())}`;
 const miniPreviewSummary = ref<MiniUsageSummary | null>(null);
 const recenteringMiniWindow = ref(false);
 let unlistenSettings: UnlistenFn | null = null;
@@ -704,7 +741,9 @@ function openSubscriptionPasteDialog(): void {
   subscriptionPasteError.value = null;
   subscriptionImportPreview.value = null;
   subscriptionImportBusy.value = false;
+  subscriptionImportExpandedPanels.value = ["console-script"];
   subscriptionScriptCopyLabel.value = "复制脚本";
+  subscriptionBookmarkletCopyLabel.value = "复制书签地址";
   subscriptionPasteModalVisible.value = true;
 }
 
@@ -743,6 +782,7 @@ function applySubscriptionPasteText(): void {
   draft.value.manualSubscription.renewalOrExpirationDate = preview.renewalOrExpirationDate;
   draft.value.manualSubscription.renewalOrExpirationAtMs = preview.renewalOrExpirationAtMs;
   subscriptionPasteError.value = null;
+  emit("save", cloneSettings(draft.value));
   subscriptionPasteModalVisible.value = false;
 }
 
@@ -755,6 +795,18 @@ async function copySubscriptionScript(): Promise<void> {
     }, 1200);
   } catch {
     subscriptionScriptCopyLabel.value = "复制失败";
+  }
+}
+
+async function copySubscriptionBookmarklet(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(subscriptionBookmarkletUrl);
+    subscriptionBookmarkletCopyLabel.value = "已复制";
+    window.setTimeout(() => {
+      subscriptionBookmarkletCopyLabel.value = "复制书签地址";
+    }, 1200);
+  } catch {
+    subscriptionBookmarkletCopyLabel.value = "复制失败";
   }
 }
 
@@ -1167,6 +1219,39 @@ function statusLine(label: string, value: string, detail: string) {
 
 .subscription-import-section p {
   margin: 0;
+}
+
+.subscription-bookmarklet-row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.subscription-bookmarklet-link {
+  align-items: center;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  color: #1d4ed8;
+  cursor: grab;
+  display: inline-flex;
+  font-size: 0.82rem;
+  font-weight: 600;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 10px;
+  text-decoration: none;
+}
+
+.subscription-bookmarklet-link:hover {
+  background: #dbeafe;
+  border-color: #93c5fd;
+}
+
+.subscription-console-fallback {
+  border-bottom: 1px solid #e5e7eb;
+  border-top: 1px solid #e5e7eb;
 }
 
 .subscription-import-preview {
