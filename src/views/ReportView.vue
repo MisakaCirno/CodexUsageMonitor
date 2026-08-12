@@ -318,6 +318,22 @@
             />
           </n-card>
 
+          <n-card
+            v-if="distributionChartMode === 'client_tokens'"
+            title="Client Token 与 Turns 占比"
+            :bordered="false"
+            class="surface-card"
+          >
+            <n-empty v-if="!clientDistributionPieOption" description="所选时间段内没有 Client 用量数据。" />
+            <e-chart-view
+              v-else
+              :option="clientDistributionPieOption"
+              chart-label="不同 Client 的 Token 与 Turns 使用占比环形图"
+              :framed="false"
+              :chart-height="300"
+            />
+          </n-card>
+
           <n-grid cols="1 xl:2" responsive="screen" :x-gap="16" :y-gap="16">
             <n-grid-item>
               <n-card title="时间范围使用分布" :bordered="false" class="surface-card">
@@ -475,6 +491,7 @@ import {
 import * as backend from "../backend";
 import {
   QUOTA_WINDOW_SERIES_DENSITY_RULES,
+  clientUsageDistributionPieChartOption,
   dailyCategoryLineChartOption,
   dailyActivityChartOption,
   dailyTokenChartOption,
@@ -484,6 +501,7 @@ import {
   type DailyChartLayoutOptions,
   type DailyCategoryChartRow,
   type DailyChartRow,
+  type ClientUsageDistributionChartRow,
   type QuotaWindowChartDisplayOptions,
   type QuotaWindowChartValueMode,
   type QuotaWindowCombinedChartRows,
@@ -789,6 +807,14 @@ const distributionChartOption = computed(() => distributionChartRows.value.lengt
       valueLabel: distributionValueLabel.value,
       visibleWindowDays: 30
     })
+  : null);
+const clientDistributionPieRows = computed<ClientUsageDistributionChartRow[]>(() => clientTotalRows.value.map((row) => ({
+  clientId: row.clientId,
+  tokens: row.textTotalTokens,
+  turns: row.turns
+})));
+const clientDistributionPieOption = computed(() => clientDistributionPieRows.value.some((row) => row.tokens > 0 || row.turns > 0)
+  ? clientUsageDistributionPieChartOption(clientDistributionPieRows.value)
   : null);
 const compositeDistributionChartOption = computed(() => distributionChartRows.value.length
   ? dailyCategoryLineChartOption(distributionChartRows.value, {

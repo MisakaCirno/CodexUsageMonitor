@@ -19,6 +19,7 @@ export async function loadECharts(): Promise<EChartsCoreModule> {
         components.LegendComponent,
         charts.LineChart,
         components.MarkLineComponent,
+        charts.PieChart,
         charts.ScatterChart,
         components.TooltipComponent
       ]);

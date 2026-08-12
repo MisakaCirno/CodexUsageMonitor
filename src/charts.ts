@@ -39,6 +39,12 @@ export type DailyCategoryChartOptions = {
   layout?: DailyChartLayoutOptions;
 };
 
+export type ClientUsageDistributionChartRow = {
+  clientId: string;
+  tokens: number;
+  turns: number;
+};
+
 export type DailyChartLayoutOptions = {
   gridTop?: number;
   gridRight?: number;
@@ -108,6 +114,7 @@ type EChartTooltipParam = {
   axisValueLabel?: string;
   marker?: string;
   name?: string;
+  percent?: number;
   seriesName?: string;
   value?: unknown;
   data?: unknown;
@@ -503,6 +510,119 @@ export function dailyCategoryLineChartOption(
         scale: 1.25
       }
     }))
+  };
+}
+
+export function clientUsageDistributionPieChartOption(
+  rows: ClientUsageDistributionChartRow[]
+): EChartsOption {
+  const orderedRows = [...rows]
+    .filter((row) => row.tokens > 0 || row.turns > 0)
+    .sort((left, right) => right.tokens - left.tokens || right.turns - left.turns || left.clientId.localeCompare(right.clientId));
+  const tokenTotal = orderedRows.reduce((total, row) => total + row.tokens, 0);
+  const turnTotal = orderedRows.reduce((total, row) => total + row.turns, 0);
+  const commonSeries = {
+    type: "pie" as const,
+    radius: ["34%", "58%"] as [string, string],
+    top: 38,
+    bottom: 34,
+    avoidLabelOverlap: true,
+    stillShowZeroSum: false,
+    itemStyle: {
+      borderColor: "#ffffff",
+      borderWidth: 2
+    },
+    label: {
+      show: true,
+      formatter: "{b}\n{d}%",
+      alignTo: "edge" as const,
+      edgeDistance: 10,
+      distanceToLabelLine: 4,
+      color: "#475467",
+      fontSize: 11,
+      lineHeight: 15
+    },
+    labelLine: {
+      show: true,
+      length: 10,
+      length2: 8,
+      lineStyle: {
+        color: "#98a2b3"
+      }
+    },
+    emphasis: {
+      scaleSize: 6,
+      label: {
+        show: true,
+        fontSize: 12,
+        fontWeight: 600,
+        color: "#1f2937"
+      }
+    }
+  };
+
+  return {
+    aria: { enabled: true },
+    color: CATEGORY_SERIES_COLORS as unknown as string[],
+    animationDuration: 220,
+    legend: {
+      type: "scroll",
+      bottom: 0,
+      left: 0,
+      right: 0,
+      itemWidth: 10,
+      itemHeight: 10,
+      textStyle: chartTextStyle(),
+      pageIconColor: CHART_COLORS.primaryWindow,
+      pageIconInactiveColor: CHART_COLORS.axis,
+      pageTextStyle: chartTextStyle(11)
+    },
+    tooltip: {
+      trigger: "item",
+      confine: true,
+      backgroundColor: CHART_COLORS.tooltipBg,
+      borderWidth: 0,
+      textStyle: { color: "#f9fafb" },
+      formatter: (params: unknown) => clientUsageDistributionTooltip(params)
+    },
+    title: [
+      {
+        text: "Token 占比",
+        subtext: formatCompact(tokenTotal),
+        left: "25%",
+        top: "44%",
+        textAlign: "center",
+        textStyle: { ...chartTextStyle(13), color: "#1f2937", fontWeight: 600 },
+        subtextStyle: chartTextStyle(12)
+      },
+      {
+        text: "Turns 占比",
+        subtext: formatCompact(turnTotal),
+        left: "75%",
+        top: "44%",
+        textAlign: "center",
+        textStyle: { ...chartTextStyle(13), color: "#1f2937", fontWeight: 600 },
+        subtextStyle: chartTextStyle(12)
+      }
+    ],
+    series: [
+      {
+        ...commonSeries,
+        name: "Tokens",
+        left: 0,
+        width: "50%",
+        center: ["50%", "50%"],
+        data: orderedRows.map((row) => ({ name: row.clientId, value: row.tokens }))
+      },
+      {
+        ...commonSeries,
+        name: "Turns",
+        left: "50%",
+        right: 0,
+        center: ["50%", "50%"],
+        data: orderedRows.map((row) => ({ name: row.clientId, value: row.turns }))
+      }
+    ]
   };
 }
 
@@ -1324,6 +1444,20 @@ function dailyCategoryTooltip(params: unknown, valueLabel: string): string {
     .join("<br/>");
 
   return `<strong>${escapeHtml(date || "-")}</strong><br/>${lines}`;
+}
+
+function clientUsageDistributionTooltip(params: unknown): string {
+  const item = tooltipItems(params)[0];
+  if (!item) return "";
+
+  const value = tooltipNumber(item.value);
+  const percent = Number(item.percent);
+  const percentLabel = Number.isFinite(percent) ? formatNullablePercent(percent) : "-";
+  return [
+    `${item.marker ?? ""}<strong>${escapeHtml(item.name ?? "-")}</strong>`,
+    `${escapeHtml(item.seriesName ?? "用量")}: <strong>${escapeHtml(formatNumber(value))}</strong>`,
+    `占比: <strong>${escapeHtml(percentLabel)}</strong>`
+  ].join("<br/>");
 }
 
 function quotaWindowTooltip(params: unknown, valueMode: QuotaWindowChartValueMode): string {
