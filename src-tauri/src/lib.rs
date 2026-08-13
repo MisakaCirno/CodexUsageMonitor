@@ -154,6 +154,7 @@ pub fn run() {
             get_mini_usage,
             show_mini_window,
             hide_mini_window,
+            toggle_mini_window,
             save_mini_window_mode,
             save_overview_reset_credit_list_collapsed,
             recenter_mini_window,
@@ -558,6 +559,11 @@ fn hide_mini_window(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn toggle_mini_window(app: tauri::AppHandle) -> Result<bool, String> {
+    tray::toggle_mini_window(&app)
+}
+
+#[tauri::command]
 fn save_mini_window_mode(
     app: tauri::AppHandle,
     display_mode: String,
@@ -581,7 +587,8 @@ fn save_overview_reset_credit_list_collapsed(
 #[tauri::command]
 fn recenter_mini_window(app: tauri::AppHandle) -> Result<settings::MiniWindowSettings, String> {
     let position = tray::center_mini_window(&app)?;
-    let app_settings = settings::save_mini_window_position(&app, position.x, position.y)?;
+    let app_settings =
+        settings::save_mini_window_visibility(&app, true, Some((position.x, position.y)))?;
     let mini_window = app_settings.mini_window.clone();
     let _ = app.emit(SETTINGS_UPDATED_EVENT, app_settings);
     Ok(mini_window)

@@ -745,6 +745,7 @@ async function recenterMiniWindow(): Promise<void> {
   recenteringMiniWindow.value = true;
   try {
     const settings = await backend.recenterMiniWindow();
+    draft.value.miniWindow.enabled = settings.enabled;
     draft.value.miniWindow.positionX = settings.positionX;
     draft.value.miniWindow.positionY = settings.positionY;
   } catch (error) {

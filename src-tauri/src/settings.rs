@@ -277,17 +277,6 @@ pub fn save_mini_window_mode(
     })
 }
 
-pub fn save_mini_window_position(
-    app: &tauri::AppHandle,
-    position_x: i32,
-    position_y: i32,
-) -> Result<AppSettings, String> {
-    update_settings(app, |settings| {
-        settings.mini_window.position_x = Some(position_x);
-        settings.mini_window.position_y = Some(position_y);
-    })
-}
-
 pub fn save_mini_window_geometry(
     app: &tauri::AppHandle,
     position: Option<(i32, i32)>,
@@ -326,12 +315,17 @@ pub fn save_main_window_geometry(
     })
 }
 
-pub fn save_mini_window_enabled(
+pub fn save_mini_window_visibility(
     app: &tauri::AppHandle,
     enabled: bool,
+    position: Option<(i32, i32)>,
 ) -> Result<AppSettings, String> {
     update_settings(app, |settings| {
         settings.mini_window.enabled = enabled;
+        if let Some((position_x, position_y)) = position {
+            settings.mini_window.position_x = Some(position_x);
+            settings.mini_window.position_y = Some(position_y);
+        }
     })
 }
 
@@ -353,7 +347,9 @@ fn update_settings(
         .map_err(|_| "Settings file lock is poisoned.".to_string())?;
     let mut settings = load_settings(app)?;
     update(&mut settings);
-    save_settings_unlocked(app, settings).map(|state| state.settings)
+    let settings = normalize_app_settings(settings);
+    save_settings_file(&settings_path(app)?, &settings)?;
+    Ok(settings)
 }
 
 pub(crate) fn normalize_app_settings(settings: AppSettings) -> AppSettings {

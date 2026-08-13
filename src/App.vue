@@ -58,14 +58,29 @@
                     <template #trigger>
                       <button
                         type="button"
-                        class="inline-flex size-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950"
-                        aria-label="打开迷你额度窗"
-                        @click="openMiniWindow"
+                        class="inline-flex size-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 disabled:cursor-wait disabled:opacity-60"
+                        aria-label="显示或隐藏迷你额度窗"
+                        :disabled="togglingMiniWindow"
+                        @click="toggleMiniWindowVisibility"
                       >
                         <PictureInPicture2 class="size-4" aria-hidden="true" />
                       </button>
                     </template>
-                    打开迷你额度窗
+                    显示/隐藏迷你额度窗
+                  </n-tooltip>
+                  <n-tooltip trigger="hover">
+                    <template #trigger>
+                      <button
+                        type="button"
+                        class="inline-flex size-8 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 transition hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 disabled:cursor-wait disabled:opacity-60"
+                        aria-label="重置迷你窗位置"
+                        :disabled="resettingMiniWindowPosition"
+                        @click="resetMiniWindowPosition"
+                      >
+                        <LocateFixed class="size-4" aria-hidden="true" />
+                      </button>
+                    </template>
+                    重置迷你窗位置
                   </n-tooltip>
                   <span
                     class="inline-flex h-8 items-center gap-2 rounded-md border px-2.5 text-xs font-semibold"
@@ -117,6 +132,7 @@ import {
   Database,
   History,
   LayoutDashboard,
+  LocateFixed,
   MessagesSquare,
   PictureInPicture2,
   Settings
@@ -130,7 +146,7 @@ import {
 import { naiveThemeOverrides } from "./vue/theme";
 import { routes } from "./router";
 import { useAppStore } from "./stores/app";
-import { COLLECTION_RUN_FINISHED_EVENT, showMiniWindow } from "./backend";
+import { COLLECTION_RUN_FINISHED_EVENT, recenterMiniWindow, toggleMiniWindow } from "./backend";
 import type { CollectionRunFinishedEvent } from "./types";
 
 const route = useRoute();
@@ -139,6 +155,8 @@ const queryClient = useQueryClient();
 const appStore = useAppStore();
 const routeRenderError = ref<string | null>(null);
 const routeViewVersion = ref(0);
+const togglingMiniWindow = ref(false);
+const resettingMiniWindowPosition = ref(false);
 let unlistenCollectionRunFinished: (() => void) | null = null;
 
 const iconByRouteName = {
@@ -232,11 +250,28 @@ function handleCollectionRunFinished(event: CollectionRunFinishedEvent): void {
   appStore.setStatus(event.run.success ? "后台采集完成" : "后台采集失败", event.run.success ? "success" : "warning");
 }
 
-function openMiniWindow(): void {
-  void showMiniWindow().catch((error: unknown) => {
-    appStore.setStatus("迷你窗打开失败", "error");
-    console.error("Failed to show mini usage window", error);
-  });
+async function toggleMiniWindowVisibility(): Promise<void> {
+  togglingMiniWindow.value = true;
+  try {
+    await toggleMiniWindow();
+  } catch (error: unknown) {
+    appStore.setStatus("迷你窗显示状态切换失败", "error");
+    console.error("Failed to toggle mini usage window", error);
+  } finally {
+    togglingMiniWindow.value = false;
+  }
+}
+
+async function resetMiniWindowPosition(): Promise<void> {
+  resettingMiniWindowPosition.value = true;
+  try {
+    await recenterMiniWindow();
+  } catch (error: unknown) {
+    appStore.setStatus("迷你窗位置重置失败", "error");
+    console.error("Failed to reset mini window position", error);
+  } finally {
+    resettingMiniWindowPosition.value = false;
+  }
 }
 
 function formatUnknownError(error: unknown): string {

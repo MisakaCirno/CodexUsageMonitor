@@ -70,6 +70,10 @@ export function hideMiniWindow(): Promise<void> {
   return invoke<void>("hide_mini_window");
 }
 
+export function toggleMiniWindow(): Promise<boolean> {
+  return invoke<boolean>("toggle_mini_window");
+}
+
 export function saveMiniWindowMode(displayMode: MiniWindowDisplayMode): Promise<MiniWindowSettings> {
   return invoke<MiniWindowSettings>("save_mini_window_mode", { displayMode });
 }

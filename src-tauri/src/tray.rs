@@ -59,6 +59,7 @@ pub struct MainWindowGeometryState {
     generation: Arc<AtomicU64>,
     worker_running: Arc<AtomicBool>,
     pending: Arc<Mutex<MainWindowGeometryUpdate>>,
+    persistence: Arc<Mutex<()>>,
 }
 
 #[derive(Clone, Default)]
@@ -67,11 +68,29 @@ struct MiniWindowGeometryUpdate {
     size: Option<(u32, u32)>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct MainWindowGeometryUpdate {
     position: Option<PhysicalPosition<i32>>,
     size: Option<(u32, u32)>,
     maximized: Option<bool>,
+}
+
+impl MainWindowGeometryUpdate {
+    fn merge(&mut self, newer: Self) {
+        if newer.position.is_some() {
+            self.position = newer.position;
+        }
+        if newer.size.is_some() {
+            self.size = newer.size;
+        }
+        if newer.maximized.is_some() {
+            self.maximized = newer.maximized;
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.position.is_none() && self.size.is_none() && self.maximized.is_none()
+    }
 }
 
 #[derive(Clone, Default)]
@@ -148,7 +167,9 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_SHOW => show_main_window(app),
-            MENU_MINI => toggle_mini_window(app),
+            MENU_MINI => {
+                let _ = toggle_mini_window(app);
+            }
             MENU_REFRESH_NOW => run_scheduler_now(app),
             MENU_START_SCHEDULER => start_scheduler(app),
             MENU_STOP_SCHEDULER => stop_scheduler(app),
@@ -279,24 +300,22 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if window.label() == MAIN_WINDOW_LABEL {
         match event {
             tauri::WindowEvent::Moved(position) => {
-                if !window.is_maximized().unwrap_or(false) {
-                    schedule_main_window_geometry_save(window, Some(*position), None, Some(false));
+                if let Some(update) = main_window_move_update(
+                    *position,
+                    window.is_minimized().unwrap_or(false),
+                    window.is_maximized().unwrap_or(false),
+                ) {
+                    schedule_main_window_geometry_save(window, update);
                 }
             }
             tauri::WindowEvent::Resized(size) => {
-                let maximized = window.is_maximized().unwrap_or(false);
-                if maximized {
-                    schedule_main_window_geometry_save(window, None, None, Some(true));
-                } else {
-                    let scale_factor = window.scale_factor().unwrap_or(1.0).max(f64::EPSILON);
-                    let width = (f64::from(size.width) / scale_factor).round().max(1.0) as u32;
-                    let height = (f64::from(size.height) / scale_factor).round().max(1.0) as u32;
-                    schedule_main_window_geometry_save(
-                        window,
-                        None,
-                        Some((width, height)),
-                        Some(false),
-                    );
+                if let Some(update) = main_window_resize_update(
+                    *size,
+                    window.scale_factor().unwrap_or(1.0),
+                    window.is_minimized().unwrap_or(false),
+                    window.is_maximized().unwrap_or(false),
+                ) {
+                    schedule_main_window_geometry_save(window, update);
                 }
             }
             _ => {}
@@ -310,6 +329,8 @@ pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if window.label() != MAIN_WINDOW_LABEL {
         return;
     }
+
+    flush_main_window_geometry(window);
 
     if debug_close_exits_process() {
         if let Some(state) = window.try_state::<AppExitState>() {
@@ -384,11 +405,12 @@ pub fn center_mini_window(app: &tauri::AppHandle) -> Result<PhysicalPosition<i32
     let window = get_or_create_window(app, MINI_WINDOW_LABEL)
         .ok_or_else(|| "Mini window configuration is unavailable.".to_string())?;
     window
-        .center()
-        .map_err(|error| format!("Failed to center mini window: {error}"))?;
-    window
-        .outer_position()
-        .map_err(|error| format!("Failed to read mini window position: {error}"))
+        .show()
+        .map_err(|error| format!("Failed to show mini window: {error}"))?;
+    let _ = window.unminimize();
+    let position = center_window_on_primary_monitor(&window)?;
+    let _ = window.set_focus();
+    Ok(position)
 }
 
 fn schedule_mini_window_geometry_save(
@@ -455,25 +477,12 @@ fn persist_mini_window_geometry_after_idle(app: tauri::AppHandle, state: MiniWin
     }
 }
 
-fn schedule_main_window_geometry_save(
-    window: &tauri::Window,
-    position: Option<PhysicalPosition<i32>>,
-    size: Option<(u32, u32)>,
-    maximized: Option<bool>,
-) {
+fn schedule_main_window_geometry_save(window: &tauri::Window, update: MainWindowGeometryUpdate) {
     let Some(state) = window.try_state::<MainWindowGeometryState>() else {
         return;
     };
     if let Ok(mut pending) = state.pending.lock() {
-        if let Some(position) = position {
-            pending.position = Some(position);
-        }
-        if let Some(size) = size {
-            pending.size = Some(size);
-        }
-        if let Some(maximized) = maximized {
-            pending.maximized = Some(maximized);
-        }
+        pending.merge(update);
     }
     state.generation.fetch_add(1, Ordering::SeqCst);
     if state.worker_running.swap(true, Ordering::SeqCst) {
@@ -495,16 +504,7 @@ fn persist_main_window_geometry_after_idle(app: tauri::AppHandle, state: MainWin
             continue;
         }
 
-        let update = state
-            .pending
-            .lock()
-            .map(|mut pending| std::mem::take(&mut *pending))
-            .unwrap_or_default();
-        if update.position.is_some() || update.size.is_some() || update.maximized.is_some() {
-            let position = update.position.map(|position| (position.x, position.y));
-            let _ =
-                settings::save_main_window_geometry(&app, position, update.size, update.maximized);
-        }
+        persist_main_window_geometry(&app, &state, MainWindowGeometryUpdate::default());
 
         state.worker_running.store(false, Ordering::SeqCst);
         if state.generation.load(Ordering::SeqCst) != observed_generation
@@ -518,6 +518,115 @@ fn persist_main_window_geometry_after_idle(app: tauri::AppHandle, state: MainWin
         }
         return;
     }
+}
+
+fn main_window_move_update(
+    position: PhysicalPosition<i32>,
+    minimized: bool,
+    maximized: bool,
+) -> Option<MainWindowGeometryUpdate> {
+    if minimized || maximized {
+        return None;
+    }
+    Some(MainWindowGeometryUpdate {
+        position: Some(position),
+        maximized: Some(false),
+        ..MainWindowGeometryUpdate::default()
+    })
+}
+
+fn main_window_resize_update(
+    size: tauri::PhysicalSize<u32>,
+    scale_factor: f64,
+    minimized: bool,
+    maximized: bool,
+) -> Option<MainWindowGeometryUpdate> {
+    if minimized {
+        return None;
+    }
+    if maximized {
+        return Some(MainWindowGeometryUpdate {
+            maximized: Some(true),
+            ..MainWindowGeometryUpdate::default()
+        });
+    }
+    Some(MainWindowGeometryUpdate {
+        size: Some(logical_window_size(size, scale_factor)),
+        maximized: Some(false),
+        ..MainWindowGeometryUpdate::default()
+    })
+}
+
+fn logical_window_size(size: tauri::PhysicalSize<u32>, scale_factor: f64) -> (u32, u32) {
+    let scale_factor = if scale_factor.is_finite() && scale_factor > f64::EPSILON {
+        scale_factor
+    } else {
+        1.0
+    };
+    let width = (f64::from(size.width) / scale_factor).round().max(1.0) as u32;
+    let height = (f64::from(size.height) / scale_factor).round().max(1.0) as u32;
+    (width, height)
+}
+
+fn current_main_window_geometry(window: &tauri::Window) -> MainWindowGeometryUpdate {
+    if window.is_minimized().unwrap_or(false) {
+        return MainWindowGeometryUpdate::default();
+    }
+    if window.is_maximized().unwrap_or(false) {
+        return MainWindowGeometryUpdate {
+            maximized: Some(true),
+            ..MainWindowGeometryUpdate::default()
+        };
+    }
+
+    MainWindowGeometryUpdate {
+        position: window.outer_position().ok(),
+        size: window
+            .inner_size()
+            .ok()
+            .map(|size| logical_window_size(size, window.scale_factor().unwrap_or(1.0))),
+        maximized: Some(false),
+    }
+}
+
+fn flush_main_window_geometry(window: &tauri::Window) {
+    let Some(state) = window.try_state::<MainWindowGeometryState>() else {
+        return;
+    };
+    persist_main_window_geometry(
+        window.app_handle(),
+        state.inner(),
+        current_main_window_geometry(window),
+    );
+}
+
+fn flush_pending_main_window_geometry(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<MainWindowGeometryState>() else {
+        return;
+    };
+    persist_main_window_geometry(app, state.inner(), MainWindowGeometryUpdate::default());
+}
+
+fn persist_main_window_geometry(
+    app: &tauri::AppHandle,
+    state: &MainWindowGeometryState,
+    latest: MainWindowGeometryUpdate,
+) {
+    let Ok(_persistence_guard) = state.persistence.lock() else {
+        return;
+    };
+    let mut update = state
+        .pending
+        .lock()
+        .map(|mut pending| std::mem::take(&mut *pending))
+        .unwrap_or_default();
+    update.merge(latest);
+    if update.is_empty() {
+        return;
+    }
+
+    let position = update.position.map(|position| (position.x, position.y));
+    let _ = settings::save_main_window_geometry(app, position, update.size, update.maximized);
 }
 
 fn restore_window_position(
@@ -537,8 +646,68 @@ fn restore_window_position(
     if window_position_is_visible(position, size, &monitors, min_visible_px) {
         let _ = window.set_position(position);
     } else {
-        let _ = window.center();
+        let _ = center_window_on_primary_monitor(window);
     }
+}
+
+fn ensure_window_position_visible(
+    window: &tauri::WebviewWindow,
+    min_visible_px: i32,
+) -> Result<Option<PhysicalPosition<i32>>, String> {
+    let position = window
+        .outer_position()
+        .map_err(|error| format!("Failed to read window position: {error}"))?;
+    let size = window
+        .outer_size()
+        .map_err(|error| format!("Failed to read window size: {error}"))?;
+    let monitors = window
+        .available_monitors()
+        .map_err(|error| format!("Failed to list monitors: {error}"))?;
+    if window_position_is_visible(position, size, &monitors, min_visible_px) {
+        return Ok(None);
+    }
+    center_window_on_primary_monitor(window).map(Some)
+}
+
+fn center_window_on_primary_monitor(
+    window: &tauri::WebviewWindow,
+) -> Result<PhysicalPosition<i32>, String> {
+    let monitor = window
+        .primary_monitor()
+        .map_err(|error| format!("Failed to read primary monitor: {error}"))?
+        .or_else(|| {
+            window
+                .available_monitors()
+                .ok()
+                .and_then(|monitors| monitors.into_iter().next())
+        })
+        .ok_or_else(|| "No monitor is available for the mini window.".to_string())?;
+    let size = window
+        .outer_size()
+        .map_err(|error| format!("Failed to read window size: {error}"))?;
+    let work_area = monitor.work_area();
+    let position = centered_window_position(work_area.position, work_area.size, size);
+    window
+        .set_position(position)
+        .map_err(|error| format!("Failed to reset mini window position: {error}"))?;
+    Ok(position)
+}
+
+fn centered_window_position(
+    work_area_position: PhysicalPosition<i32>,
+    work_area_size: tauri::PhysicalSize<u32>,
+    window_size: tauri::PhysicalSize<u32>,
+) -> PhysicalPosition<i32> {
+    let horizontal_space = work_area_size.width.saturating_sub(window_size.width);
+    let vertical_space = work_area_size.height.saturating_sub(window_size.height);
+    PhysicalPosition::new(
+        work_area_position
+            .x
+            .saturating_add((horizontal_space / 2) as i32),
+        work_area_position
+            .y
+            .saturating_add((vertical_space / 2) as i32),
+    )
 }
 
 fn window_position_is_visible(
@@ -605,12 +774,14 @@ pub fn apply_mini_window_visibility(app: &tauri::AppHandle, visible: bool) {
     let _ = set_mini_window_visible(app, visible, false, false);
 }
 
-fn toggle_mini_window(app: &tauri::AppHandle) {
+pub fn toggle_mini_window(app: &tauri::AppHandle) -> Result<bool, String> {
     let visible = app
         .get_webview_window(MINI_WINDOW_LABEL)
         .and_then(|window| window.is_visible().ok())
         .unwrap_or(false);
-    let _ = set_mini_window_visible(app, !visible, true, true);
+    let next_visible = !visible;
+    set_mini_window_visible(app, next_visible, true, next_visible)?;
+    Ok(next_visible)
 }
 
 fn set_mini_window_visible(
@@ -621,6 +792,11 @@ fn set_mini_window_visible(
 ) -> Result<(), String> {
     let window = get_or_create_window(app, MINI_WINDOW_LABEL)
         .ok_or_else(|| "Mini window configuration is unavailable.".to_string())?;
+    let recovered_position = if visible {
+        ensure_window_position_visible(&window, MINI_POSITION_MIN_VISIBLE_PX)?
+    } else {
+        None
+    };
     if visible {
         window
             .show()
@@ -635,7 +811,8 @@ fn set_mini_window_visible(
             .map_err(|error| format!("Failed to hide mini window: {error}"))?;
     }
     if persist {
-        let app_settings = settings::save_mini_window_enabled(app, visible)?;
+        let position = recovered_position.map(|position| (position.x, position.y));
+        let app_settings = settings::save_mini_window_visibility(app, visible, position)?;
         let _ = app.emit(SETTINGS_UPDATED_EVENT, app_settings);
     }
     refresh_status(app);
@@ -681,6 +858,7 @@ fn stop_scheduler(app: &tauri::AppHandle) {
 }
 
 fn quit_app(app: &tauri::AppHandle) {
+    flush_pending_main_window_geometry(app);
     app.state::<AppExitState>().request_exit();
     app.exit(0);
 }
@@ -844,6 +1022,65 @@ fn truncate_tooltip_error(error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimized_main_window_events_do_not_update_geometry() {
+        let position = PhysicalPosition::new(-32_000, -32_000);
+        let size = tauri::PhysicalSize::new(0, 0);
+
+        assert_eq!(main_window_move_update(position, true, false), None);
+        assert_eq!(main_window_resize_update(size, 1.5, true, false), None);
+    }
+
+    #[test]
+    fn main_window_resize_uses_logical_size_and_preserves_normal_bounds_when_maximized() {
+        let normal =
+            main_window_resize_update(tauri::PhysicalSize::new(1_800, 1_200), 1.5, false, false)
+                .expect("normal resize update");
+        let maximized =
+            main_window_resize_update(tauri::PhysicalSize::new(3_840, 2_160), 1.5, false, true)
+                .expect("maximized resize update");
+
+        assert_eq!(normal.size, Some((1_200, 800)));
+        assert_eq!(normal.maximized, Some(false));
+        assert_eq!(maximized.size, None);
+        assert_eq!(maximized.maximized, Some(true));
+    }
+
+    #[test]
+    fn latest_main_window_geometry_wins_when_updates_are_merged() {
+        let mut pending = MainWindowGeometryUpdate {
+            position: Some(PhysicalPosition::new(100, 200)),
+            size: Some((1_040, 720)),
+            maximized: Some(false),
+        };
+        pending.merge(MainWindowGeometryUpdate {
+            position: Some(PhysicalPosition::new(300, 400)),
+            size: None,
+            maximized: Some(true),
+        });
+
+        assert_eq!(pending.position, Some(PhysicalPosition::new(300, 400)));
+        assert_eq!(pending.size, Some((1_040, 720)));
+        assert_eq!(pending.maximized, Some(true));
+    }
+
+    #[test]
+    fn centers_windows_in_negative_and_positive_monitor_work_areas() {
+        let left = centered_window_position(
+            PhysicalPosition::new(-2_560, 350),
+            tauri::PhysicalSize::new(2_560, 1_392),
+            tauri::PhysicalSize::new(160, 84),
+        );
+        let primary = centered_window_position(
+            PhysicalPosition::new(0, 0),
+            tauri::PhysicalSize::new(2_560, 1_392),
+            tauri::PhysicalSize::new(160, 84),
+        );
+
+        assert_eq!(left, PhysicalPosition::new(-1_360, 1_004));
+        assert_eq!(primary, PhysicalPosition::new(1_200, 654));
+    }
 
     #[test]
     fn usage_text_formats_remaining_windows() {
