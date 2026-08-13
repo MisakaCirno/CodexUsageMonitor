@@ -1,6 +1,6 @@
 use crate::migrations;
 use chrono::NaiveDate;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::Serialize;
 use std::{
     fs,
@@ -16,7 +16,7 @@ pub const DEFAULT_DATABASE_FILE_NAME: &str = "codex-usage-monitor.sqlite3";
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 
-const PLANNED_TABLES: [&str; 10] = [
+const PLANNED_TABLES: [&str; 11] = [
     "snapshots",
     "endpoint_samples",
     "collection_runs",
@@ -27,6 +27,7 @@ const PLANNED_TABLES: [&str; 10] = [
     "parser_warnings",
     "derived_metric_snapshots",
     "codex_thread_rollup_cache",
+    "subscription_periods",
 ];
 
 #[derive(Debug, Serialize)]
@@ -200,6 +201,37 @@ pub struct CodexThreadRollupCacheEntry {
     pub total_tokens: i64,
     pub token_event_count: i64,
     pub parsed_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewSubscriptionPeriod {
+    pub chatgpt_plan: String,
+    pub billing_period: String,
+    pub renewal_status: String,
+    pub source: String,
+    pub api_period_start_at_ms: i64,
+    pub api_period_end_at_ms: i64,
+    pub observed_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionPeriodRecord {
+    pub id: String,
+    pub chatgpt_plan: String,
+    pub billing_period: String,
+    pub renewal_status: String,
+    pub source: String,
+    pub api_period_start_at_ms: i64,
+    pub api_period_end_at_ms: i64,
+    pub effective_period_start_at_ms: i64,
+    pub effective_period_end_at_ms: i64,
+    pub first_observed_at_ms: i64,
+    pub last_observed_at_ms: i64,
+    pub last_available_at_ms: Option<i64>,
+    pub calibration_status: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -581,6 +613,254 @@ pub fn maintenance_status(db_path: &Path) -> Result<StorageMaintenanceStatus, St
 pub fn next_id(prefix: &str, timestamp_ms: i64) -> String {
     let sequence = ID_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     format!("{prefix}-{timestamp_ms}-{sequence}")
+}
+
+pub fn upsert_subscription_period(
+    db_path: &Path,
+    period: &NewSubscriptionPeriod,
+) -> Result<SubscriptionPeriodRecord, String> {
+    let mut connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| format!("Failed to start subscription period transaction: {error}"))?;
+    let existing_id = transaction
+        .query_row(
+            "SELECT id FROM subscription_periods WHERE api_period_end_at_ms = ?1",
+            params![period.api_period_end_at_ms],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|error| format!("Failed to find subscription period: {error}"))?;
+
+    let id = existing_id.unwrap_or_else(|| next_id("subscription-period", period.observed_at_ms));
+    transaction
+        .execute(
+            r#"
+            INSERT INTO subscription_periods (
+              id,
+              chatgpt_plan,
+              billing_period,
+              renewal_status,
+              source,
+              api_period_start_at_ms,
+              api_period_end_at_ms,
+              effective_period_start_at_ms,
+              effective_period_end_at_ms,
+              first_observed_at_ms,
+              last_observed_at_ms,
+              last_available_at_ms,
+              calibration_status,
+              created_at_ms,
+              updated_at_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?6, ?7, ?8, ?8, NULL, 'pending', ?8, ?8)
+            ON CONFLICT(api_period_end_at_ms) DO UPDATE SET
+              chatgpt_plan = excluded.chatgpt_plan,
+              billing_period = excluded.billing_period,
+              renewal_status = excluded.renewal_status,
+              source = excluded.source,
+              api_period_start_at_ms = excluded.api_period_start_at_ms,
+              last_observed_at_ms = MAX(subscription_periods.last_observed_at_ms, excluded.last_observed_at_ms),
+              updated_at_ms = MAX(subscription_periods.updated_at_ms, excluded.updated_at_ms)
+            "#,
+            params![
+                &id,
+                &period.chatgpt_plan,
+                &period.billing_period,
+                &period.renewal_status,
+                &period.source,
+                period.api_period_start_at_ms,
+                period.api_period_end_at_ms,
+                period.observed_at_ms,
+            ],
+        )
+        .map_err(|error| format!("Failed to store subscription period: {error}"))?;
+
+    recalibrate_subscription_periods(&transaction, period.observed_at_ms)?;
+    let stored = query_subscription_period_by_end(&transaction, period.api_period_end_at_ms)?
+        .ok_or_else(|| "Stored subscription period could not be read back.".to_string())?;
+    transaction
+        .commit()
+        .map_err(|error| format!("Failed to commit subscription period: {error}"))?;
+    Ok(stored)
+}
+
+pub fn record_subscription_availability(
+    db_path: &Path,
+    available_at_ms: i64,
+) -> Result<Option<SubscriptionPeriodRecord>, String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+    let current = query_latest_subscription_period(&connection)?;
+    let Some(current) = current else {
+        return Ok(None);
+    };
+    if current.calibration_status != "pending" {
+        return Ok(Some(current));
+    }
+
+    let effective_end_at_ms = current
+        .effective_period_end_at_ms
+        .max(available_at_ms.saturating_add(1));
+    let last_available_at_ms = current
+        .last_available_at_ms
+        .map(|value| value.max(available_at_ms))
+        .unwrap_or(available_at_ms);
+    connection
+        .execute(
+            r#"
+            UPDATE subscription_periods
+            SET
+              effective_period_end_at_ms = ?1,
+              last_available_at_ms = ?2,
+              updated_at_ms = MAX(updated_at_ms, ?2)
+            WHERE id = ?3
+            "#,
+            params![effective_end_at_ms, last_available_at_ms, &current.id],
+        )
+        .map_err(|error| format!("Failed to extend effective subscription period: {error}"))?;
+
+    query_latest_subscription_period(&connection)
+}
+
+fn recalibrate_subscription_periods(
+    transaction: &Transaction<'_>,
+    updated_at_ms: i64,
+) -> Result<(), String> {
+    let mut statement = transaction
+        .prepare(
+            r#"
+            SELECT id, api_period_start_at_ms, api_period_end_at_ms
+            FROM subscription_periods
+            ORDER BY api_period_end_at_ms ASC, id ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare subscription calibration: {error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(|error| format!("Failed to query subscription calibration rows: {error}"))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|error| format!("Failed to read subscription calibration rows: {error}"))?;
+    drop(statement);
+
+    let Some(first) = rows.first() else {
+        return Ok(());
+    };
+    transaction
+        .execute(
+            "UPDATE subscription_periods SET effective_period_start_at_ms = ?1 WHERE id = ?2",
+            params![first.1, &first.0],
+        )
+        .map_err(|error| format!("Failed to initialize effective subscription period: {error}"))?;
+
+    for pair in rows.windows(2) {
+        let current = &pair[0];
+        let next = &pair[1];
+        let boundary_at_ms = current.2.max(next.1);
+        transaction
+            .execute(
+                r#"
+                UPDATE subscription_periods
+                SET
+                  effective_period_end_at_ms = ?1,
+                  calibration_status = 'confirmed',
+                  updated_at_ms = MAX(updated_at_ms, ?2)
+                WHERE id = ?3
+                "#,
+                params![boundary_at_ms, updated_at_ms, &current.0],
+            )
+            .map_err(|error| format!("Failed to confirm subscription period: {error}"))?;
+        transaction
+            .execute(
+                r#"
+                UPDATE subscription_periods
+                SET
+                  effective_period_start_at_ms = ?1,
+                  updated_at_ms = MAX(updated_at_ms, ?2)
+                WHERE id = ?3
+                "#,
+                params![boundary_at_ms, updated_at_ms, &next.0],
+            )
+            .map_err(|error| format!("Failed to calibrate next subscription period: {error}"))?;
+    }
+
+    if let Some(latest) = rows.last() {
+        transaction
+            .execute(
+                r#"
+                UPDATE subscription_periods
+                SET
+                  effective_period_end_at_ms = MAX(effective_period_end_at_ms, api_period_end_at_ms),
+                  calibration_status = 'pending',
+                  updated_at_ms = MAX(updated_at_ms, ?1)
+                WHERE id = ?2
+                "#,
+                params![updated_at_ms, &latest.0],
+            )
+            .map_err(|error| format!("Failed to mark current subscription period: {error}"))?;
+    }
+    Ok(())
+}
+
+fn query_subscription_period_by_end(
+    connection: &Connection,
+    api_period_end_at_ms: i64,
+) -> Result<Option<SubscriptionPeriodRecord>, String> {
+    connection
+        .query_row(
+            &format!(
+                "{} WHERE api_period_end_at_ms = ?1",
+                subscription_period_select_sql()
+            ),
+            params![api_period_end_at_ms],
+            subscription_period_from_row,
+        )
+        .optional()
+        .map_err(|error| format!("Failed to read subscription period: {error}"))
+}
+
+fn query_latest_subscription_period(
+    connection: &Connection,
+) -> Result<Option<SubscriptionPeriodRecord>, String> {
+    connection
+        .query_row(
+            &format!(
+                "{} ORDER BY api_period_end_at_ms DESC, id DESC LIMIT 1",
+                subscription_period_select_sql()
+            ),
+            [],
+            subscription_period_from_row,
+        )
+        .optional()
+        .map_err(|error| format!("Failed to read current subscription period: {error}"))
+}
+
+fn subscription_period_select_sql() -> &'static str {
+    r#"
+    SELECT
+      id,
+      chatgpt_plan,
+      billing_period,
+      renewal_status,
+      source,
+      api_period_start_at_ms,
+      api_period_end_at_ms,
+      effective_period_start_at_ms,
+      effective_period_end_at_ms,
+      first_observed_at_ms,
+      last_observed_at_ms,
+      last_available_at_ms,
+      calibration_status,
+      created_at_ms,
+      updated_at_ms
+    FROM subscription_periods
+    "#
 }
 
 pub fn write_snapshot(
@@ -2195,6 +2475,26 @@ fn count_table_rows(connection: &Connection, table_name: &str) -> Result<i64, St
         .map_err(|error| format!("Failed to count rows in '{table_name}': {error}"))
 }
 
+fn subscription_period_from_row(row: &Row<'_>) -> rusqlite::Result<SubscriptionPeriodRecord> {
+    Ok(SubscriptionPeriodRecord {
+        id: row.get(0)?,
+        chatgpt_plan: row.get(1)?,
+        billing_period: row.get(2)?,
+        renewal_status: row.get(3)?,
+        source: row.get(4)?,
+        api_period_start_at_ms: row.get(5)?,
+        api_period_end_at_ms: row.get(6)?,
+        effective_period_start_at_ms: row.get(7)?,
+        effective_period_end_at_ms: row.get(8)?,
+        first_observed_at_ms: row.get(9)?,
+        last_observed_at_ms: row.get(10)?,
+        last_available_at_ms: row.get(11)?,
+        calibration_status: row.get(12)?,
+        created_at_ms: row.get(13)?,
+        updated_at_ms: row.get(14)?,
+    })
+}
+
 fn snapshot_summary_from_row(row: &Row<'_>) -> rusqlite::Result<SnapshotSummary> {
     Ok(SnapshotSummary {
         id: row.get(0)?,
@@ -2468,13 +2768,66 @@ mod tests {
     fn foundation_status_tracks_raw_response_storage_tables() {
         let status = foundation_status();
 
-        assert_eq!(status.schema_version, 5);
+        assert_eq!(status.schema_version, 6);
         assert_eq!(status.raw_response_format_version, 1);
         assert!(status.planned_tables.contains(&"snapshots"));
         assert!(status.planned_tables.contains(&"endpoint_samples"));
         assert!(status.planned_tables.contains(&"collection_runs"));
         assert!(status.planned_tables.contains(&"parser_warnings"));
         assert!(status.planned_tables.contains(&"codex_thread_rollup_cache"));
+        assert!(status.planned_tables.contains(&"subscription_periods"));
+    }
+
+    #[test]
+    fn subscription_periods_extend_then_recalibrate_continuous_renewal() {
+        let db_path = temp_database_path("subscription-period-continuous-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+
+        upsert_subscription_period(&db_path, &subscription_period_fixture(1_000, 2_000, 1_500))
+            .expect("first subscription period");
+        let extended = record_subscription_availability(&db_path, 2_500)
+            .expect("record grace availability")
+            .expect("current period");
+        assert_eq!(extended.effective_period_end_at_ms, 2_501);
+        assert_eq!(extended.calibration_status, "pending");
+
+        let renewed =
+            upsert_subscription_period(&db_path, &subscription_period_fixture(2_000, 3_000, 2_600))
+                .expect("renewed subscription period");
+        assert_eq!(renewed.effective_period_start_at_ms, 2_000);
+        assert_eq!(renewed.effective_period_end_at_ms, 3_000);
+
+        let connection = open_database(&db_path).expect("open subscription database");
+        let previous = query_subscription_period_by_end(&connection, 2_000)
+            .expect("read previous period")
+            .expect("previous period");
+        assert_eq!(previous.effective_period_end_at_ms, 2_000);
+        assert_eq!(previous.calibration_status, "confirmed");
+        assert_eq!(count_table_rows(&connection, "subscription_periods"), Ok(2));
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn subscription_periods_assign_gap_to_previous_period() {
+        let db_path = temp_database_path("subscription-period-gap-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+
+        upsert_subscription_period(&db_path, &subscription_period_fixture(1_000, 2_000, 1_500))
+            .expect("first subscription period");
+        record_subscription_availability(&db_path, 2_300).expect("record grace availability");
+        let next =
+            upsert_subscription_period(&db_path, &subscription_period_fixture(2_800, 3_800, 3_000))
+                .expect("next subscription period");
+
+        let connection = open_database(&db_path).expect("open subscription database");
+        let previous = query_subscription_period_by_end(&connection, 2_000)
+            .expect("read previous period")
+            .expect("previous period");
+        assert_eq!(previous.effective_period_end_at_ms, 2_800);
+        assert_eq!(next.effective_period_start_at_ms, 2_800);
+
+        let _ = fs::remove_file(db_path);
     }
 
     #[test]
@@ -3321,6 +3674,22 @@ mod tests {
             text_output_tokens: total_tokens - total_tokens / 2,
             text_total_tokens: total_tokens,
             parser_version: 1,
+        }
+    }
+
+    fn subscription_period_fixture(
+        api_period_start_at_ms: i64,
+        api_period_end_at_ms: i64,
+        observed_at_ms: i64,
+    ) -> NewSubscriptionPeriod {
+        NewSubscriptionPeriod {
+            chatgpt_plan: "ChatGPT Pro".to_string(),
+            billing_period: "monthly".to_string(),
+            renewal_status: "auto_renews".to_string(),
+            source: "chatgpt_web".to_string(),
+            api_period_start_at_ms,
+            api_period_end_at_ms,
+            observed_at_ms,
         }
     }
 

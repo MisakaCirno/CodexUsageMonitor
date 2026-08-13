@@ -530,6 +530,7 @@ import type {
   ReportModelUsageTotal,
   ReportUsageWindow,
   SettingsState,
+  SubscriptionPeriod,
   Totals,
   UsageReport,
   UsageReportExportFormat
@@ -735,7 +736,7 @@ const allDataRange = computed<ReportDateRange | null>(() => {
 });
 const currentSevenDayRange = computed(() => currentSevenDayReportRange(report.value));
 const currentSubscriptionRange = computed(() => subscriptionReportRange(
-  settingsQuery.data.value?.manualSubscription?.renewalOrExpirationDate ?? null
+  settingsQuery.data.value?.subscriptionPeriod ?? null
 ));
 const recentThirtyDaysRange = computed(() => recentReportDateRange(30, todayDate.value));
 const dateRangePresets = computed(() => [
@@ -1402,13 +1403,11 @@ function currentSevenDayReportRange(currentReport: UsageReport | null): ReportDa
   return normalizeDateRange(formatLocalDate(from), formatLocalDate(to));
 }
 
-function subscriptionReportRange(renewalOrExpirationDate: string | null): ReportDateRange | null {
-  const endExclusive = parseLocalDate(renewalOrExpirationDate);
-  if (!endExclusive) return null;
-
-  const from = previousCalendarMonthDate(endExclusive);
-  const to = new Date(endExclusive);
-  to.setDate(to.getDate() - 1);
+function subscriptionReportRange(period: SubscriptionPeriod | null): ReportDateRange | null {
+  if (!period) return null;
+  const from = new Date(period.effectivePeriodStartAtMs);
+  const to = new Date(period.effectivePeriodEndAtMs - 1);
+  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())) return null;
   return normalizeDateRange(formatLocalDate(from), formatLocalDate(to));
 }
 
@@ -1449,20 +1448,6 @@ function parseLocalDate(value: string | null): Date | null {
   const date = new Date(year, month - 1, day);
   if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
   return date;
-}
-
-function previousCalendarMonthDate(value: Date): Date {
-  const targetMonthStart = new Date(value.getFullYear(), value.getMonth() - 1, 1);
-  const lastDay = new Date(
-    targetMonthStart.getFullYear(),
-    targetMonthStart.getMonth() + 1,
-    0
-  ).getDate();
-  return new Date(
-    targetMonthStart.getFullYear(),
-    targetMonthStart.getMonth(),
-    Math.min(value.getDate(), lastDay)
-  );
 }
 
 function localDateStart(value: Date): Date {

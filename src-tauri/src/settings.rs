@@ -121,6 +121,7 @@ pub struct SettingsState {
     pub portable_mode: bool,
     pub portable_data_dir: Option<String>,
     pub manual_subscription: Option<subscription::ManualSubscriptionInfo>,
+    pub subscription_period: Option<storage::SubscriptionPeriodRecord>,
 }
 
 impl Default for AppSettings {
@@ -419,15 +420,27 @@ fn settings_state_from_settings(
     let settings_path = settings_path(app)?;
     let effective_codex_auth_path = resolve_codex_auth_path(&settings);
     let effective_database_path = resolve_database_path(app, &settings)?;
+    let manual_subscription = subscription::manual_subscription_info(
+        &settings.manual_subscription.raw_text,
+        &settings.manual_subscription.chatgpt_plan,
+        &settings.manual_subscription.billing_period,
+        &settings.manual_subscription.renewal_or_expiration_date,
+        settings.manual_subscription.renewal_or_expiration_at_ms,
+    );
+    let subscription_period = manual_subscription
+        .as_ref()
+        .map(|current| {
+            subscription::sync_subscription_period(
+                &effective_database_path,
+                current,
+                crate::now_ms(),
+            )
+        })
+        .transpose()?;
 
     Ok(SettingsState {
-        manual_subscription: subscription::manual_subscription_info(
-            &settings.manual_subscription.raw_text,
-            &settings.manual_subscription.chatgpt_plan,
-            &settings.manual_subscription.billing_period,
-            &settings.manual_subscription.renewal_or_expiration_date,
-            settings.manual_subscription.renewal_or_expiration_at_ms,
-        ),
+        manual_subscription,
+        subscription_period,
         settings,
         settings_path: settings_path.display().to_string(),
         effective_codex_auth_path: effective_codex_auth_path.display().to_string(),

@@ -110,6 +110,7 @@ export type DashboardResult = {
   dailyWorkspace: EndpointResult;
   resetCredits: EndpointResult;
   manualSubscription: ManualSubscriptionInfo | null;
+  subscriptionPeriod: SubscriptionPeriod | null;
   derivedMetrics: DerivedDashboardMetrics;
   snapshot: StoredSnapshotInfo | null;
   storageError: string | null;
@@ -657,6 +658,7 @@ export type SettingsState = {
   portableMode: boolean;
   portableDataDir: string | null;
   manualSubscription: ManualSubscriptionInfo | null;
+  subscriptionPeriod: SubscriptionPeriod | null;
 };
 
 export type AppSettings = {
@@ -724,6 +726,24 @@ export type ManualSubscriptionInfo = {
   status: string;
   statusLabel: string;
   source: string;
+};
+
+export type SubscriptionPeriod = {
+  id: string;
+  chatgptPlan: string;
+  billingPeriod: string;
+  renewalStatus: string;
+  source: string;
+  apiPeriodStartAtMs: number;
+  apiPeriodEndAtMs: number;
+  effectivePeriodStartAtMs: number;
+  effectivePeriodEndAtMs: number;
+  firstObservedAtMs: number;
+  lastObservedAtMs: number;
+  lastAvailableAtMs: number | null;
+  calibrationStatus: "pending" | "confirmed";
+  createdAtMs: number;
+  updatedAtMs: number;
 };
 
 export type SubscriptionImportPreview = {

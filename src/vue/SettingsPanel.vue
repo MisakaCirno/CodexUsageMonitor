@@ -245,6 +245,28 @@
                 <n-input :value="formatFullDateTime(draft.manualSubscription.renewalOrExpirationAtMs)" readonly />
               </div>
             </article>
+            <template v-if="state?.subscriptionPeriod">
+              <article class="settings-row">
+                <span class="settings-label">API 订阅周期</span>
+                <div class="settings-value settings-period-value">
+                  <strong>{{ subscriptionPeriodRangeLabel(
+                    state.subscriptionPeriod.apiPeriodStartAtMs,
+                    state.subscriptionPeriod.apiPeriodEndAtMs
+                  ) }}</strong>
+                  <span>接口声明的计费周期</span>
+                </div>
+              </article>
+              <article class="settings-row">
+                <span class="settings-label">实际使用周期</span>
+                <div class="settings-value settings-period-value">
+                  <strong>{{ subscriptionPeriodRangeLabel(
+                    state.subscriptionPeriod.effectivePeriodStartAtMs,
+                    state.subscriptionPeriod.effectivePeriodEndAtMs
+                  ) }}</strong>
+                  <span>{{ subscriptionPeriodStatusLabel }}</span>
+                </div>
+              </article>
+            </template>
           </div>
         </n-card>
 
@@ -695,6 +717,15 @@ const manualSubscriptionDate = computed<string | null>({
     }
   }
 });
+const subscriptionPeriodStatusLabel = computed(() => {
+  const period = props.state?.subscriptionPeriod;
+  if (!period) return "";
+  const includesGracePeriod = period.effectivePeriodEndAtMs > period.apiPeriodEndAtMs;
+  if (period.calibrationStatus === "confirmed") {
+    return includesGracePeriod ? "已校准，包含缓冲期" : "已校准";
+  }
+  return includesGracePeriod ? "已临时计入缓冲期，等待下一周期校准" : "与 API 周期对齐，等待下一周期校准";
+});
 
 function emitSave(): void {
   if (!draft.value) return;
@@ -703,6 +734,10 @@ function emitSave(): void {
 
 function cloneSettings(settings: AppSettings): AppSettings {
   return JSON.parse(JSON.stringify(settings)) as AppSettings;
+}
+
+function subscriptionPeriodRangeLabel(fromMs: number, toMs: number): string {
+  return `${formatFullDateTime(fromMs)} - ${formatFullDateTime(toMs)}`;
 }
 
 async function recenterMiniWindow(): Promise<void> {
@@ -1136,6 +1171,23 @@ function statusLine(label: string, value: string, detail: string) {
 
 .settings-value--switch {
   justify-content: flex-start;
+}
+
+.settings-period-value {
+  align-items: flex-start;
+  display: grid;
+  gap: 2px;
+}
+
+.settings-period-value strong {
+  color: #1f2937;
+  font-size: 0.85rem;
+  font-weight: 650;
+}
+
+.settings-period-value span {
+  color: #697586;
+  font-size: 0.76rem;
 }
 
 .settings-value--range {

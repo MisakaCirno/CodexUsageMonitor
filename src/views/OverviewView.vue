@@ -236,7 +236,7 @@ import OverviewPanel from "../vue/OverviewPanel.vue";
 import { oneOf, usePersistentBoolean, usePersistentUiState } from "../vue/persistentUiState";
 import { formatDateTime, formatError } from "../formatters";
 import { useAppStore } from "../stores/app";
-import type { AppSettings, DashboardResult, ParsedUsageAccess, ReportUsageWindow, SettingsState, UsageReport } from "../types";
+import type { AppSettings, DashboardResult, ParsedUsageAccess, ReportUsageWindow, SettingsState, SubscriptionPeriod, UsageReport } from "../types";
 
 const QUOTA_HISTORY_SEED_LIMIT = 1_000;
 const QUOTA_HISTORY_WINDOW_LIMIT = 50_000;
@@ -307,6 +307,9 @@ const settingsState = computed(() => settingsQuery.data.value ?? null);
 const currentManualSubscription = computed(() => settingsState.value
   ? settingsState.value.manualSubscription
   : result.value?.manualSubscription ?? null);
+const currentSubscriptionPeriod = computed(() => result.value?.subscriptionPeriod
+  ?? settingsState.value?.subscriptionPeriod
+  ?? null);
 
 const saveSettingsMutation = useMutation({
   mutationFn: backend.saveSettings,
@@ -354,9 +357,7 @@ const quotaHistoryQuery = useQuery<ReportUsageWindow[]>({
 });
 
 const sevenDayUsageRange = computed(() => currentSevenDayQuotaDateRange(result.value) ?? recentDateRange(7));
-const subscriptionUsageRange = computed(() => subscriptionDateRange(
-  currentManualSubscription.value?.renewalOrExpirationDate ?? null
-));
+const subscriptionUsageRange = computed(() => subscriptionDateRange(currentSubscriptionPeriod.value));
 
 const sevenDayUsageReportQuery = useQuery<UsageReport>({
   queryKey: computed(() => [
@@ -685,17 +686,13 @@ function currentSevenDayQuotaDateRange(dashboard: DashboardResult | null): Usage
   };
 }
 
-function subscriptionDateRange(renewalOrExpirationDate: string | null): UsageReportDateRange | null {
-  if (!renewalOrExpirationDate) return null;
-  const endExclusive = parseLocalDate(renewalOrExpirationDate);
-  if (!endExclusive) return null;
-
-  const from = new Date(endExclusive);
-  from.setMonth(from.getMonth() - 1);
-  const to = new Date(endExclusive);
-  to.setDate(to.getDate() - 1);
-
-  if (from.getTime() > to.getTime()) return null;
+function subscriptionDateRange(period: SubscriptionPeriod | null): UsageReportDateRange | null {
+  if (!period) return null;
+  const from = new Date(period.effectivePeriodStartAtMs);
+  const to = new Date(period.effectivePeriodEndAtMs - 1);
+  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || from.getTime() > to.getTime()) {
+    return null;
+  }
   return {
     fromDate: formatLocalDate(from),
     toDate: formatLocalDate(to)

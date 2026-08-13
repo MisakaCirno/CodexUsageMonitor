@@ -1,13 +1,13 @@
 use rusqlite::Connection;
 
-pub const LATEST_SCHEMA_VERSION: u16 = 5;
+pub const LATEST_SCHEMA_VERSION: u16 = 6;
 
 struct Migration {
     version: u16,
     sql: &'static str,
 }
 
-const MIGRATIONS: [Migration; 5] = [
+const MIGRATIONS: [Migration; 6] = [
     Migration {
         version: 1,
         sql: r#"
@@ -199,6 +199,34 @@ CREATE INDEX IF NOT EXISTS idx_codex_thread_rollup_cache_rollout
   ON codex_thread_rollup_cache (rollout_path, file_size_bytes, modified_at_ms);
 "#,
     },
+    Migration {
+        version: 6,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS subscription_periods (
+  id TEXT PRIMARY KEY,
+  chatgpt_plan TEXT NOT NULL,
+  billing_period TEXT NOT NULL,
+  renewal_status TEXT NOT NULL,
+  source TEXT NOT NULL,
+  api_period_start_at_ms INTEGER NOT NULL,
+  api_period_end_at_ms INTEGER NOT NULL UNIQUE,
+  effective_period_start_at_ms INTEGER NOT NULL,
+  effective_period_end_at_ms INTEGER NOT NULL,
+  first_observed_at_ms INTEGER NOT NULL,
+  last_observed_at_ms INTEGER NOT NULL,
+  last_available_at_ms INTEGER,
+  calibration_status TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_subscription_periods_api_start
+  ON subscription_periods (api_period_start_at_ms);
+
+CREATE INDEX IF NOT EXISTS idx_subscription_periods_effective_range
+  ON subscription_periods (effective_period_start_at_ms, effective_period_end_at_ms);
+"#,
+    },
 ];
 
 pub fn migrate(connection: &Connection) -> Result<(), String> {
@@ -261,6 +289,7 @@ mod tests {
         assert!(table_exists(&connection, "derived_metric_snapshots"));
         assert!(table_exists(&connection, "collection_runs"));
         assert!(table_exists(&connection, "codex_thread_rollup_cache"));
+        assert!(table_exists(&connection, "subscription_periods"));
     }
 
     #[test]
@@ -279,6 +308,7 @@ mod tests {
         assert!(table_exists(&connection, "parser_warnings"));
         assert!(table_exists(&connection, "collection_runs"));
         assert!(table_exists(&connection, "codex_thread_rollup_cache"));
+        assert!(table_exists(&connection, "subscription_periods"));
     }
 
     #[test]
@@ -304,6 +334,7 @@ mod tests {
         assert_eq!(user_version(&connection), Ok(LATEST_SCHEMA_VERSION));
         assert!(table_exists(&connection, "snapshots"));
         assert!(table_exists(&connection, "codex_thread_rollup_cache"));
+        assert!(table_exists(&connection, "subscription_periods"));
     }
 
     fn table_exists(connection: &Connection, table_name: &str) -> bool {

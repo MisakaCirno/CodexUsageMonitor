@@ -51,6 +51,7 @@ struct CodexDashboardResult {
     daily_workspace: EndpointResult,
     reset_credits: EndpointResult,
     manual_subscription: Option<subscription::ManualSubscriptionInfo>,
+    subscription_period: Option<storage::SubscriptionPeriodRecord>,
     derived_metrics: DerivedDashboardMetrics,
     snapshot: Option<storage::StoredSnapshotInfo>,
     storage_error: Option<String>,
@@ -1070,6 +1071,7 @@ fn finalize_dashboard(
             &app_settings.manual_subscription.renewal_or_expiration_date,
             app_settings.manual_subscription.renewal_or_expiration_at_ms,
         ),
+        subscription_period: None,
         derived_metrics,
         snapshot: None,
         storage_error: None,
@@ -1077,9 +1079,50 @@ fn finalize_dashboard(
     };
 
     persist_dashboard_snapshot(app, app_settings, credentials, &mut result);
+    refresh_dashboard_subscription_period(app, app_settings, &mut result);
     record_tray_usage_summary(app, &result);
     record_dashboard_notifications(app, &result);
     result
+}
+
+fn refresh_dashboard_subscription_period(
+    app: &tauri::AppHandle,
+    app_settings: &settings::AppSettings,
+    result: &mut CodexDashboardResult,
+) {
+    let Some(manual_subscription) = result.manual_subscription.as_ref() else {
+        return;
+    };
+    let update = (|| {
+        let db_path = settings::resolve_database_path(app, app_settings)?;
+        let mut period = subscription::sync_subscription_period(
+            &db_path,
+            manual_subscription,
+            result.queried_at,
+        )?;
+        let quota_api_is_available =
+            result.usage.ok && result.usage.source == EndpointResultSource::Live;
+        if quota_api_is_available {
+            if let Some(available_period) =
+                subscription::record_subscription_availability(&db_path, result.queried_at)?
+            {
+                period = available_period;
+            }
+        }
+        Ok::<_, String>(period)
+    })();
+
+    match update {
+        Ok(period) => result.subscription_period = Some(period),
+        Err(error) => append_storage_error(result, error),
+    }
+}
+
+fn append_storage_error(result: &mut CodexDashboardResult, error: String) {
+    result.storage_error = Some(match result.storage_error.take() {
+        Some(existing) => format!("{existing}; {error}"),
+        None => error,
+    });
 }
 
 fn record_dashboard_notifications(app: &tauri::AppHandle, result: &CodexDashboardResult) {

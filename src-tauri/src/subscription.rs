@@ -1,6 +1,8 @@
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use crate::storage;
+use chrono::{DateTime, Datelike, Duration, Local, Months, NaiveDate, TimeZone, Utc};
 use serde::Serialize;
 use serde_json::Value;
+use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +45,52 @@ pub struct ParsedSubscriptionText {
     pub chatgpt_plan: String,
     pub renewal_or_expiration_date: NaiveDate,
     pub status: String,
+}
+
+pub fn sync_subscription_period(
+    db_path: &Path,
+    subscription: &ManualSubscriptionInfo,
+    observed_at_ms: i64,
+) -> Result<storage::SubscriptionPeriodRecord, String> {
+    let api_period_end_at_ms = subscription
+        .renewal_or_expiration_at_ms
+        .or(subscription.renewal_or_expiration_date_ms)
+        .ok_or_else(|| "Subscription period has no usable end time.".to_string())?;
+    let billing_period = subscription.billing_period.as_deref().unwrap_or("monthly");
+    let api_period_start_at_ms =
+        subscription_period_start_at_ms(api_period_end_at_ms, billing_period)
+            .ok_or_else(|| "Subscription period start could not be calculated.".to_string())?;
+
+    storage::upsert_subscription_period(
+        db_path,
+        &storage::NewSubscriptionPeriod {
+            chatgpt_plan: subscription.chatgpt_plan.clone(),
+            billing_period: billing_period.to_string(),
+            renewal_status: subscription.status.clone(),
+            source: subscription.source.clone(),
+            api_period_start_at_ms,
+            api_period_end_at_ms,
+            observed_at_ms,
+        },
+    )
+}
+
+pub fn record_subscription_availability(
+    db_path: &Path,
+    available_at_ms: i64,
+) -> Result<Option<storage::SubscriptionPeriodRecord>, String> {
+    storage::record_subscription_availability(db_path, available_at_ms)
+}
+
+fn subscription_period_start_at_ms(end_at_ms: i64, billing_period: &str) -> Option<i64> {
+    let end = DateTime::<Utc>::from_timestamp_millis(end_at_ms)?;
+    let start = match billing_period {
+        "yearly" => end.checked_sub_months(Months::new(12))?,
+        "weekly" => end.checked_sub_signed(Duration::days(7))?,
+        "daily" => end.checked_sub_signed(Duration::days(1))?,
+        _ => end.checked_sub_months(Months::new(1))?,
+    };
+    Some(start.timestamp_millis())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -670,6 +718,42 @@ fn local_date_ms(date: NaiveDate) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monthly_subscription_period_preserves_month_end_semantics() {
+        let end = DateTime::parse_from_rfc3339("2026-03-31T16:39:26Z")
+            .expect("month end")
+            .timestamp_millis();
+        let start = subscription_period_start_at_ms(end, "monthly")
+            .and_then(DateTime::<Utc>::from_timestamp_millis)
+            .expect("monthly period start");
+
+        assert_eq!(start.to_rfc3339(), "2026-02-28T16:39:26+00:00");
+    }
+
+    #[test]
+    fn fixed_length_subscription_periods_use_expected_duration() {
+        let end = DateTime::parse_from_rfc3339("2026-08-10T16:39:26Z")
+            .expect("period end")
+            .timestamp_millis();
+        let weekly = subscription_period_start_at_ms(end, "weekly").expect("weekly period start");
+        let daily = subscription_period_start_at_ms(end, "daily").expect("daily period start");
+
+        assert_eq!(end - weekly, Duration::days(7).num_milliseconds());
+        assert_eq!(end - daily, Duration::days(1).num_milliseconds());
+    }
+
+    #[test]
+    fn yearly_subscription_period_uses_calendar_year() {
+        let end = DateTime::parse_from_rfc3339("2028-02-29T16:39:26Z")
+            .expect("leap year end")
+            .timestamp_millis();
+        let start = subscription_period_start_at_ms(end, "yearly")
+            .and_then(DateTime::<Utc>::from_timestamp_millis)
+            .expect("yearly period start");
+
+        assert_eq!(start.to_rfc3339(), "2027-02-28T16:39:26+00:00");
+    }
 
     #[test]
     fn parses_chatgpt_subscription_copy() {
