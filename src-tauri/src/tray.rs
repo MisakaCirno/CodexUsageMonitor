@@ -10,11 +10,12 @@ use tauri::{
     Emitter, LogicalSize, Manager, PhysicalPosition,
 };
 
-use crate::{metrics::QuotaWindowEstimate, scheduler, settings, SETTINGS_UPDATED_EVENT};
+use crate::{metrics::QuotaWindowEstimate, scheduler, settings, tray_icon, SETTINGS_UPDATED_EVENT};
 
 pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 pub(crate) const MINI_WINDOW_LABEL: &str = "mini";
 const TRAY_ID: &str = "codex-usage-monitor";
+const FIVE_HOUR_TRAY_ID: &str = "codex-usage-monitor-5h";
 const WINDOW_GEOMETRY_SAVE_DELAY: Duration = Duration::from_millis(500);
 const MINI_POSITION_MIN_VISIBLE_PX: i32 = 24;
 const MAIN_POSITION_MIN_VISIBLE_PX: i32 = 80;
@@ -36,7 +37,9 @@ pub struct AppExitState {
 }
 
 pub struct TrayIconState {
-    icon: tauri::tray::TrayIcon,
+    five_hour_icon: tauri::tray::TrayIcon,
+    weekly_icon: tauri::tray::TrayIcon,
+    five_hour_visible: AtomicBool,
     status_item: MenuItem<tauri::Wry>,
     next_run_item: MenuItem<tauri::Wry>,
     usage_item: MenuItem<tauri::Wry>,
@@ -161,21 +164,53 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
         ],
     )?;
 
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("Codex Usage Monitor")
-        .menu(&menu)
+    // Seed visibility from the same cached/live quota mode used by the mini window.
+    let cached_usage = crate::get_mini_usage(app.handle().clone());
+    let five_hour_visible = five_hour_visible_for_mode(&cached_usage.quota_mode, false);
+    let weekly_icon = build_quota_tray(app, &menu, TRAY_ID, tray_icon::QuotaWindow::SevenDays)?;
+    let five_hour_icon =
+        build_quota_tray(app, &menu, FIVE_HOUR_TRAY_ID, tray_icon::QuotaWindow::FiveHours)?;
+    five_hour_icon.set_visible(five_hour_visible)?;
+    // Tauri menu handlers are global, so register once for the shared menu.
+    weekly_icon.on_menu_event(|app, event| match event.id().as_ref() {
+        MENU_SHOW => show_main_window(app),
+        MENU_MINI => {
+            let _ = toggle_mini_window(app);
+        }
+        MENU_REFRESH_NOW => run_scheduler_now(app),
+        MENU_START_SCHEDULER => start_scheduler(app),
+        MENU_STOP_SCHEDULER => stop_scheduler(app),
+        MENU_QUIT => quit_app(app),
+        _ => {}
+    });
+
+    app.manage(TrayIconState {
+        five_hour_icon,
+        weekly_icon,
+        five_hour_visible: AtomicBool::new(five_hour_visible),
+        status_item,
+        next_run_item,
+        usage_item,
+        alerts_item,
+        mini_item,
+        refresh_now_item,
+        start_scheduler_item,
+        stop_scheduler_item,
+    });
+    Ok(())
+}
+
+fn build_quota_tray(
+    app: &tauri::App,
+    menu: &Menu<tauri::Wry>,
+    id: &str,
+    window: tray_icon::QuotaWindow,
+) -> tauri::Result<tauri::tray::TrayIcon> {
+    TrayIconBuilder::with_id(id)
+        .icon(quota_icon(None, window))
+        .tooltip(format!("Codex {} 剩余额度：暂无数据", window.label()))
+        .menu(menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            MENU_SHOW => show_main_window(app),
-            MENU_MINI => {
-                let _ = toggle_mini_window(app);
-            }
-            MENU_REFRESH_NOW => run_scheduler_now(app),
-            MENU_START_SCHEDULER => start_scheduler(app),
-            MENU_STOP_SCHEDULER => stop_scheduler(app),
-            MENU_QUIT => quit_app(app),
-            _ => {}
-        })
         .on_tray_icon_event(|tray, event| match event {
             TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -187,25 +222,8 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
                 ..
             } => show_main_window(tray.app_handle()),
             _ => {}
-        });
-
-    if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon);
-    }
-
-    let icon = builder.build(app)?;
-    app.manage(TrayIconState {
-        icon,
-        status_item,
-        next_run_item,
-        usage_item,
-        alerts_item,
-        mini_item,
-        refresh_now_item,
-        start_scheduler_item,
-        stop_scheduler_item,
-    });
-    Ok(())
+        })
+        .build(app)
 }
 
 pub fn record_usage_summary(app: &tauri::AppHandle, summary: UsageSummary) {
@@ -273,7 +291,53 @@ pub fn refresh_status(app: &tauri::AppHandle) {
     let _ = tray_state
         .stop_scheduler_item
         .set_enabled(scheduler_status.enabled);
-    let _ = tray_state.icon.set_tooltip(Some(tooltip));
+    for (icon, window, remaining) in [
+        (
+            &tray_state.five_hour_icon,
+            tray_icon::QuotaWindow::FiveHours,
+            usage_summary
+                .as_ref()
+                .and_then(|summary| summary.primary_remaining_percent),
+        ),
+        (
+            &tray_state.weekly_icon,
+            tray_icon::QuotaWindow::SevenDays,
+            usage_summary
+                .as_ref()
+                .and_then(|summary| summary.secondary_remaining_percent),
+        ),
+    ] {
+        let _ = icon.set_tooltip(Some(format!(
+            "Codex {} 剩余 {}\n{tooltip}",
+            window.label(),
+            percent_text(remaining)
+        )));
+        let _ = icon.set_icon(Some(quota_icon(remaining, window)));
+    }
+    let live_usage =
+        crate::quota_resets::build_mini_usage(&[], usage_summary.as_ref(), crate::now_ms(), None);
+    let was_visible = tray_state.five_hour_visible.load(Ordering::SeqCst);
+    let visible = five_hour_visible_for_mode(&live_usage.quota_mode, was_visible);
+    if visible != was_visible && tray_state.five_hour_icon.set_visible(visible).is_ok() {
+        tray_state.five_hour_visible.store(visible, Ordering::SeqCst);
+    }
+}
+
+fn five_hour_visible_for_mode(quota_mode: &str, previous: bool) -> bool {
+    match quota_mode {
+        "weekly_only" => false,
+        "standard" => true,
+        // A failed request has no windows. Retain the last known availability.
+        _ => previous,
+    }
+}
+
+fn quota_icon(remaining: Option<f64>, window: tray_icon::QuotaWindow) -> tauri::image::Image<'static> {
+    tauri::image::Image::new_owned(
+        tray_icon::render(remaining, window),
+        tray_icon::SIZE,
+        tray_icon::SIZE,
+    )
 }
 
 pub fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
@@ -901,7 +965,7 @@ fn usage_text(summary: Option<&UsageSummary>) -> String {
     };
 
     format!(
-        "额度：5h {} · 周 {}",
+        "剩余额度：5h {} · 7d {}",
         percent_text(summary.primary_remaining_percent),
         percent_text(summary.secondary_remaining_percent)
     )
@@ -995,7 +1059,7 @@ fn tooltip_text(
     error: Option<&str>,
 ) -> String {
     let mut tooltip =
-        format!("Codex Usage Monitor\n{status_text}\n{next_run_text}\n{usage_text}\n{alerts_text}");
+        format!("Codex Usage Monitor\n{usage_text}\n{status_text}\n{next_run_text}\n{alerts_text}");
     if let Some(error) = error.filter(|error| !error.is_empty()) {
         tooltip.push('\n');
         tooltip.push_str(&truncate_tooltip_error(error));
@@ -1022,6 +1086,21 @@ fn truncate_tooltip_error(error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn five_hour_visibility_tracks_availability_without_hiding_on_request_failure() {
+        let mut visible = five_hour_visible_for_mode("unknown", false);
+        assert!(!visible);
+        visible = five_hour_visible_for_mode("standard", visible);
+        assert!(visible);
+        visible = five_hour_visible_for_mode("unknown", visible);
+        assert!(visible);
+        visible = five_hour_visible_for_mode("weekly_only", visible);
+        assert!(!visible);
+        visible = five_hour_visible_for_mode("unknown", visible);
+        assert!(!visible);
+        assert!(five_hour_visible_for_mode("standard", visible));
+    }
 
     #[test]
     fn minimized_main_window_events_do_not_update_geometry() {
@@ -1095,7 +1174,7 @@ mod tests {
             error: None,
         };
 
-        assert_eq!(usage_text(Some(&summary)), "额度：5h 75.2% · 周 -");
+        assert_eq!(usage_text(Some(&summary)), "剩余额度：5h 75.2% · 7d -");
     }
 
     #[test]

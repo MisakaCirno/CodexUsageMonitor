@@ -18,6 +18,7 @@ mod startup;
 mod storage;
 mod subscription;
 mod tray;
+mod tray_icon;
 mod trends;
 
 use api_client::{CodexUsageResult, EndpointResult, EndpointResultSource};
