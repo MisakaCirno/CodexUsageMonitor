@@ -81,6 +81,12 @@ the account-activity response preserves the documented summary and daily-bucket
 fields without merging them into workspace analytics. Both responses stay in the
 frontend query cache and are not written to snapshot history or SQLite.
 
+The local-statistics command also reads account token activity, concurrently with
+its JSONL scan, to return clearly labeled comparison summaries. It does not persist
+account daily buckets. Only complete dates are compared; the daily API cannot
+provide an exact 5h, 7d or subscription-window Token denominator. See
+[Local JSONL Statistics](local-jsonl-statistics.md#account-token-comparisons).
+
 `model/list` remains available only to the shape-only developer probe. It is not a
 runtime capability shown in Settings and is not exposed through a user-facing
 raw-response page. Thread-index and workspace-message probes are no longer run.

@@ -1,6 +1,10 @@
 mod api_client;
 mod app_server;
+mod codex_account_share;
+mod codex_periods;
 mod codex_sessions;
+mod codex_statistics;
+mod codex_usage;
 mod collection_plan;
 mod credentials;
 mod data_sources;
@@ -179,6 +183,8 @@ pub fn run() {
             enrich_codex_threads,
             get_codex_thread_detail,
             get_codex_thread_timeline,
+            get_codex_statistics,
+            cancel_codex_statistics,
             export_usage_report,
             save_usage_report_export
         ])
@@ -246,6 +252,78 @@ fn get_codex_thread_timeline(
 #[tauri::command]
 fn get_settings(app: tauri::AppHandle) -> Result<settings::SettingsState, String> {
     settings::settings_state(&app)
+}
+
+#[tauri::command]
+async fn get_codex_statistics(
+    app: tauri::AppHandle,
+    request: codex_statistics::StatisticsRequest,
+    on_progress: tauri::ipc::Channel<codex_statistics::ScanProgress>,
+) -> Result<codex_statistics::StatisticsReport, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let db_path = settings::resolve_database_path(&app, &app_settings)?;
+    let auth_path = settings::resolve_codex_auth_path(&app_settings);
+    let account_id = credentials::read_codex_credentials(&app_settings).account_id;
+    let scan_app = app.clone();
+    let scan = tauri::async_runtime::spawn_blocking(move || {
+        let as_of_ms = now_ms();
+        let live = tray::usage_summary(&scan_app);
+        let periods = codex_periods::load(&db_path, &app_settings, live.as_ref(), as_of_ms);
+        codex_statistics::scan(
+            &db_path,
+            &app_settings.price_profiles,
+            request,
+            periods,
+            |progress| {
+                let _ = on_progress.send(progress);
+            },
+        )
+    });
+    let manager = app.state::<app_server::AppServerManager>();
+    let usage = async {
+        let result = if account_id.is_some() {
+            manager.inner().read_account_usage(&auth_path).await
+        } else {
+            Err("无法识别当前账号，未读取账号消耗。".into())
+        };
+        (result, now_ms())
+    };
+    let (result, (usage_result, queried_at_ms)) = tokio::join!(scan, usage);
+    let mut report = result.map_err(|e| format!("统计任务失败：{e}"))??;
+    let current_account = settings::load_settings(&app)
+        .ok()
+        .and_then(|s| credentials::read_codex_credentials(&s).account_id);
+    let usage_result = if current_account != account_id {
+        Err("统计期间账号发生变化，请重新统计。".into())
+    } else {
+        usage_result
+    };
+    let (data, error) = match usage_result {
+        Ok(data) => (Some(data), None),
+        Err(error) => (None, Some(error)),
+    };
+    let snapshot = codex_account_share::AccountUsageSnapshot {
+        data,
+        queried_at_ms,
+        error,
+    };
+    report.account_lifetime_share = Some(codex_account_share::lifetime(
+        report.all_local_tokens,
+        &snapshot,
+    ));
+    for period in &mut report.periods {
+        period.account_share = Some(codex_account_share::for_period(
+            period,
+            &snapshot,
+            report.utc_offset_minutes,
+        ));
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+fn cancel_codex_statistics() {
+    codex_statistics::cancel_scan();
 }
 
 #[tauri::command]

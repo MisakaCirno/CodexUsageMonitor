@@ -1,13 +1,13 @@
 use rusqlite::Connection;
 
-pub const LATEST_SCHEMA_VERSION: u16 = 7;
+pub const LATEST_SCHEMA_VERSION: u16 = 8;
 
 struct Migration {
     version: u16,
     sql: &'static str,
 }
 
-const MIGRATIONS: [Migration; 7] = [
+const MIGRATIONS: [Migration; 8] = [
     Migration {
         version: 1,
         sql: r#"
@@ -247,6 +247,32 @@ CREATE TABLE IF NOT EXISTS snapshot_capability_provenance (
 
 CREATE INDEX IF NOT EXISTS idx_snapshot_capability_provenance_capability
   ON snapshot_capability_provenance (capability_key, snapshot_id);
+"#,
+    },
+    Migration {
+        version: 8,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS codex_usage_ledger_cache (
+  path TEXT PRIMARY KEY,
+  file_size INTEGER NOT NULL,
+  modified_ns TEXT NOT NULL,
+  parser_version INTEGER NOT NULL,
+  ledger_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS codex_thread_rollup_cache_v2 (
+  thread_id TEXT PRIMARY KEY,
+  rollout_path TEXT NOT NULL,
+  file_size_bytes INTEGER NOT NULL,
+  modified_at_ms INTEGER NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  cached_input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  reasoning_output_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  token_event_count INTEGER NOT NULL DEFAULT 0,
+  parsed_at_ms INTEGER NOT NULL,
+  cache_write_input_tokens INTEGER NOT NULL DEFAULT 0
+);
 "#,
     },
 ];

@@ -82,7 +82,7 @@ pub fn record_subscription_availability(
     storage::record_subscription_availability(db_path, available_at_ms)
 }
 
-fn subscription_period_start_at_ms(end_at_ms: i64, billing_period: &str) -> Option<i64> {
+pub(crate) fn subscription_period_start_at_ms(end_at_ms: i64, billing_period: &str) -> Option<i64> {
     let end = DateTime::<Utc>::from_timestamp_millis(end_at_ms)?;
     let start = match billing_period {
         "yearly" => end.checked_sub_months(Months::new(12))?,

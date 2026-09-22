@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AccountTokenActivity,
   AppServerAccountReadResult,
@@ -8,6 +8,9 @@ import type {
   CodexThreadListResult,
   CodexThreadSummary,
   CodexThreadTimelinePage,
+  CodexStatisticsRequest,
+  CodexStatisticsReport,
+  CodexScanProgress,
   DataSourceDiagnostics,
   DailyUsageHistoryBounds,
   DashboardResult,
@@ -228,4 +231,17 @@ export function getCodexThreadTimeline(
     offset,
     limit
   });
+}
+
+export function getCodexStatistics(
+  request: CodexStatisticsRequest,
+  onProgress: (progress: CodexScanProgress) => void
+): Promise<CodexStatisticsReport> {
+  const channel = new Channel<CodexScanProgress>();
+  channel.onmessage = onProgress;
+  return invoke<CodexStatisticsReport>("get_codex_statistics", { request, onProgress: channel });
+}
+
+export function cancelCodexStatistics(): Promise<void> {
+  return invoke<void>("cancel_codex_statistics");
 }

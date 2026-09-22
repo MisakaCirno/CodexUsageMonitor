@@ -1,8 +1,8 @@
 <template>
   <div class="codex-sessions-page">
-    <page-toolbar eyebrow="本地数据源" :summary="toolbarDescription">
+    <page-toolbar eyebrow="本地数据源" :summary="workspaceTab === 'statistics' ? 'JSONL 用量 · 模型费用 · 子代理统计' : toolbarDescription">
       <template #actions>
-        <n-space>
+        <n-space v-if="workspaceTab === 'sessions'">
           <n-button
             secondary
             :loading="threadsQuery.isFetching.value || detailQuery.isFetching.value || enrichmentLoading || settingsQuery.isFetching.value"
@@ -13,7 +13,7 @@
           </n-button>
         </n-space>
       </template>
-      <div v-if="loadProgressVisible" class="load-progress">
+      <div v-if="loadProgressVisible && workspaceTab === 'sessions'" class="load-progress">
         <div class="load-progress-copy">
           <span>{{ loadProgressText }}</span>
           <strong v-if="!loadProgressIndeterminate">{{ loadProgressPercent }}%</strong>
@@ -24,6 +24,11 @@
       </div>
     </page-toolbar>
 
+    <n-tabs v-model:value="workspaceTab" type="segment">
+      <n-tab-pane name="statistics" tab="Token 与开销统计" display-directive="show">
+        <codex-statistics-panel />
+      </n-tab-pane>
+      <n-tab-pane name="sessions" tab="本地对话" display-directive="show">
     <n-alert v-if="pageError" type="error" :show-icon="false" class="codex-error">
       <template #header>本地对话读取失败</template>
       {{ pageError }}
@@ -166,7 +171,7 @@
                       <em>{{ omittedText }}</em>
                     </article>
                     <article class="metric-cell">
-                      <span>估算开销</span>
+                      <span>统一单价参考</span>
                       <strong>{{ detailCostLabel }}</strong>
                       <em>{{ activePriceLabel }}</em>
                     </article>
@@ -183,8 +188,12 @@
                         <strong>{{ formatNumber(aggregatedTokenUsage.inputTokens) }}</strong>
                       </span>
                       <span>
-                        <em>Cached</em>
+                        <em>缓存读取</em>
                         <strong>{{ formatNumber(aggregatedTokenUsage.cachedInputTokens) }}</strong>
+                      </span>
+                      <span>
+                        <em>缓存写入</em>
+                        <strong>{{ formatNumber(aggregatedTokenUsage.cacheWriteInputTokens) }}</strong>
                       </span>
                       <span>
                         <em>Output</em>
@@ -208,7 +217,7 @@
                     </div>
                     <div class="cost-breakdown">
                       <div class="cost-total-row">
-                        <span>API 等价成本</span>
+                        <span>统一单价参考（按模型费用见统计页）</span>
                         <strong>{{ formatCurrency(detailCostBreakdown.total) }}</strong>
                       </div>
                       <div class="cost-segment-bar" aria-hidden="true">
@@ -371,6 +380,8 @@
         </n-spin>
       </n-card>
     </section>
+      </n-tab-pane>
+    </n-tabs>
   </div>
 </template>
 
@@ -409,6 +420,7 @@ import {
 } from "../formatters";
 import { useAppStore } from "../stores/app";
 import PageToolbar from "../vue/layout/PageToolbar.vue";
+import CodexStatisticsPanel from "../vue/CodexStatisticsPanel.vue";
 import { oneOf, usePersistentUiState } from "../vue/persistentUiState";
 import type {
   CodexConversationTimelineItem,
@@ -449,6 +461,7 @@ type CostSegment = {
 };
 
 const queryClient = useQueryClient();
+const workspaceTab = ref("statistics");
 const appStore = useAppStore();
 const searchText = ref("");
 const includeArchived = ref(false);
@@ -598,7 +611,7 @@ const aggregatedTokenTotal = computed(() =>
 );
 const tokenSourceText = computed(() =>
   tokenAggregation.value?.eventCount
-    ? `${formatNumber(tokenAggregation.value.eventCount)} 次事件 · ${formatNumber(tokenAggregation.value.lastUsageEventCount)} 次直接 · ${formatNumber(tokenAggregation.value.derivedUsageEventCount)} 次差值`
+    ? `${formatNumber(tokenAggregation.value.eventCount)} 次事件 · ${formatNumber(tokenAggregation.value.lastUsageEventCount)} 次直接 · ${formatNumber(tokenAggregation.value.derivedUsageEventCount)} 次差值 · 去重 ${formatNumber(tokenAggregation.value.quality.duplicateEvents)} · 继承 ${formatNumber(tokenAggregation.value.quality.inheritedEvents)}`
     : "rollout 未记录 token_count"
 );
 const modelSummaryText = computed(() => {
@@ -1022,7 +1035,7 @@ function threadCost(thread: CodexThreadSummary): CostBreakdown | null {
 function threadCostLabel(thread: CodexThreadSummary): string {
   const cost = threadCost(thread);
   if (!cost && enrichmentLoading.value && !enrichedThreadsById.value.has(thread.id)) return "查缓存中";
-  return cost ? `估算 ${formatCurrency(cost.total)}` : "未统计";
+  return cost ? `统一单价 ${formatCurrency(cost.total)}` : "未统计";
 }
 
 function estimateCodexCost(
@@ -1030,6 +1043,7 @@ function estimateCodexCost(
   price: PriceProfileSetting | null
 ): CostBreakdown | null {
   if (!usage || !price || usage.totalTokens <= 0) return null;
+  if (usage.cacheWriteInputTokens > 0) return null;
   const cachedInputTokens = Math.max(0, usage.cachedInputTokens);
   const inputTokens = Math.max(0, usage.inputTokens - cachedInputTokens);
   const input = inputTokens * price.inputPerMillion / 1_000_000;
@@ -1170,6 +1184,20 @@ function emptyThread(): CodexThreadSummary {
 .codex-error {
   border: 1px solid var(--color-border);
   min-width: 0;
+}
+
+.codex-sessions-page :deep(> .n-tabs) {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.codex-sessions-page :deep(> .n-tabs > .n-tab-pane) {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  overflow: auto;
 }
 
 .codex-error {

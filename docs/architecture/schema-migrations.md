@@ -51,9 +51,13 @@ v5 -> v6
 
 v6 -> v7
   snapshot_capability_provenance
+
+v7 -> v8
+  codex_usage_ledger_cache
+  codex_thread_rollup_cache_v2
 ```
 
-The current latest schema version is `7`.
+The current latest schema version is `8`.
 
 ## Runtime Rule
 

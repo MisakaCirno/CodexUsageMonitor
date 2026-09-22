@@ -95,6 +95,7 @@ mindmap
   - [Frontend Boundary](./frontend-boundary.md)
   - [History Cache](./history-cache.md)
   - [Report Queries](./report-queries.md)
+  - [Local JSONL Statistics](./local-jsonl-statistics.md)
 - Research
   - [Request Analysis](../request-analysis/README.md)
 

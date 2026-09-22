@@ -16,7 +16,7 @@ pub const DEFAULT_DATABASE_FILE_NAME: &str = "codex-usage-monitor.sqlite3";
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 
-const PLANNED_TABLES: [&str; 12] = [
+const PLANNED_TABLES: [&str; 14] = [
     "snapshots",
     "endpoint_samples",
     "collection_runs",
@@ -27,6 +27,8 @@ const PLANNED_TABLES: [&str; 12] = [
     "parser_warnings",
     "derived_metric_snapshots",
     "codex_thread_rollup_cache",
+    "codex_thread_rollup_cache_v2",
+    "codex_usage_ledger_cache",
     "subscription_periods",
     "snapshot_capability_provenance",
 ];
@@ -211,6 +213,7 @@ pub struct CodexThreadRollupCacheEntry {
     pub modified_at_ms: i64,
     pub input_tokens: i64,
     pub cached_input_tokens: i64,
+    pub cache_write_input_tokens: i64,
     pub output_tokens: i64,
     pub reasoning_output_tokens: i64,
     pub total_tokens: i64,
@@ -840,7 +843,7 @@ fn recalibrate_subscription_periods(
     Ok(())
 }
 
-fn query_subscription_period_by_end(
+pub(crate) fn query_subscription_period_by_end(
     connection: &Connection,
     api_period_end_at_ms: i64,
 ) -> Result<Option<SubscriptionPeriodRecord>, String> {
@@ -1191,8 +1194,9 @@ pub fn list_codex_thread_rollup_cache(
               reasoning_output_tokens,
               total_tokens,
               token_event_count,
-              parsed_at_ms
-            FROM codex_thread_rollup_cache
+              parsed_at_ms,
+              cache_write_input_tokens
+            FROM codex_thread_rollup_cache_v2
             "#,
         )
         .map_err(|error| format!("Failed to prepare Codex thread rollup cache query: {error}"))?;
@@ -1212,7 +1216,7 @@ pub fn upsert_codex_thread_rollup_cache(
     connection
         .execute(
             r#"
-            INSERT INTO codex_thread_rollup_cache (
+            INSERT INTO codex_thread_rollup_cache_v2 (
               thread_id,
               rollout_path,
               file_size_bytes,
@@ -1223,8 +1227,9 @@ pub fn upsert_codex_thread_rollup_cache(
               reasoning_output_tokens,
               total_tokens,
               token_event_count,
-              parsed_at_ms
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+              parsed_at_ms,
+              cache_write_input_tokens
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             ON CONFLICT(thread_id) DO UPDATE SET
               rollout_path = excluded.rollout_path,
               file_size_bytes = excluded.file_size_bytes,
@@ -1235,7 +1240,8 @@ pub fn upsert_codex_thread_rollup_cache(
               reasoning_output_tokens = excluded.reasoning_output_tokens,
               total_tokens = excluded.total_tokens,
               token_event_count = excluded.token_event_count,
-              parsed_at_ms = excluded.parsed_at_ms
+              parsed_at_ms = excluded.parsed_at_ms,
+              cache_write_input_tokens = excluded.cache_write_input_tokens
             "#,
             params![
                 &entry.thread_id,
@@ -1249,6 +1255,7 @@ pub fn upsert_codex_thread_rollup_cache(
                 entry.total_tokens,
                 entry.token_event_count,
                 entry.parsed_at_ms,
+                entry.cache_write_input_tokens,
             ],
         )
         .map(|_| ())
@@ -1880,6 +1887,17 @@ pub fn list_usage_window_history(
     from_collected_at_ms: Option<i64>,
     to_collected_at_ms: Option<i64>,
 ) -> Result<Vec<ReportUsageWindow>, String> {
+    list_usage_window_history_scoped(db_path, limit, from_collected_at_ms, to_collected_at_ms, None)
+}
+
+// Period accounting must not infer a reset from snapshots belonging to another account.
+pub(crate) fn list_usage_window_history_scoped(
+    db_path: &Path,
+    limit: u32,
+    from_collected_at_ms: Option<i64>,
+    to_collected_at_ms: Option<i64>,
+    account_id: Option<&str>,
+) -> Result<Vec<ReportUsageWindow>, String> {
     let connection = open_database(db_path)?;
     initialize_schema(&connection)?;
     let limit = i64::from(limit.clamp(1, 50_000));
@@ -1903,6 +1921,7 @@ pub fn list_usage_window_history(
               JOIN snapshots s ON s.id = w.snapshot_id
               WHERE (?2 IS NULL OR s.collected_at_ms >= ?2)
                 AND (?3 IS NULL OR s.collected_at_ms <= ?3)
+                AND (?4 IS NULL OR s.account_id = ?4)
               ORDER BY s.collected_at_ms DESC, w.snapshot_id DESC, w.window_key ASC
               LIMIT ?1
             )
@@ -1924,7 +1943,7 @@ pub fn list_usage_window_history(
 
     let rows = statement
         .query_map(
-            params![limit, from_collected_at_ms, to_collected_at_ms],
+            params![limit, from_collected_at_ms, to_collected_at_ms, account_id],
             report_usage_window_from_row,
         )
         .map_err(|error| format!("Failed to query usage window history: {error}"))?;
@@ -2598,7 +2617,7 @@ fn query_derived_metric_snapshots(
     collect_rows(rows, "derived metric snapshots")
 }
 
-fn open_database(db_path: &Path) -> Result<Connection, String> {
+pub(crate) fn open_database(db_path: &Path) -> Result<Connection, String> {
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             format!(
@@ -2824,6 +2843,7 @@ fn codex_thread_rollup_cache_from_row(
         total_tokens: row.get(8)?,
         token_event_count: row.get(9)?,
         parsed_at_ms: row.get(10)?,
+        cache_write_input_tokens: row.get(11)?,
     })
 }
 
@@ -2942,13 +2962,15 @@ mod tests {
     fn foundation_status_tracks_raw_response_storage_tables() {
         let status = foundation_status();
 
-        assert_eq!(status.schema_version, 7);
+        assert_eq!(status.schema_version, 8);
         assert_eq!(status.raw_response_format_version, 1);
         assert!(status.planned_tables.contains(&"snapshots"));
         assert!(status.planned_tables.contains(&"endpoint_samples"));
         assert!(status.planned_tables.contains(&"collection_runs"));
         assert!(status.planned_tables.contains(&"parser_warnings"));
         assert!(status.planned_tables.contains(&"codex_thread_rollup_cache"));
+        assert!(status.planned_tables.contains(&"codex_usage_ledger_cache"));
+        assert!(status.planned_tables.contains(&"codex_thread_rollup_cache_v2"));
         assert!(status.planned_tables.contains(&"subscription_periods"));
         assert!(status
             .planned_tables
@@ -3110,6 +3132,7 @@ mod tests {
             modified_at_ms: 1_800_000_000_000,
             input_tokens: 10,
             cached_input_tokens: 4,
+            cache_write_input_tokens: 2,
             output_tokens: 3,
             reasoning_output_tokens: 1,
             total_tokens: 13,
@@ -3799,6 +3822,14 @@ mod tests {
         assert_eq!(reversed_history.len(), 4);
         assert_eq!(reversed_history[0].source_snapshot_id, "snapshot-window-1");
         assert_eq!(reversed_history[2].source_snapshot_id, "snapshot-window-2");
+
+        let connection = open_database(&db_path).unwrap();
+        connection.execute("UPDATE snapshots SET account_id='other' WHERE id='snapshot-window-2'", []).unwrap();
+        let account_history = list_usage_window_history_scoped(&db_path, 10, None, None, Some("acct_report")).unwrap();
+        assert_eq!(account_history.len(), 2);
+        assert!(account_history.iter().all(|row| row.source_snapshot_id == "snapshot-window-1"));
+        assert!(list_usage_window_history_scoped(&db_path, 10, None, None, Some("missing")).unwrap().is_empty());
+        drop(connection);
 
         let _ = fs::remove_file(db_path);
     }

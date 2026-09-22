@@ -1136,14 +1136,145 @@ export type CodexTokenAggregation = {
   firstEventAtMs: number | null;
   latestEventAtMs: number | null;
   modelContextWindow: number | null;
+  quality: CodexUsageQuality;
 };
 
 export type CodexTokenUsage = {
   inputTokens: number;
   cachedInputTokens: number;
+  cacheWriteInputTokens: number;
   outputTokens: number;
   reasoningOutputTokens: number;
   totalTokens: number;
+};
+
+export type CodexUsageQuality = {
+  tokenEvents: number;
+  duplicateEvents: number;
+  inheritedEvents: number;
+  counterResets: number;
+  missingUsageEvents: number;
+  invalidLines: number;
+  unallocatedBaselineTokens: number;
+  unattributedEvents: number;
+};
+export type CodexStatisticsRequest = {
+  startAtMs: number | null;
+  endAtMs: number | null;
+  threadId: string | null;
+  includeDescendants: boolean;
+  includeArchived: boolean;
+  utcOffsetMinutes: number;
+};
+export type CodexScanProgress = {
+  completedFiles: number;
+  totalFiles: number;
+  cachedFiles: number;
+};
+export type CodexUsageTotals = {
+  usage: CodexTokenUsage;
+  eventCount: number;
+  costUsd: number;
+  inputCostUsd: number;
+  cachedInputCostUsd: number;
+  cacheWriteCostUsd: number;
+  outputCostUsd: number;
+  unpricedTokens: number;
+  unpricedEvents: number;
+};
+export type CodexModelPrice = {
+  input: number;
+  cachedInput: number;
+  cacheWrite: number | null;
+  output: number;
+  longContextThreshold: number | null;
+  source: string;
+};
+export type CodexModelStatistics = {
+  model: string;
+  reasoningEffort: string | null;
+  totals: CodexUsageTotals;
+  price: CodexModelPrice | null;
+  longContextEvents: number;
+};
+export type CodexDailyStatistics = { date: string; totals: CodexUsageTotals };
+export type CodexThreadStatistics = {
+  id: string;
+  title: string;
+  parentThreadId: string | null;
+  forkedFromId: string | null;
+  isSubagent: boolean;
+  archived: boolean;
+  inScope: boolean;
+  own: CodexUsageTotals;
+  tree: CodexUsageTotals;
+  descendantCount: number;
+};
+export type CodexUsagePeriod = {
+  key: string;
+  label: string;
+  status: "active" | "unavailable" | "expired" | "disabled";
+  precision: "derived" | "sample_interval" | "date" | "calibrated";
+  startAtMs: number | null;
+  earliestStartAtMs: number | null;
+  endAtMs: number | null;
+  countedUntilMs: number;
+  observedAtMs: number | null;
+  remainingPercent: number | null;
+  notes: string[];
+};
+export type CodexPeriodStatistics = {
+  accountShare: CodexAccountShare | null;
+  boundary: CodexUsagePeriod;
+  totals: CodexUsageTotals;
+  mainTotals: CodexUsageTotals;
+  subagentTotals: CodexUsageTotals;
+  uncertainTotals: CodexUsageTotals;
+  quality: CodexUsageQuality;
+  undatedEvents: number;
+  includedThreads: number;
+  models: CodexModelStatistics[];
+  days: CodexDailyStatistics[];
+  threads: CodexThreadStatistics[];
+};
+export type CodexStatisticsReport = {
+  accountLifetimeShare: CodexAccountShare | null;
+  periods: CodexPeriodStatistics[];
+  codexHome: string;
+  scannedFiles: number;
+  cachedFiles: number;
+  failedFiles: number;
+  unstableFiles: number;
+  duplicateFiles: number;
+  missingRollouts: number;
+  discoveredThreads: number;
+  includedThreads: number;
+  undatedEvents: number;
+  elapsedMs: number;
+  generatedAtMs: number;
+  totals: CodexUsageTotals;
+  mainTotals: CodexUsageTotals;
+  subagentTotals: CodexUsageTotals;
+  quality: CodexUsageQuality;
+  models: CodexModelStatistics[];
+  days: CodexDailyStatistics[];
+  threads: CodexThreadStatistics[];
+  warnings: string[];
+  pricingDate: string;
+  pricingUrl: string;
+};
+
+export type CodexAccountShare = {
+  status: "reference" | "unavailable" | "inconsistent" | "no_usage";
+  percentage: number | null;
+  localTokens: number;
+  accountTokens: number | null;
+  fromDate: string | null;
+  toDate: string | null;
+  comparedDays: number;
+  utcOffsetMinutes: number;
+  queriedAtMs: number;
+  notes: string[];
 };
 
 export type LocaleCode = "zh-CN" | "en-US";

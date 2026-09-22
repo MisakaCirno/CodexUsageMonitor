@@ -1,7 +1,7 @@
 use crate::storage;
 use chrono::DateTime;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -142,11 +142,13 @@ pub struct CodexToolCallSummary {
     pub sample_arguments_preview: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexTokenUsage {
     pub input_tokens: i64,
     pub cached_input_tokens: i64,
+    #[serde(default)]
+    pub cache_write_input_tokens: i64,
     pub output_tokens: i64,
     pub reasoning_output_tokens: i64,
     pub total_tokens: i64,
@@ -165,6 +167,7 @@ pub struct CodexTokenAggregation {
     pub first_event_at_ms: Option<i64>,
     pub latest_event_at_ms: Option<i64>,
     pub model_context_window: Option<i64>,
+    pub quality: crate::codex_usage::UsageQuality,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -288,6 +291,11 @@ pub fn enrich_threads(
     Ok(threads)
 }
 
+pub(crate) fn statistics_thread_index() -> Result<Vec<CodexThreadSummary>, String> {
+    let paths = resolve_codex_paths()?;
+    query_threads(&open_readonly_database(&paths.state_database_path)?, u32::MAX, true)
+}
+
 pub fn thread_detail(
     thread_id: &str,
     max_messages: Option<u32>,
@@ -359,7 +367,7 @@ fn resolve_codex_paths() -> Result<CodexPaths, String> {
     })
 }
 
-fn default_codex_home() -> PathBuf {
+pub(crate) fn default_codex_home() -> PathBuf {
     if let Some(path) = env::var_os(CODEX_HOME_ENV) {
         return PathBuf::from(path);
     }
@@ -683,6 +691,7 @@ fn enrich_thread_with_cached_rollup(
         thread.token_usage = Some(CodexTokenUsage {
             input_tokens: cache.input_tokens,
             cached_input_tokens: cache.cached_input_tokens,
+            cache_write_input_tokens: cache.cache_write_input_tokens,
             output_tokens: cache.output_tokens,
             reasoning_output_tokens: cache.reasoning_output_tokens,
             total_tokens: cache.total_tokens,
@@ -707,17 +716,11 @@ fn parse_rollout_file(
     let mut calls = Vec::new();
     let mut call_summaries: BTreeMap<String, MutableCallSummary> = BTreeMap::new();
     let mut model_summaries: BTreeMap<String, MutableModelUsageSummary> = BTreeMap::new();
-    let fallback_model_context = fallback_model_context(&thread);
-    let mut current_model_context = fallback_model_context.clone();
+    let mut usage_tracker = crate::codex_usage::UsageTracker::default();
     let mut aggregated_token_usage = CodexTokenUsage::default();
-    let mut has_aggregated_token_usage = false;
     let mut latest_total_token_usage = None;
     let mut latest_last_token_usage = None;
-    let mut previous_total_token_usage = None;
     let mut token_event_count = 0;
-    let mut last_usage_event_count = 0;
-    let mut derived_usage_event_count = 0;
-    let mut missing_usage_event_count = 0;
     let mut first_token_event_at_ms = None;
     let mut latest_token_event_at_ms = None;
     let mut model_context_window = None;
@@ -757,6 +760,7 @@ fn parse_rollout_file(
         let root_type = value.get("type").and_then(Value::as_str).unwrap_or("");
         let payload = value.get("payload").unwrap_or(&Value::Null);
         let payload_type = payload.get("type").and_then(Value::as_str).unwrap_or("");
+        let usage_event = usage_tracker.consume(&value);
 
         if root_type == "session_meta" {
             let mut metadata = CodexThreadMetadata::default();
@@ -766,8 +770,6 @@ fn parse_rollout_file(
         }
 
         if root_type == "turn_context" {
-            current_model_context = model_context_from_turn_payload(payload)
-                .unwrap_or_else(|| fallback_model_context.clone());
             continue;
         }
 
@@ -805,55 +807,21 @@ fn parse_rollout_file(
             if let Some(context_window) = info.get("model_context_window").and_then(Value::as_i64) {
                 model_context_window = Some(context_window);
             }
-            let total_usage = info
-                .get("total_token_usage")
-                .and_then(token_usage_from_value);
-            let last_usage = info
-                .get("last_token_usage")
-                .and_then(token_usage_from_value);
-
-            latest_total_token_usage = total_usage.clone();
-            latest_last_token_usage = last_usage.clone();
-
-            let event_usage = if let Some(last_usage) = last_usage.as_ref() {
-                last_usage_event_count += 1;
-                Some(last_usage.clone())
-            } else if let Some(total_usage) = total_usage.as_ref() {
-                derived_usage_event_count += 1;
-                match previous_total_token_usage.as_ref() {
-                    Some(previous_usage) => {
-                        total_usage.checked_delta(previous_usage).or_else(|| {
-                            record_parse_warning(
-                                &mut parse_warning_count,
-                                &mut parse_warnings,
-                                format!(
-                                    "line {}: token_count cumulative totals went backwards; used current total as event usage",
-                                    line_index + 1
-                                ),
-                            );
-                            Some(total_usage.clone())
-                        })
-                    }
-                    None => Some(total_usage.clone()),
-                }
-            } else {
-                missing_usage_event_count += 1;
-                None
-            };
-
-            if let Some(event_usage) = event_usage {
-                aggregated_token_usage.add_assign(&event_usage);
-                has_aggregated_token_usage = true;
+            latest_total_token_usage = usage_tracker.latest_total.clone();
+            latest_last_token_usage = usage_tracker.latest_last.clone();
+            if let Some(event) = usage_event {
+                aggregated_token_usage.add_assign(&event.usage);
+                let context = CodexModelContext {
+                    is_fallback_model: event.model.is_none(),
+                    model: event.model.unwrap_or_else(|| "未知 / 无法归属".into()),
+                    reasoning_effort: event.reasoning_effort,
+                };
                 record_model_summary(
                     &mut model_summaries,
-                    &current_model_context,
-                    &event_usage,
+                    &context,
+                    &event.usage,
                     timestamp_ms,
                 );
-            }
-
-            if let Some(total_usage) = total_usage {
-                previous_total_token_usage = Some(total_usage);
             }
         }
     }
@@ -896,16 +864,17 @@ fn parse_rollout_file(
     });
 
     let token_aggregation = CodexTokenAggregation {
-        usage: has_aggregated_token_usage.then_some(aggregated_token_usage),
+        usage: Some(aggregated_token_usage),
         latest_total_usage: latest_total_token_usage.clone(),
         latest_last_usage: latest_last_token_usage.clone(),
         event_count: token_event_count,
-        last_usage_event_count,
-        derived_usage_event_count,
-        missing_usage_event_count,
+        last_usage_event_count: usage_tracker.last_usage_events,
+        derived_usage_event_count: usage_tracker.derived_usage_events,
+        missing_usage_event_count: usage_tracker.quality.missing_usage_events,
         first_event_at_ms: first_token_event_at_ms,
         latest_event_at_ms: latest_token_event_at_ms,
         model_context_window,
+        quality: usage_tracker.quality,
     };
     thread.token_usage = token_aggregation
         .usage
@@ -1030,45 +999,6 @@ fn parse_rollout_timeline_page(
         scanned_item_count: item_index,
         parse_warning_count,
         parse_warnings,
-    })
-}
-
-fn fallback_model_context(thread: &CodexThreadSummary) -> CodexModelContext {
-    let model = thread
-        .model
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or("未知模型")
-        .to_string();
-
-    CodexModelContext {
-        model,
-        reasoning_effort: thread.reasoning_effort.clone(),
-        is_fallback_model: thread.model.is_none(),
-    }
-}
-
-fn model_context_from_turn_payload(payload: &Value) -> Option<CodexModelContext> {
-    let model = first_string_value(&[
-        payload.get("model"),
-        payload
-            .get("collaboration_mode")
-            .and_then(|value| value.get("settings"))
-            .and_then(|value| value.get("model")),
-    ])?;
-    let reasoning_effort = first_string_value(&[
-        payload.get("effort"),
-        payload.get("reasoning_effort"),
-        payload
-            .get("collaboration_mode")
-            .and_then(|value| value.get("settings"))
-            .and_then(|value| value.get("reasoning_effort")),
-    ]);
-
-    Some(CodexModelContext {
-        model,
-        reasoning_effort,
-        is_fallback_model: false,
     })
 }
 
@@ -1277,7 +1207,7 @@ fn apply_thread_metadata(thread: &mut CodexThreadSummary, metadata: CodexThreadM
     }
 }
 
-fn token_usage_from_value(value: &Value) -> Option<CodexTokenUsage> {
+pub(crate) fn token_usage_from_value(value: &Value) -> Option<CodexTokenUsage> {
     let input_tokens = value.get("input_tokens")?.as_i64()?;
     let output_tokens = value.get("output_tokens")?.as_i64()?;
     Some(CodexTokenUsage {
@@ -1286,6 +1216,7 @@ fn token_usage_from_value(value: &Value) -> Option<CodexTokenUsage> {
             .get("cached_input_tokens")
             .and_then(Value::as_i64)
             .unwrap_or(0),
+        cache_write_input_tokens: value.get("cache_write_input_tokens").and_then(Value::as_i64).unwrap_or(0),
         output_tokens,
         reasoning_output_tokens: value
             .get("reasoning_output_tokens")
@@ -1299,17 +1230,19 @@ fn token_usage_from_value(value: &Value) -> Option<CodexTokenUsage> {
 }
 
 impl CodexTokenUsage {
-    fn add_assign(&mut self, usage: &CodexTokenUsage) {
+    pub(crate) fn add_assign(&mut self, usage: &CodexTokenUsage) {
         self.input_tokens += usage.input_tokens;
         self.cached_input_tokens += usage.cached_input_tokens;
+        self.cache_write_input_tokens += usage.cache_write_input_tokens;
         self.output_tokens += usage.output_tokens;
         self.reasoning_output_tokens += usage.reasoning_output_tokens;
         self.total_tokens += usage.total_tokens;
     }
 
-    fn checked_delta(&self, previous: &CodexTokenUsage) -> Option<CodexTokenUsage> {
+    pub(crate) fn checked_delta(&self, previous: &CodexTokenUsage) -> Option<CodexTokenUsage> {
         if self.input_tokens < previous.input_tokens
             || self.cached_input_tokens < previous.cached_input_tokens
+            || self.cache_write_input_tokens < previous.cache_write_input_tokens
             || self.output_tokens < previous.output_tokens
             || self.reasoning_output_tokens < previous.reasoning_output_tokens
             || self.total_tokens < previous.total_tokens
@@ -1320,6 +1253,7 @@ impl CodexTokenUsage {
         Some(CodexTokenUsage {
             input_tokens: self.input_tokens - previous.input_tokens,
             cached_input_tokens: self.cached_input_tokens - previous.cached_input_tokens,
+            cache_write_input_tokens: self.cache_write_input_tokens - previous.cache_write_input_tokens,
             output_tokens: self.output_tokens - previous.output_tokens,
             reasoning_output_tokens: self.reasoning_output_tokens
                 - previous.reasoning_output_tokens,
@@ -1459,6 +1393,7 @@ fn cache_entry_from_detail(
         modified_at_ms,
         input_tokens: usage.input_tokens,
         cached_input_tokens: usage.cached_input_tokens,
+        cache_write_input_tokens: usage.cache_write_input_tokens,
         output_tokens: usage.output_tokens,
         reasoning_output_tokens: usage.reasoning_output_tokens,
         total_tokens: usage.total_tokens,
@@ -1597,6 +1532,7 @@ mod tests {
         let previous = CodexTokenUsage {
             input_tokens: 100,
             cached_input_tokens: 20,
+            cache_write_input_tokens: 0,
             output_tokens: 10,
             reasoning_output_tokens: 4,
             total_tokens: 110,
@@ -1604,6 +1540,7 @@ mod tests {
         let current = CodexTokenUsage {
             input_tokens: 95,
             cached_input_tokens: 20,
+            cache_write_input_tokens: 0,
             output_tokens: 11,
             reasoning_output_tokens: 5,
             total_tokens: 106,
