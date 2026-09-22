@@ -1,13 +1,13 @@
 use rusqlite::Connection;
 
-pub const LATEST_SCHEMA_VERSION: u16 = 6;
+pub const LATEST_SCHEMA_VERSION: u16 = 7;
 
 struct Migration {
     version: u16,
     sql: &'static str,
 }
 
-const MIGRATIONS: [Migration; 6] = [
+const MIGRATIONS: [Migration; 7] = [
     Migration {
         version: 1,
         sql: r#"
@@ -227,6 +227,28 @@ CREATE INDEX IF NOT EXISTS idx_subscription_periods_effective_range
   ON subscription_periods (effective_period_start_at_ms, effective_period_end_at_ms);
 "#,
     },
+    Migration {
+        version: 7,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS snapshot_capability_provenance (
+  snapshot_id TEXT NOT NULL,
+  capability_key TEXT NOT NULL,
+  provider TEXT,
+  supplemental_providers_json TEXT NOT NULL DEFAULT '[]',
+  transport_source TEXT NOT NULL,
+  fallback_used INTEGER NOT NULL CHECK (fallback_used IN (0, 1)),
+  route_status TEXT NOT NULL,
+  adapter_version TEXT,
+  detail TEXT,
+  shadow_summary_json TEXT,
+  PRIMARY KEY (snapshot_id, capability_key),
+  FOREIGN KEY (snapshot_id) REFERENCES snapshots(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_snapshot_capability_provenance_capability
+  ON snapshot_capability_provenance (capability_key, snapshot_id);
+"#,
+    },
 ];
 
 pub fn migrate(connection: &Connection) -> Result<(), String> {
@@ -290,6 +312,7 @@ mod tests {
         assert!(table_exists(&connection, "collection_runs"));
         assert!(table_exists(&connection, "codex_thread_rollup_cache"));
         assert!(table_exists(&connection, "subscription_periods"));
+        assert!(table_exists(&connection, "snapshot_capability_provenance"));
     }
 
     #[test]
@@ -309,6 +332,7 @@ mod tests {
         assert!(table_exists(&connection, "collection_runs"));
         assert!(table_exists(&connection, "codex_thread_rollup_cache"));
         assert!(table_exists(&connection, "subscription_periods"));
+        assert!(table_exists(&connection, "snapshot_capability_provenance"));
     }
 
     #[test]
@@ -335,6 +359,39 @@ mod tests {
         assert!(table_exists(&connection, "snapshots"));
         assert!(table_exists(&connection, "codex_thread_rollup_cache"));
         assert!(table_exists(&connection, "subscription_periods"));
+        assert!(table_exists(&connection, "snapshot_capability_provenance"));
+    }
+
+    #[test]
+    fn v7_does_not_invent_provenance_for_existing_snapshots() {
+        let connection = Connection::open_in_memory().expect("in-memory database");
+        for migration in MIGRATIONS.iter().take(6) {
+            connection
+                .execute_batch(migration.sql)
+                .expect("pre-v7 migration");
+        }
+        connection
+            .execute(
+                r#"
+                INSERT INTO snapshots (
+                  id, collected_at_ms, account_id, credential_status, overall_status, created_at_ms
+                ) VALUES ('old-snapshot', 1, NULL, 'valid', 'success', 1)
+                "#,
+                [],
+            )
+            .expect("legacy snapshot");
+        set_user_version(&connection, 6).expect("set v6");
+
+        migrate(&connection).expect("migrate existing v6");
+
+        let provenance_count = connection
+            .query_row(
+                "SELECT COUNT(*) FROM snapshot_capability_provenance",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("provenance count");
+        assert_eq!(provenance_count, 0);
     }
 
     fn table_exists(connection: &Connection, table_name: &str) -> bool {

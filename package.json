@@ -15,7 +15,8 @@
     "smoke:start-minimized": "powershell -ExecutionPolicy Bypass -File scripts/smoke-start-minimized.ps1",
     "smoke:portable": "powershell -ExecutionPolicy Bypass -File scripts/smoke-tauri-portable.ps1",
     "check": "vue-tsc --noEmit && vite build",
-    "probe:endpoints": "node scripts/probe-codex-endpoints.mjs"
+    "probe:endpoints": "node scripts/probe-codex-endpoints.mjs",
+    "probe:app-server": "node scripts/probe-codex-app-server.mjs"
   },
   "dependencies": {
     "@tanstack/vue-query": "^5.101.2",

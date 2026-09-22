@@ -1,9 +1,9 @@
 use serde::Serialize;
 use serde_json::Value;
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 use crate::{
-    endpoints,
+    data_sources, endpoints,
     metrics::{self, MetricConfig},
     parsers::{self, ParsedEndpointData, ParserWarning},
     projector::{self, EndpointProjectionSource},
@@ -14,6 +14,8 @@ use crate::{
 #[serde(rename_all = "camelCase")]
 pub struct ReprojectSnapshotResult {
     pub snapshot_id: String,
+    pub projection_replaced: bool,
+    pub replacement_reason: Option<String>,
     pub endpoint_sample_count: usize,
     pub parsed_endpoint_count: usize,
     pub skipped_samples: Vec<SkippedSample>,
@@ -31,6 +33,7 @@ pub struct ReprojectBatchResult {
     pub requested_limit: u32,
     pub found_snapshot_count: usize,
     pub reprojected_snapshot_count: usize,
+    pub preserved_snapshot_count: usize,
     pub missing_snapshot_count: usize,
     pub skipped_sample_count: usize,
     pub results: Vec<ReprojectSnapshotResult>,
@@ -63,33 +66,60 @@ pub fn reproject_snapshot(
 
     let mut parsed_endpoints = Vec::new();
     let mut skipped_samples = Vec::new();
+    let mut blocking_reasons = BTreeSet::new();
     for sample in &detail.endpoint_samples {
+        if !sample.ok {
+            record_skipped_sample(
+                sample,
+                "The original endpoint request was not successful.",
+                &mut skipped_samples,
+                &mut blocking_reasons,
+            );
+            continue;
+        }
         let Some(endpoint) = endpoints::endpoint_by_key(&sample.endpoint_key) else {
-            skipped_samples.push(skipped_sample(
+            record_skipped_sample(
                 sample,
                 "No endpoint definition is registered.",
-            ));
+                &mut skipped_samples,
+                &mut blocking_reasons,
+            );
             continue;
         };
         let Some(raw_json) = sample.raw_json.as_deref() else {
-            skipped_samples.push(skipped_sample(
+            record_skipped_sample(
                 sample,
                 "Raw JSON is not available for this sample.",
-            ));
+                &mut skipped_samples,
+                &mut blocking_reasons,
+            );
             continue;
         };
         let raw_value = match serde_json::from_str::<Value>(raw_json) {
             Ok(value) => value,
             Err(error) => {
-                skipped_samples.push(skipped_sample(
+                record_skipped_sample(
                     sample,
                     format!("Failed to parse stored raw JSON: {error}"),
-                ));
+                    &mut skipped_samples,
+                    &mut blocking_reasons,
+                );
                 continue;
             }
         };
 
         let (parsed_response, parser_warnings) = parsers::parse_endpoint(endpoint, &raw_value);
+        if let Err(error) =
+            parsers::validate_endpoint_semantics(endpoint, &raw_value, parsed_response.as_ref())
+        {
+            record_skipped_sample(
+                sample,
+                format!("Stored response is semantically unusable: {error}"),
+                &mut skipped_samples,
+                &mut blocking_reasons,
+            );
+            continue;
+        }
         parsed_endpoints.push(ParsedEndpointReplay {
             endpoint_sample_id: sample.id.clone(),
             endpoint_key: sample.endpoint_key.clone(),
@@ -97,6 +127,64 @@ pub fn reproject_snapshot(
             parsed_response,
             parser_warnings,
         });
+    }
+
+    for provenance in &detail.capability_provenance {
+        if provenance.capability_key == data_sources::QUOTA_CAPABILITY_KEY
+            && provenance.provider.as_deref() == Some("app_server")
+        {
+            blocking_reasons.insert(
+                "The canonical App Server quota payload was intentionally not stored and cannot be replayed."
+                    .to_string(),
+            );
+        }
+        if provenance.capability_key == data_sources::WORKSPACE_DAILY_CAPABILITY_KEY
+            && provenance.transport_source == "cache"
+        {
+            blocking_reasons.insert(
+                "The workspace daily projection used cached data that is not part of this snapshot's replay inputs."
+                    .to_string(),
+            );
+        }
+    }
+
+    let has_usage_replay = parsed_endpoints.iter().any(|endpoint| {
+        endpoint.endpoint_key == endpoints::WHAM_USAGE.key
+            && matches!(
+                endpoint.parsed_response,
+                Some(ParsedEndpointData::WhamUsage { .. })
+            )
+    });
+    if !detail.usage_windows.is_empty() && !has_usage_replay {
+        blocking_reasons.insert(
+            "Existing quota windows have no complete replayable Backend quota sample.".to_string(),
+        );
+    }
+    let has_daily_replay = parsed_endpoints.iter().any(|endpoint| {
+        endpoint.endpoint_key == endpoints::DAILY_WORKSPACE_USAGE.key
+            && matches!(
+                endpoint.parsed_response,
+                Some(ParsedEndpointData::DailyWorkspaceUsage { .. })
+            )
+    });
+    if (!detail.daily_usage_rows.is_empty()
+        || !detail.daily_client_rows.is_empty()
+        || !detail.daily_model_rows.is_empty())
+        && !has_daily_replay
+    {
+        blocking_reasons.insert(
+            "Existing daily usage rows have no complete replayable daily workspace sample."
+                .to_string(),
+        );
+    }
+
+    if !blocking_reasons.is_empty() {
+        return Ok(Some(preserved_projection_result(
+            &detail,
+            parsed_endpoints.len(),
+            skipped_samples,
+            blocking_reasons,
+        )));
     }
 
     let usage = parsed_endpoints
@@ -129,6 +217,8 @@ pub fn reproject_snapshot(
 
     Ok(Some(ReprojectSnapshotResult {
         snapshot_id: snapshot_id.to_string(),
+        projection_replaced: true,
+        replacement_reason: None,
         endpoint_sample_count: detail.endpoint_samples.len(),
         parsed_endpoint_count: parsed_endpoints.len(),
         skipped_samples,
@@ -166,7 +256,14 @@ pub fn reproject_all_snapshots(
     Ok(ReprojectBatchResult {
         requested_limit: limit,
         found_snapshot_count: snapshots.len(),
-        reprojected_snapshot_count: results.len(),
+        reprojected_snapshot_count: results
+            .iter()
+            .filter(|result| result.projection_replaced)
+            .count(),
+        preserved_snapshot_count: results
+            .iter()
+            .filter(|result| !result.projection_replaced)
+            .count(),
         missing_snapshot_count,
         skipped_sample_count,
         results,
@@ -184,10 +281,54 @@ fn skipped_sample(
     }
 }
 
+fn record_skipped_sample(
+    sample: &storage::EndpointSampleRecord,
+    reason: impl Into<String>,
+    skipped_samples: &mut Vec<SkippedSample>,
+    blocking_reasons: &mut BTreeSet<String>,
+) {
+    let reason = reason.into();
+    if projection_relevant_endpoint(&sample.endpoint_key) {
+        blocking_reasons.insert(format!("{}: {reason}", sample.endpoint_key));
+    }
+    skipped_samples.push(skipped_sample(sample, reason));
+}
+
+fn projection_relevant_endpoint(endpoint_key: &str) -> bool {
+    endpoint_key == endpoints::WHAM_USAGE.key
+        || endpoint_key == endpoints::DAILY_WORKSPACE_USAGE.key
+        || endpoint_key == endpoints::APP_SERVER_RATE_LIMITS.key
+}
+
+fn preserved_projection_result(
+    detail: &storage::SnapshotDetail,
+    parsed_endpoint_count: usize,
+    skipped_samples: Vec<SkippedSample>,
+    blocking_reasons: BTreeSet<String>,
+) -> ReprojectSnapshotResult {
+    ReprojectSnapshotResult {
+        snapshot_id: detail.snapshot.id.clone(),
+        projection_replaced: false,
+        replacement_reason: Some(blocking_reasons.into_iter().collect::<Vec<_>>().join("; ")),
+        endpoint_sample_count: detail.endpoint_samples.len(),
+        parsed_endpoint_count,
+        skipped_samples,
+        parser_warning_count: detail.parser_warnings.len(),
+        usage_window_count: detail.usage_windows.len(),
+        daily_usage_row_count: detail.daily_usage_rows.len(),
+        daily_client_row_count: detail.daily_client_rows.len(),
+        daily_model_row_count: detail.daily_model_rows.len(),
+        derived_metric_snapshot_count: detail.derived_metric_snapshots.len(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::{NewEndpointSample, NewSnapshot, NewSnapshotProjection, NewUsageWindow};
+    use crate::storage::{
+        NewCapabilityProvenance, NewEndpointSample, NewSnapshot, NewSnapshotProjection,
+        NewUsageWindow,
+    };
     use std::{env, fs, path::PathBuf};
 
     #[test]
@@ -263,6 +404,8 @@ mod tests {
             .expect("reproject")
             .expect("snapshot exists");
 
+        assert!(result.projection_replaced);
+        assert!(result.replacement_reason.is_none());
         assert_eq!(result.parsed_endpoint_count, 2);
         assert_eq!(result.usage_window_count, 2);
         assert_eq!(result.daily_usage_row_count, 1);
@@ -279,6 +422,172 @@ mod tests {
             .usage_windows
             .iter()
             .any(|window| window.window_key == "stale"));
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn preserves_projection_when_original_sample_failed_even_with_valid_json() {
+        let db_path = temp_database_path("replay-failed-sample-preserve-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+        let snapshot = NewSnapshot {
+            id: "snapshot-failed-sample".to_string(),
+            collected_at_ms: 1_800_000_000_000,
+            account_id: None,
+            credential_status: "valid".to_string(),
+            overall_status: "partial_failure".to_string(),
+            created_at_ms: 1_800_000_000_000,
+        };
+        let sample = NewEndpointSample {
+            id: "sample-failed-usage".to_string(),
+            snapshot_id: snapshot.id.clone(),
+            endpoint_key: endpoints::WHAM_USAGE.key.to_string(),
+            method: "GET".to_string(),
+            url: endpoints::WHAM_USAGE.url.to_string(),
+            status_code: Some(500),
+            duration_ms: 10,
+            ok: false,
+            raw_json: Some(r#"{"rate_limit":{"primary_window":{"used_percent":25}}}"#.to_string()),
+            error: Some("HTTP 500".to_string()),
+            parser_name: endpoints::WHAM_USAGE.parser.name.to_string(),
+            parser_version: endpoints::WHAM_USAGE.parser.version,
+            schema_hash: None,
+            collected_at_ms: snapshot.collected_at_ms,
+        };
+        let projection = NewSnapshotProjection {
+            usage_windows: vec![NewUsageWindow {
+                snapshot_id: snapshot.id.clone(),
+                endpoint_sample_id: sample.id.clone(),
+                window_key: "primary".to_string(),
+                used_percent: Some(37.0),
+                limit_window_seconds: Some(18_000),
+                reset_at: None,
+                reset_at_ms: None,
+                reset_after_seconds: None,
+                parser_version: endpoints::WHAM_USAGE.parser.version,
+            }],
+            ..NewSnapshotProjection::default()
+        };
+        storage::write_snapshot(&db_path, &snapshot, &[sample], &projection)
+            .expect("write failed sample snapshot");
+
+        let result = reproject_snapshot(&db_path, &snapshot.id, &MetricConfig::default())
+            .expect("reproject")
+            .expect("snapshot exists");
+
+        assert!(!result.projection_replaced);
+        assert!(result
+            .replacement_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("not successful")));
+        let detail = storage::get_snapshot_detail(&db_path, &snapshot.id)
+            .expect("detail")
+            .expect("snapshot");
+        assert_eq!(detail.usage_windows[0].used_percent, Some(37.0));
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn preserves_app_server_projection_when_canonical_payload_is_not_replayable() {
+        let db_path = temp_database_path("replay-app-server-preserve-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+        let snapshot = NewSnapshot {
+            id: "snapshot-app-server-only".to_string(),
+            collected_at_ms: 1_800_000_000_000,
+            account_id: None,
+            credential_status: "valid".to_string(),
+            overall_status: "partial_failure".to_string(),
+            created_at_ms: 1_800_000_000_000,
+        };
+        let samples = vec![
+            NewEndpointSample {
+                id: "sample-app-server-quota".to_string(),
+                snapshot_id: snapshot.id.clone(),
+                endpoint_key: endpoints::APP_SERVER_RATE_LIMITS.key.to_string(),
+                method: "JSON-RPC".to_string(),
+                url: endpoints::APP_SERVER_RATE_LIMITS.url.to_string(),
+                status_code: None,
+                duration_ms: 10,
+                ok: true,
+                raw_json: None,
+                error: None,
+                parser_name: endpoints::APP_SERVER_RATE_LIMITS.parser.name.to_string(),
+                parser_version: endpoints::APP_SERVER_RATE_LIMITS.parser.version,
+                schema_hash: None,
+                collected_at_ms: snapshot.collected_at_ms,
+            },
+            NewEndpointSample {
+                id: "sample-backend-shadow".to_string(),
+                snapshot_id: snapshot.id.clone(),
+                endpoint_key: endpoints::WHAM_USAGE.key.to_string(),
+                method: "GET".to_string(),
+                url: endpoints::WHAM_USAGE.url.to_string(),
+                status_code: Some(200),
+                duration_ms: 10,
+                ok: true,
+                raw_json: Some(
+                    r#"{"rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":18000}}}"#
+                        .to_string(),
+                ),
+                error: None,
+                parser_name: endpoints::WHAM_USAGE.parser.name.to_string(),
+                parser_version: endpoints::WHAM_USAGE.parser.version,
+                schema_hash: None,
+                collected_at_ms: snapshot.collected_at_ms,
+            },
+        ];
+        let projection = NewSnapshotProjection {
+            usage_windows: vec![NewUsageWindow {
+                snapshot_id: snapshot.id.clone(),
+                endpoint_sample_id: samples[0].id.clone(),
+                window_key: "primary".to_string(),
+                used_percent: Some(37.0),
+                limit_window_seconds: Some(18_000),
+                reset_at: Some(1_800_000_000),
+                reset_at_ms: Some(1_800_000_000_000),
+                reset_after_seconds: Some(60),
+                parser_version: endpoints::APP_SERVER_RATE_LIMITS.parser.version,
+            }],
+            ..NewSnapshotProjection::default()
+        };
+        let provenance = vec![NewCapabilityProvenance {
+            snapshot_id: snapshot.id.clone(),
+            capability_key: data_sources::QUOTA_CAPABILITY_KEY.to_string(),
+            provider: Some("app_server".to_string()),
+            supplemental_providers_json: r#"["backend_api"]"#.to_string(),
+            transport_source: "live".to_string(),
+            fallback_used: false,
+            route_status: "success".to_string(),
+            adapter_version: Some("app_server_rate_limits_v1".to_string()),
+            detail: None,
+            shadow_summary_json: None,
+        }];
+        storage::write_snapshot_with_provenance(
+            &db_path,
+            &snapshot,
+            &samples,
+            &projection,
+            &provenance,
+        )
+        .expect("write app-server snapshot");
+
+        let result = reproject_snapshot(&db_path, &snapshot.id, &MetricConfig::default())
+            .expect("reproject")
+            .expect("snapshot exists");
+
+        assert!(!result.projection_replaced);
+        assert_eq!(result.parsed_endpoint_count, 1);
+        assert!(result
+            .replacement_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("App Server")));
+        assert_eq!(result.usage_window_count, 1);
+        let detail = storage::get_snapshot_detail(&db_path, &snapshot.id)
+            .expect("detail")
+            .expect("snapshot");
+        assert_eq!(detail.usage_windows.len(), 1);
+        assert_eq!(detail.usage_windows[0].used_percent, Some(37.0));
 
         let _ = fs::remove_file(db_path);
     }

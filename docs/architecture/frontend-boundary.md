@@ -92,12 +92,13 @@ library path.
 
 ## View Information Architecture
 
-The frontend has four top-level views registered by `VIEW_DEFINITIONS`:
+The frontend has five top-level views registered by `VIEW_DEFINITIONS`:
 
 ```text
 overview
 report
 history
+codexSessions
 settings
 ```
 
@@ -113,6 +114,10 @@ report row set plus `UsageTrends`.
 `history` is the cache inspection surface. It shows snapshot lists, collection
 run logs, endpoint raw samples, structured projections, parser warnings, and
 derived metric snapshots.
+
+`codexSessions` is the local Codex conversation surface. It reads local state and
+rollout JSONL to show session summaries, messages, tool/API calls, and timelines;
+it is independent of the removed app-server thread-index preview.
 
 `settings` is the local configuration and runtime inspection surface. It owns
 settings form rendering, scheduler status, notification status, storage

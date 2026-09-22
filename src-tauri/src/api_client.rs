@@ -4,7 +4,7 @@ use crate::{
     parsers::{self, ParsedEndpointData, ParserWarning},
 };
 use reqwest::StatusCode;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -62,24 +62,6 @@ pub(crate) struct UsageWindow {
     reset_at: Option<i64>,
     reset_at_ms: Option<i64>,
     limit_window_seconds: Option<i64>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CodexUsageResponse {
-    rate_limit: Option<CodexRateLimit>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CodexRateLimit {
-    primary_window: Option<CodexRateLimitWindow>,
-    secondary_window: Option<CodexRateLimitWindow>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CodexRateLimitWindow {
-    used_percent: Option<f64>,
-    limit_window_seconds: Option<i64>,
-    reset_at: Option<i64>,
 }
 
 pub(crate) struct QueryError {
@@ -201,22 +183,28 @@ pub(crate) async fn query_codex_usage(
         });
     }
 
-    let parsed: CodexUsageResponse =
-        serde_json::from_value(raw_response.clone()).map_err(|error| QueryError {
-            message: format!("Unexpected Codex usage response shape: {error}"),
+    let (parsed_response, _) = parsers::parse_endpoint(&WHAM_USAGE, &raw_response);
+    parsers::validate_endpoint_semantics(&WHAM_USAGE, &raw_response, parsed_response.as_ref())
+        .map_err(|error| QueryError {
+            message: endpoint_semantic_error(&WHAM_USAGE, &error),
             is_auth_error: false,
             raw_response: Some(raw_response.clone()),
         })?;
-
-    let mut windows = Vec::new();
-    if let Some(rate_limit) = parsed.rate_limit {
-        if let Some(window) = rate_limit.primary_window {
-            windows.push(build_usage_window("primary", window));
-        }
-        if let Some(window) = rate_limit.secondary_window {
-            windows.push(build_usage_window("secondary", window));
-        }
-    }
+    let Some(ParsedEndpointData::WhamUsage { windows, .. }) = parsed_response else {
+        return Err(QueryError {
+            message: endpoint_semantic_error(
+                &WHAM_USAGE,
+                &parsers::SemanticValidationError {
+                    error_key: "missing_parsed_usage".to_string(),
+                    message: "The quota response could not be parsed.".to_string(),
+                    json_path: Some("$.rate_limit".to_string()),
+                },
+            ),
+            is_auth_error: false,
+            raw_response: Some(raw_response),
+        });
+    };
+    let windows = windows.into_iter().map(build_usage_window).collect();
 
     Ok((windows, raw_response))
 }
@@ -299,10 +287,43 @@ pub(crate) async fn query_json_endpoint_with_url(
         }
     };
 
-    let (parsed_response, parser_warnings) = if status.is_success() {
+    endpoint_result_from_response(
+        endpoint,
+        request_url,
+        status,
+        crate::now_ms() - started_at,
+        raw_response,
+    )
+}
+
+fn endpoint_result_from_response(
+    endpoint: &EndpointDefinition,
+    request_url: &str,
+    status: StatusCode,
+    duration_ms: i64,
+    raw_response: Value,
+) -> EndpointResult {
+    let (mut parsed_response, parser_warnings) = if status.is_success() {
         parsers::parse_endpoint(endpoint, &raw_response)
     } else {
         (None, Vec::new())
+    };
+    let semantic_error = if status.is_success() {
+        parsers::validate_endpoint_semantics(endpoint, &raw_response, parsed_response.as_ref())
+            .err()
+    } else {
+        None
+    };
+    if semantic_error.is_some() {
+        parsed_response = None;
+    }
+    let ok = status.is_success() && semantic_error.is_none();
+    let error = if !status.is_success() {
+        Some(format!("HTTP {status}"))
+    } else {
+        semantic_error
+            .as_ref()
+            .map(|error| endpoint_semantic_error(endpoint, error))
     };
 
     EndpointResult {
@@ -312,31 +333,38 @@ pub(crate) async fn query_json_endpoint_with_url(
         parser_name: endpoint.parser.name.to_string(),
         parser_version: endpoint.parser.version,
         purpose: endpoint.purpose.to_string(),
-        ok: status.is_success(),
+        ok,
         status: Some(status.as_u16()),
-        duration_ms: crate::now_ms() - started_at,
+        duration_ms,
         raw_response: Some(raw_response),
         parsed_response,
         parser_warnings,
-        error: if status.is_success() {
-            None
-        } else {
-            Some(format!("HTTP {status}"))
-        },
+        error,
         source: EndpointResultSource::Live,
         cached_at_ms: None,
     }
 }
 
-fn build_usage_window(name: &str, window: CodexRateLimitWindow) -> UsageWindow {
+fn build_usage_window(window: parsers::ParsedUsageWindow) -> UsageWindow {
+    let name = window.window_key;
     UsageWindow {
-        name: name.to_string(),
-        label: usage_window_label(name, window.limit_window_seconds),
+        label: usage_window_label(&name, window.limit_window_seconds),
+        name,
         used_percent: window.used_percent,
-        reset_at_ms: epoch_to_ms(window.reset_at),
+        reset_at_ms: window.reset_at_ms,
         reset_at: window.reset_at,
         limit_window_seconds: window.limit_window_seconds,
     }
+}
+
+pub(crate) fn endpoint_semantic_error(
+    endpoint: &EndpointDefinition,
+    error: &parsers::SemanticValidationError,
+) -> String {
+    format!(
+        "Endpoint '{}' returned semantically unusable data: {}",
+        endpoint.key, error
+    )
 }
 
 fn usage_window_label(name: &str, seconds: Option<i64>) -> String {
@@ -349,27 +377,51 @@ fn usage_window_label(name: &str, seconds: Option<i64>) -> String {
     }
 }
 
-fn epoch_to_ms(value: Option<i64>) -> Option<i64> {
-    value.map(|epoch| {
-        if epoch > 0 && epoch < 10_000_000_000 {
-            epoch * 1000
-        } else {
-            epoch
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
-    fn converts_seconds_epoch_to_millis() {
-        assert_eq!(epoch_to_ms(Some(1_800_000_000)), Some(1_800_000_000_000));
-        assert_eq!(
-            epoch_to_ms(Some(1_800_000_000_000)),
-            Some(1_800_000_000_000)
+    fn semantic_failure_keeps_http_status_raw_json_and_warnings() {
+        let raw = json!({ "unexpected": true });
+
+        let result = endpoint_result_from_response(
+            &crate::endpoints::DAILY_WORKSPACE_USAGE,
+            crate::endpoints::DAILY_WORKSPACE_USAGE.url,
+            StatusCode::OK,
+            12,
+            raw.clone(),
         );
+
+        assert!(!result.ok);
+        assert_eq!(result.status, Some(200));
+        assert_eq!(result.duration_ms, 12);
+        assert_eq!(result.raw_response, Some(raw));
+        assert!(result.parsed_response.is_none());
+        assert_eq!(result.parser_warnings.len(), 1);
+        assert!(result
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("semantically unusable")));
+    }
+
+    #[test]
+    fn empty_daily_data_is_a_semantically_valid_success() {
+        let result = endpoint_result_from_response(
+            &crate::endpoints::DAILY_WORKSPACE_USAGE,
+            crate::endpoints::DAILY_WORKSPACE_USAGE.url,
+            StatusCode::OK,
+            8,
+            json!({ "data": [] }),
+        );
+
+        assert!(result.ok);
+        assert!(matches!(
+            result.parsed_response,
+            Some(ParsedEndpointData::DailyWorkspaceUsage { ref rows }) if rows.is_empty()
+        ));
+        assert!(result.error.is_none());
     }
 
     #[test]

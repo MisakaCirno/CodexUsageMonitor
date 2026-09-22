@@ -353,6 +353,10 @@
                 :state="state"
                 :storage-status="storageStatus"
                 :storage-error="storageError"
+                :data-source-diagnostics="dataSourceDiagnostics"
+                :data-source-error="dataSourceError"
+                :data-source-busy="dataSourceBusy"
+                @refresh="emit('refreshDataSources')"
               />
             </n-collapse-item>
             <n-collapse-item title="通知记录" name="notifications">
@@ -502,7 +506,7 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch, type PropType } from "vue";
 import { useRoute } from "vue-router";
-import { Bookmark, Copy, RotateCcw, Save } from "lucide-vue-next";
+import { Bookmark, Copy, RefreshCw, RotateCcw, Save } from "lucide-vue-next";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
@@ -523,7 +527,8 @@ import {
   NSlider,
   NSpace,
   NSwitch,
-  NTable
+  NTable,
+  NTag
 } from "naive-ui";
 import {
   formatBytes,
@@ -543,6 +548,12 @@ import subscriptionBookmarkletScript from "../../scripts/chatgpt-subscription-bo
 import subscriptionDialogScript from "../../scripts/chatgpt-subscription-dialog.js?raw";
 import type {
   AppSettings,
+  DataSourceCapability,
+  DataSourceDiagnostics,
+  DataSourceProviderKind,
+  DataSourceProviderRole,
+  DataSourceResolutionPolicy,
+  DataSourceRuntimeResolution,
   MiniQuotaWindow,
   MiniUsageSummary,
   NotificationStatus as NotificationStatusType,
@@ -557,6 +568,9 @@ const props = defineProps<{
   state: SettingsState | null;
   storageStatus: StorageMaintenanceStatus | null;
   storageError: string | null;
+  dataSourceDiagnostics: DataSourceDiagnostics | null;
+  dataSourceError: string | null;
+  dataSourceBusy: boolean;
   schedulerStatus: SchedulerStatusType | null;
   schedulerRunResult: SchedulerRunResult | null;
   notificationStatus: NotificationStatusType | null;
@@ -572,6 +586,7 @@ const emit = defineEmits<{
   startScheduler: [];
   stopScheduler: [];
   runScheduler: [];
+  refreshDataSources: [];
 }>();
 
 const route = useRoute();
@@ -959,9 +974,24 @@ const SettingsDiagnostics = defineComponent({
     storageError: {
       type: String as PropType<string | null>,
       default: null
+    },
+    dataSourceDiagnostics: {
+      type: Object as PropType<DataSourceDiagnostics | null>,
+      default: null
+    },
+    dataSourceError: {
+      type: String as PropType<string | null>,
+      default: null
+    },
+    dataSourceBusy: {
+      type: Boolean,
+      default: false
     }
   },
-  setup(componentProps) {
+  emits: {
+    refresh: () => true
+  },
+  setup(componentProps, { emit: componentEmit }) {
     return () => {
       const state = componentProps.state;
       if (!state) return h(NEmpty, { description: "设置详情未加载。" });
@@ -977,6 +1007,12 @@ const SettingsDiagnostics = defineComponent({
             infoRow("数据库路径", state.effectiveDatabasePath)
           ])
         ]),
+        renderDataSourceDiagnostics(
+          componentProps.dataSourceDiagnostics,
+          componentProps.dataSourceError,
+          componentProps.dataSourceBusy,
+          () => componentEmit("refresh")
+        ),
         storageStatus
           ? [
             h("section", { class: "advanced-section" }, [
@@ -1003,6 +1039,374 @@ const SettingsDiagnostics = defineComponent({
     };
   }
 });
+
+function renderDataSourceDiagnostics(
+  diagnostics: DataSourceDiagnostics | null,
+  error: string | null,
+  busy: boolean,
+  refresh: () => void
+) {
+  const heading = h("div", { class: "advanced-section-heading" }, [
+    h("h4", "数据源支持矩阵"),
+    h(
+      NButton,
+      {
+        size: "small",
+        secondary: true,
+        loading: busy,
+        onClick: refresh
+      },
+      {
+        icon: () => h(NIcon, null, { default: () => h(RefreshCw) }),
+        default: () => diagnostics ? "重新探测" : "探测数据源"
+      }
+    )
+  ]);
+
+  if (!diagnostics) {
+    return h("section", { class: "advanced-section" }, [
+      heading,
+      error
+        ? h(NAlert, { type: "error", showIcon: false }, () => error)
+        : h(NEmpty, {
+          description: "手动探测后显示自动路由规则与 App Server 运行状态。"
+        })
+    ]);
+  }
+
+  const appServer = diagnostics.appServer;
+  const health = appServer.health;
+  const latestResolutionByCapability = new Map(
+    diagnostics.latestResolutions.map((resolution) => [resolution.capabilityKey, resolution])
+  );
+  return h("section", { class: "advanced-section" }, [
+    heading,
+    h("div", { class: "advanced-info-grid" }, [
+      infoRow("自动路由", diagnostics.automaticRouting ? "已启用" : "未启用"),
+      infoRow("矩阵 Schema", String(diagnostics.schemaVersion)),
+      infoRow("最近探测", formatFullDateTime(diagnostics.generatedAtMs)),
+      infoRow("App Server", formatAppServerHealth(health.state), health.executable),
+      infoRow("连接时间", formatFullDateTime(health.connectedAtMs)),
+      infoRow(
+        "请求 / 重启",
+        `${formatNumber(health.requestCount)} / ${formatNumber(health.restartCount)}`
+      )
+    ]),
+    error ? h(NAlert, { type: "error", showIcon: false }, () => error) : null,
+    diagnostics.runtimeError
+      ? h(NAlert, { type: "warning", showIcon: false }, () => diagnostics.runtimeError)
+      : null,
+    health.lastError
+      ? h(NAlert, { type: "warning", showIcon: false }, () => health.lastError)
+      : null,
+    h("div", { class: "data-source-table-scroll" }, [
+      h(NTable, { size: "small", singleLine: false, class: "advanced-table data-source-table" }, () => [
+        h("thead", [
+          h("tr", [
+            h("th", "数据项"),
+            h("th", "支持路径"),
+            h("th", "路由规则"),
+            h("th", "最近实际来源"),
+            h("th", "语义边界")
+          ])
+        ]),
+        h(
+          "tbody",
+          diagnostics.capabilities.map((capability) =>
+            h("tr", { key: capability.key }, [
+              h("td", { class: "data-source-capability-cell" }, [
+                h("strong", formatCapabilityLabel(capability)),
+                h("code", capability.key)
+              ]),
+              h("td", renderProviderRoutes(capability)),
+              h("td", formatResolutionPolicy(capability.policy)),
+              h(
+                "td",
+                { class: "data-source-runtime-cell" },
+                renderRuntimeResolution(latestResolutionByCapability.get(capability.key) ?? null)
+              ),
+              h("td", { class: "data-source-contract-cell" }, formatCapabilityContract(capability))
+            ])
+          )
+        )
+      ])
+    ]),
+    h("div", { class: "advanced-section-heading advanced-section-heading--subtle" }, [
+      h("h4", "App Server 核心方法探测"),
+      h(
+        NTag,
+        {
+          size: "small",
+          bordered: false,
+          type: health.state === "ready" ? "success" : "warning"
+        },
+        { default: () => formatAppServerHealth(health.state) }
+      )
+    ]),
+    appServer.methods.length
+      ? h("div", { class: "data-source-table-scroll" }, [
+        h(NTable, { size: "small", singleLine: false, class: "advanced-table data-source-method-table" }, () => [
+          h("thead", [
+            h("tr", [h("th", "方法"), h("th", "状态"), h("th", "耗时"), h("th", "说明")])
+          ]),
+          h(
+            "tbody",
+            appServer.methods.map((method) =>
+              h("tr", { key: method.method }, [
+                h("td", [h("strong", formatAppServerMethod(method.method)), h("code", method.method)]),
+                h("td", [
+                  h(
+                    NTag,
+                    {
+                      size: "small",
+                      bordered: false,
+                      type: method.success ? "success" : "error"
+                    },
+                    { default: () => method.success ? "可用" : "不可用" }
+                  )
+                ]),
+                h("td", `${formatNumber(method.durationMs)} ms`),
+                h("td", method.error ?? "-")
+              ])
+            )
+          )
+        ])
+      ])
+      : h(NEmpty, { description: "没有方法探测结果。" }),
+    renderAppServerShapeSummary(diagnostics)
+  ]);
+}
+
+function renderRuntimeResolution(resolution: DataSourceRuntimeResolution | null) {
+  if (!resolution) {
+    return h(
+      NTag,
+      { size: "small", bordered: false, type: "default" },
+      { default: () => "尚无运行记录" }
+    );
+  }
+
+  const sourceSummary = resolution.provider
+    ? formatProvider(resolution.provider)
+    : "无可用来源";
+  const supplements = resolution.supplementalProviders.length
+    ? `补充：${resolution.supplementalProviders.map(formatProvider).join("、")}`
+    : null;
+  const shadow = resolution.shadow
+    ? formatShadowComparison(resolution)
+    : null;
+
+  return h("div", { class: "data-source-runtime-stack" }, [
+    h(
+      NTag,
+      {
+        size: "small",
+        bordered: false,
+        type: runtimeResolutionTagType(resolution)
+      },
+      {
+        default: () => resolution.fallbackUsed
+          ? `${sourceSummary} · 已回退`
+          : sourceSummary
+      }
+    ),
+    supplements ? h("span", supplements) : null,
+    h("span", `${formatTransportSource(resolution.transportSource)} · ${formatRouteStatus(resolution.status)}`),
+    shadow ? h("span", shadow) : null,
+    h("time", { datetime: new Date(resolution.collectedAtMs).toISOString() }, formatFullDateTime(resolution.collectedAtMs)),
+    resolution.detail ? h("em", resolution.detail) : null
+  ]);
+}
+
+function renderProviderRoutes(capability: DataSourceCapability) {
+  return h(
+    NSpace,
+    { size: 5, wrap: true },
+    {
+      default: () => capability.providers.map((route) =>
+        h(
+          NTag,
+          {
+            key: `${capability.key}:${route.provider}`,
+            size: "small",
+            bordered: false,
+            type: providerRoleTagType(route.role)
+          },
+          { default: () => `${formatProvider(route.provider)} · ${formatProviderRole(route.role)}` }
+        )
+      )
+    }
+  );
+}
+
+function renderAppServerShapeSummary(diagnostics: DataSourceDiagnostics) {
+  const report = diagnostics.appServer;
+  if (!report.account && !report.rateLimits && !report.usage) return null;
+
+  return h("section", { class: "advanced-section" }, [
+    h("h4", "已确认的数据形状"),
+    h("div", { class: "advanced-info-grid" }, [
+      infoRow("账户 / 计划", report.account
+        ? `${report.account.accountType ?? "-"} / ${report.account.planType ?? "-"}`
+        : "不可用"),
+      infoRow("额度桶 / 窗口", report.rateLimits
+        ? `${formatNumber(report.rateLimits.bucketCount)} / ${formatNumber(report.rateLimits.windowCount)}`
+        : "不可用"),
+      infoRow("重置额度", report.rateLimits?.resetCreditCount == null
+        ? "未知"
+        : formatNumber(report.rateLimits.resetCreditCount)),
+      infoRow("账户日桶", report.usage?.dailyBucketCount == null
+        ? "未知"
+        : `${formatNumber(report.usage.dailyBucketCount)} 天`)
+    ])
+  ]);
+}
+
+const capabilityCopy: Record<string, { label: string; contract: string }> = {
+  account_and_plan: {
+    label: "账户与套餐",
+    contract: "当前账号邮箱、认证提供方与套餐身份。"
+  },
+  quota_and_reset_credits: {
+    label: "额度窗口与重置额度",
+    contract: "当前计量窗口、重置时间与可用重置额度。"
+  },
+  account_token_activity: {
+    label: "账户 Token 活动",
+    contract: "账户级累计、峰值、连续使用与每日 Token 活动；不等同于工作区统计。"
+  },
+  workspace_daily_usage: {
+    label: "工作区每日用量",
+    contract: "按日期、客户端和模型聚合的工作区分析数据。"
+  },
+  supplementary_workspace_analytics: {
+    label: "工作区补充分析",
+    contract: "代码审查、插件、Skill、额度事件等 backend 专有分析。"
+  },
+  session_rollups_and_timeline: {
+    label: "会话汇总与时间线",
+    contract: "从本地 rollout JSONL 得出的单会话 Token 汇总与事件时间线。"
+  }
+};
+
+function formatCapabilityLabel(capability: DataSourceCapability): string {
+  return capabilityCopy[capability.key]?.label ?? capability.label;
+}
+
+function formatCapabilityContract(capability: DataSourceCapability): string {
+  return capabilityCopy[capability.key]?.contract ?? capability.semanticContract;
+}
+
+function formatProvider(provider: DataSourceProviderKind): string {
+  switch (provider) {
+    case "app_server":
+      return "Codex App Server";
+    case "backend_api":
+      return "Backend API";
+    case "local_codex_data":
+      return "本地 Codex 数据";
+  }
+}
+
+function formatProviderRole(role: DataSourceProviderRole): string {
+  switch (role) {
+    case "preferred":
+      return "首选";
+    case "fallback":
+      return "回退";
+    case "sole":
+      return "唯一来源";
+  }
+}
+
+function providerRoleTagType(role: DataSourceProviderRole): "success" | "warning" | "default" {
+  switch (role) {
+    case "preferred":
+      return "success";
+    case "fallback":
+      return "warning";
+    case "sole":
+      return "default";
+  }
+}
+
+function runtimeResolutionTagType(
+  resolution: DataSourceRuntimeResolution
+): "success" | "warning" | "error" | "default" {
+  if (resolution.status === "unavailable") return "error";
+  if (resolution.fallbackUsed || resolution.status === "partial") return "warning";
+  return resolution.provider ? "success" : "default";
+}
+
+function formatTransportSource(source: DataSourceRuntimeResolution["transportSource"]): string {
+  switch (source) {
+    case "live":
+      return "实时";
+    case "cache":
+      return "缓存";
+    case "empty":
+      return "无数据";
+  }
+}
+
+function formatRouteStatus(status: DataSourceRuntimeResolution["status"]): string {
+  switch (status) {
+    case "success":
+      return "完整";
+    case "partial":
+      return "部分可用";
+    case "unavailable":
+      return "不可用";
+  }
+}
+
+function formatShadowComparison(resolution: DataSourceRuntimeResolution): string {
+  const shadow = resolution.shadow;
+  if (!shadow) return "";
+  const provider = formatProvider(shadow.shadowProvider);
+  switch (shadow.status) {
+    case "match":
+      return `${provider} 对照：一致`;
+    case "mismatch":
+      return `${provider} 对照：${shadow.differingFields.length} 项差异`;
+    case "unavailable":
+      return resolution.fallbackUsed
+        ? `${provider}：不可用`
+        : `${provider} 对照：不可用`;
+    case "not_run":
+      return `${provider} 对照：未执行`;
+  }
+}
+
+function formatResolutionPolicy(policy: DataSourceResolutionPolicy): string {
+  return policy === "prefer_in_order" ? "按顺序自动选择" : "保留唯一来源";
+}
+
+function formatAppServerHealth(state: DataSourceDiagnostics["appServer"]["health"]["state"]): string {
+  switch (state) {
+    case "idle":
+      return "未启动";
+    case "starting":
+      return "启动中";
+    case "ready":
+      return "就绪";
+    case "unavailable":
+      return "不可用";
+  }
+}
+
+function formatAppServerMethod(method: string): string {
+  switch (method) {
+    case "account/read":
+      return "账户信息";
+    case "account/rateLimits/read":
+      return "额度与重置";
+    case "account/usage/read":
+      return "账户用量";
+    default:
+      return method;
+  }
+}
 
 function infoRow(label: string, value: string, detail?: string) {
   return h("div", { class: "advanced-info-row" }, [
@@ -1417,6 +1821,20 @@ function statusLine(label: string, value: string, detail: string) {
   margin: 0;
 }
 
+:deep(.advanced-section-heading) {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+:deep(.advanced-section-heading--subtle) {
+  border-top: 1px solid #e8edf3;
+  margin-top: 2px;
+  padding-top: 12px;
+}
+
 :deep(.advanced-info-list) {
   display: grid;
   gap: 2px;
@@ -1466,6 +1884,70 @@ function statusLine(label: string, value: string, detail: string) {
 
 :deep(.advanced-table) {
   max-width: 560px;
+}
+
+:deep(.data-source-table-scroll) {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+:deep(.data-source-table) {
+  max-width: none;
+  min-width: 1120px;
+}
+
+:deep(.data-source-method-table) {
+  max-width: none;
+  min-width: 640px;
+}
+
+:deep(.data-source-capability-cell) {
+  display: grid;
+  gap: 3px;
+  min-width: 150px;
+}
+
+:deep(.data-source-capability-cell strong) {
+  font-size: 0.84rem;
+}
+
+:deep(.data-source-capability-cell code),
+:deep(.data-source-method-table code) {
+  color: #697586;
+  display: block;
+  font-size: 0.72rem;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+:deep(.data-source-contract-cell) {
+  color: #526173;
+  font-size: 0.8rem;
+  min-width: 230px;
+}
+
+:deep(.data-source-runtime-cell) {
+  min-width: 190px;
+}
+
+:deep(.data-source-runtime-stack) {
+  align-items: start;
+  display: grid;
+  gap: 3px;
+}
+
+:deep(.data-source-runtime-stack > span),
+:deep(.data-source-runtime-stack > time),
+:deep(.data-source-runtime-stack > em) {
+  color: #697586;
+  font-size: 0.72rem;
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
+:deep(.data-source-runtime-stack > em) {
+  color: #526173;
+  max-width: 260px;
 }
 
 :deep(.advanced-table th) {

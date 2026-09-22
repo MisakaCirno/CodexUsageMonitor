@@ -25,6 +25,7 @@ mindmap
       Credential Provider
       Endpoint Registry
       API Client
+      Data Sources And Automatic Routing
       Collection Plan
       History Sync
     Data Processing
@@ -76,6 +77,7 @@ mindmap
   - [Credential Provider](./credential-provider.md)
   - [Endpoint Registry](./endpoint-registry.md)
   - [API Client](./api-client.md)
+  - [Data Sources And Automatic Routing](./data-sources.md)
   - [Collection Plan](./collection-plan.md)
   - [History Sync](./history-sync.md)
 - Data Processing

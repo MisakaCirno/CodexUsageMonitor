@@ -11,7 +11,7 @@ export const routes: RouteRecordRaw[] = [
     component: () => import("../views/OverviewView.vue"),
     meta: {
       label: "用量概览",
-      description: "当前额度、近期消耗、接口状态"
+      description: "当前账号、额度与 Token 活动"
     }
   },
   {

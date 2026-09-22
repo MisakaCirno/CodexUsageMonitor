@@ -42,9 +42,18 @@ v2 -> v3
 v3 -> v4
   compatibility marker for pre-release databases that were already stamped v4
   no runtime table changes
+
+v4 -> v5
+  codex_thread_rollup_cache
+
+v5 -> v6
+  subscription_periods
+
+v6 -> v7
+  snapshot_capability_provenance
 ```
 
-The current latest schema version is `4`.
+The current latest schema version is `7`.
 
 ## Runtime Rule
 

@@ -2,6 +2,10 @@
 
 Review date: 2026-06-17
 
+Last reconciled with the implementation: 2026-08-30. This file preserves the
+original review findings; current product behavior is described by the README
+and architecture documents.
+
 ## MVP Target
 
 Codex Usage Monitor should be a long-running Windows tray utility that reads
@@ -39,22 +43,22 @@ care about.
 | Portable app QA | Automated smoke ready | `smoke:portable` verifies portable settings, startup hiding, close-to-tray, and single instance behavior. |
 | Documentation entry point | Ready | README now describes the current MVP state and links architecture and review docs. |
 
-## Release Blockers
+## Historical Release Blockers And Disposition
 
-1. First-run and error states are too bare for a normal user.
+1. **Resolved — first-run and error states.**
 
    Missing auth, unsupported auth mode, expired OAuth, API failure, and database
    write failure are represented technically, but the UI should clearly say what
    happened and what the user can do next.
 
-2. The dashboard is not yet shaped like the product.
+2. **Resolved — dashboard product hierarchy.**
 
    The backend already separates API-direct values, visualized values, derived
    local metrics, and estimates. The first screen should make that separation
    obvious while prioritizing current quota, recent token totals, remaining
    estimate, and API-equivalent cost.
 
-3. Portable package behavior needs one manual extraction pass.
+3. **Still a release-verification step — portable manual extraction.**
 
    Automated smoke covers the copied release executable, portable settings,
    hidden startup, close-to-tray, and single instance behavior. MVP readiness
@@ -62,16 +66,16 @@ care about.
    launch, tray behavior, settings path, database path, report export path, and
    moving the folder.
 
-4. README is stale.
+4. **Resolved — README alignment.**
 
-   It still frames the app as Stage 1 and omits most current modules. This is
-   not a runtime blocker, but it is a handoff and release blocker.
+   README now covers the current dashboard, automatic app-server/Backend routing,
+   local history, diagnostics, and portable commands.
 
 ## Important Non-Blockers
 
-- Additional researched endpoints are not required for the current MVP. The two
-  core endpoints are enough for quota, token trends, client/model breakdowns,
-  remaining estimates, and cost estimates.
+- Migrating every researched capability into the production dashboard is not
+  required for the MVP. Quota uses app-server with Backend fallback, while
+  workspace daily analytics remains a distinct Backend capability.
 - A polished UI skin is not required before the dashboard information hierarchy
   is corrected.
 - Export, printable reports, backup, and replay maintenance UI can follow the
@@ -79,15 +83,15 @@ care about.
 - Deep pricing customization can stay basic as long as the default profile is
   visible and editable.
 
-## Recommended Next Steps
+## Historical Recommended Next Steps
 
-1. Documentation alignment
+1. **Completed — documentation alignment**
 
    Update README from early prototype status to current MVP architecture and
    commands. Also remove stale Future Work entries from module docs where the
    work is already implemented.
 
-2. First-run and error UX
+2. **Completed for MVP — first-run and error UX**
 
    Add clear empty/error panels for:
 
@@ -97,7 +101,7 @@ care about.
    - no snapshots yet
    - database path/write failure
 
-3. Dashboard MVP pass
+3. **Completed for MVP — dashboard hierarchy**
 
    Rebuild the overview hierarchy around:
 

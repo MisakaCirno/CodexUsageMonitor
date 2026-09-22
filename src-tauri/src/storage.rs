@@ -16,7 +16,7 @@ pub const DEFAULT_DATABASE_FILE_NAME: &str = "codex-usage-monitor.sqlite3";
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 
-const PLANNED_TABLES: [&str; 11] = [
+const PLANNED_TABLES: [&str; 12] = [
     "snapshots",
     "endpoint_samples",
     "collection_runs",
@@ -28,6 +28,7 @@ const PLANNED_TABLES: [&str; 11] = [
     "derived_metric_snapshots",
     "codex_thread_rollup_cache",
     "subscription_periods",
+    "snapshot_capability_provenance",
 ];
 
 #[derive(Debug, Serialize)]
@@ -95,6 +96,20 @@ pub struct NewEndpointSample {
     pub parser_version: u16,
     pub schema_hash: Option<String>,
     pub collected_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewCapabilityProvenance {
+    pub snapshot_id: String,
+    pub capability_key: String,
+    pub provider: Option<String>,
+    pub supplemental_providers_json: String,
+    pub transport_source: String,
+    pub fallback_used: bool,
+    pub route_status: String,
+    pub adapter_version: Option<String>,
+    pub detail: Option<String>,
+    pub shadow_summary_json: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -405,6 +420,22 @@ pub struct DerivedMetricSnapshotRecord {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CapabilityProvenanceRecord {
+    pub snapshot_id: String,
+    pub collected_at_ms: i64,
+    pub capability_key: String,
+    pub provider: Option<String>,
+    pub supplemental_providers_json: String,
+    pub transport_source: String,
+    pub fallback_used: bool,
+    pub route_status: String,
+    pub adapter_version: Option<String>,
+    pub detail: Option<String>,
+    pub shadow_summary_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SnapshotDetail {
     pub snapshot: SnapshotSummary,
     pub endpoint_samples: Vec<EndpointSampleRecord>,
@@ -414,6 +445,7 @@ pub struct SnapshotDetail {
     pub daily_model_rows: Vec<DailyModelRowRecord>,
     pub parser_warnings: Vec<ParserWarningRecord>,
     pub derived_metric_snapshots: Vec<DerivedMetricSnapshotRecord>,
+    pub capability_provenance: Vec<CapabilityProvenanceRecord>,
 }
 
 #[derive(Debug, Clone)]
@@ -863,11 +895,22 @@ fn subscription_period_select_sql() -> &'static str {
     "#
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn write_snapshot(
     db_path: &Path,
     snapshot: &NewSnapshot,
     endpoint_samples: &[NewEndpointSample],
     projection: &NewSnapshotProjection,
+) -> Result<StoredSnapshotInfo, String> {
+    write_snapshot_with_provenance(db_path, snapshot, endpoint_samples, projection, &[])
+}
+
+pub fn write_snapshot_with_provenance(
+    db_path: &Path,
+    snapshot: &NewSnapshot,
+    endpoint_samples: &[NewEndpointSample],
+    projection: &NewSnapshotProjection,
+    capability_provenance: &[NewCapabilityProvenance],
 ) -> Result<StoredSnapshotInfo, String> {
     let mut connection = open_database(db_path)?;
     initialize_schema(&connection)?;
@@ -940,6 +983,44 @@ pub fn write_snapshot(
                 format!(
                     "Failed to insert endpoint sample '{}': {error}",
                     sample.endpoint_key
+                )
+            })?;
+    }
+
+    for provenance in capability_provenance {
+        transaction
+            .execute(
+                r#"
+                INSERT INTO snapshot_capability_provenance (
+                  snapshot_id,
+                  capability_key,
+                  provider,
+                  supplemental_providers_json,
+                  transport_source,
+                  fallback_used,
+                  route_status,
+                  adapter_version,
+                  detail,
+                  shadow_summary_json
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "#,
+                params![
+                    &provenance.snapshot_id,
+                    &provenance.capability_key,
+                    &provenance.provider,
+                    &provenance.supplemental_providers_json,
+                    &provenance.transport_source,
+                    provenance.fallback_used,
+                    &provenance.route_status,
+                    &provenance.adapter_version,
+                    &provenance.detail,
+                    &provenance.shadow_summary_json
+                ],
+            )
+            .map_err(|error| {
+                format!(
+                    "Failed to insert capability provenance '{}': {error}",
+                    provenance.capability_key
                 )
             })?;
     }
@@ -1646,10 +1727,11 @@ pub fn list_endpoint_samples(
     collect_rows(rows, "endpoint sample list")
 }
 
-pub fn latest_endpoint_sample_for_url(
+pub fn latest_endpoint_sample_for_url_and_account(
     db_path: &Path,
     endpoint_key: &str,
     url: &str,
+    account_id: &str,
 ) -> Result<Option<EndpointSampleRecord>, String> {
     let connection = open_database(db_path)?;
     initialize_schema(&connection)?;
@@ -1658,32 +1740,74 @@ pub fn latest_endpoint_sample_for_url(
         .query_row(
             r#"
             SELECT
-              id,
-              snapshot_id,
-              endpoint_key,
-              method,
-              url,
-              status_code,
-              duration_ms,
-              ok,
-              raw_json,
-              error,
-              parser_name,
-              parser_version,
-              schema_hash,
-              collected_at_ms
-            FROM endpoint_samples
-            WHERE endpoint_key = ?1
-              AND url = ?2
-              AND ok = 1
-            ORDER BY collected_at_ms DESC, id DESC
+              e.id,
+              e.snapshot_id,
+              e.endpoint_key,
+              e.method,
+              e.url,
+              e.status_code,
+              e.duration_ms,
+              e.ok,
+              e.raw_json,
+              e.error,
+              e.parser_name,
+              e.parser_version,
+              e.schema_hash,
+              e.collected_at_ms
+            FROM endpoint_samples e
+            JOIN snapshots s ON s.id = e.snapshot_id
+            WHERE e.endpoint_key = ?1
+              AND e.url = ?2
+              AND s.account_id = ?3
+              AND e.ok = 1
+            ORDER BY e.collected_at_ms DESC, e.id DESC
             LIMIT 1
             "#,
-            params![endpoint_key, url],
+            params![endpoint_key, url, account_id],
             endpoint_sample_from_row,
         )
         .optional()
         .map_err(|error| format!("Failed to query latest endpoint sample: {error}"))
+}
+
+pub fn latest_capability_provenance(
+    db_path: &Path,
+) -> Result<Vec<CapabilityProvenanceRecord>, String> {
+    let connection = open_database(db_path)?;
+    initialize_schema(&connection)?;
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT
+              p.snapshot_id,
+              s.collected_at_ms,
+              p.capability_key,
+              p.provider,
+              p.supplemental_providers_json,
+              p.transport_source,
+              p.fallback_used,
+              p.route_status,
+              p.adapter_version,
+              p.detail,
+              p.shadow_summary_json
+            FROM snapshot_capability_provenance p
+            JOIN snapshots s ON s.id = p.snapshot_id
+            ORDER BY s.collected_at_ms DESC, p.snapshot_id DESC, p.capability_key ASC
+            "#,
+        )
+        .map_err(|error| {
+            format!("Failed to prepare latest capability provenance query: {error}")
+        })?;
+    let rows = statement
+        .query_map([], capability_provenance_from_row)
+        .map_err(|error| format!("Failed to query latest capability provenance: {error}"))?;
+    let ordered = collect_rows(rows, "latest capability provenance")?;
+    let mut seen = std::collections::BTreeSet::new();
+
+    Ok(ordered
+        .into_iter()
+        .filter(|record| seen.insert(record.capability_key.clone()))
+        .collect())
 }
 
 pub fn get_snapshot_detail(
@@ -1728,6 +1852,7 @@ pub fn get_snapshot_detail(
         daily_model_rows: query_daily_model_rows(&connection, snapshot_id)?,
         parser_warnings: query_parser_warnings(&connection, snapshot_id)?,
         derived_metric_snapshots: query_derived_metric_snapshots(&connection, snapshot_id)?,
+        capability_provenance: query_capability_provenance(&connection, snapshot_id)?,
     }))
 }
 
@@ -2241,6 +2366,39 @@ fn query_endpoint_samples(
     collect_rows(rows, "endpoint samples")
 }
 
+fn query_capability_provenance(
+    connection: &Connection,
+    snapshot_id: &str,
+) -> Result<Vec<CapabilityProvenanceRecord>, String> {
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT
+              p.snapshot_id,
+              s.collected_at_ms,
+              p.capability_key,
+              p.provider,
+              p.supplemental_providers_json,
+              p.transport_source,
+              p.fallback_used,
+              p.route_status,
+              p.adapter_version,
+              p.detail,
+              p.shadow_summary_json
+            FROM snapshot_capability_provenance p
+            JOIN snapshots s ON s.id = p.snapshot_id
+            WHERE p.snapshot_id = ?1
+            ORDER BY p.capability_key ASC
+            "#,
+        )
+        .map_err(|error| format!("Failed to prepare capability provenance query: {error}"))?;
+    let rows = statement
+        .query_map(params![snapshot_id], capability_provenance_from_row)
+        .map_err(|error| format!("Failed to query capability provenance: {error}"))?;
+
+    collect_rows(rows, "capability provenance")
+}
+
 fn query_usage_windows(
     connection: &Connection,
     snapshot_id: &str,
@@ -2541,6 +2699,22 @@ fn endpoint_sample_from_row(row: &Row<'_>) -> rusqlite::Result<EndpointSampleRec
     })
 }
 
+fn capability_provenance_from_row(row: &Row<'_>) -> rusqlite::Result<CapabilityProvenanceRecord> {
+    Ok(CapabilityProvenanceRecord {
+        snapshot_id: row.get(0)?,
+        collected_at_ms: row.get(1)?,
+        capability_key: row.get(2)?,
+        provider: row.get(3)?,
+        supplemental_providers_json: row.get(4)?,
+        transport_source: row.get(5)?,
+        fallback_used: row.get(6)?,
+        route_status: row.get(7)?,
+        adapter_version: row.get(8)?,
+        detail: row.get(9)?,
+        shadow_summary_json: row.get(10)?,
+    })
+}
+
 fn usage_window_from_row(row: &Row<'_>) -> rusqlite::Result<UsageWindowRecord> {
     Ok(UsageWindowRecord {
         snapshot_id: row.get(0)?,
@@ -2768,7 +2942,7 @@ mod tests {
     fn foundation_status_tracks_raw_response_storage_tables() {
         let status = foundation_status();
 
-        assert_eq!(status.schema_version, 6);
+        assert_eq!(status.schema_version, 7);
         assert_eq!(status.raw_response_format_version, 1);
         assert!(status.planned_tables.contains(&"snapshots"));
         assert!(status.planned_tables.contains(&"endpoint_samples"));
@@ -2776,6 +2950,9 @@ mod tests {
         assert!(status.planned_tables.contains(&"parser_warnings"));
         assert!(status.planned_tables.contains(&"codex_thread_rollup_cache"));
         assert!(status.planned_tables.contains(&"subscription_periods"));
+        assert!(status
+            .planned_tables
+            .contains(&"snapshot_capability_provenance"));
     }
 
     #[test]
@@ -3162,8 +3339,25 @@ mod tests {
             }],
         };
 
+        let provenance = vec![NewCapabilityProvenance {
+            snapshot_id: snapshot.id.clone(),
+            capability_key: "quota_and_reset_credits".to_string(),
+            provider: Some("app_server".to_string()),
+            supplemental_providers_json: r#"["backend_api"]"#.to_string(),
+            transport_source: "live".to_string(),
+            fallback_used: false,
+            route_status: "success".to_string(),
+            adapter_version: Some("app_server_rate_limits_v1".to_string()),
+            detail: Some("app-server supplied the canonical quota view".to_string()),
+            shadow_summary_json: Some(
+                r#"{"status":"match","primaryProvider":"app_server","shadowProvider":"backend_api","differingFields":[],"summary":"matched"}"#
+                    .to_string(),
+            ),
+        }];
+
         let stored =
-            write_snapshot(&db_path, &snapshot, &samples, &projection).expect("write snapshot");
+            write_snapshot_with_provenance(&db_path, &snapshot, &samples, &projection, &provenance)
+                .expect("write snapshot");
         assert_eq!(stored.endpoint_sample_count, 1);
 
         let summaries = list_snapshots(&db_path, 20).expect("list snapshots");
@@ -3194,6 +3388,16 @@ mod tests {
             detail.derived_metric_snapshots[0].metric_key,
             "recent_totals"
         );
+        assert_eq!(detail.capability_provenance.len(), 1);
+        assert_eq!(
+            detail.capability_provenance[0].provider.as_deref(),
+            Some("app_server")
+        );
+        assert_eq!(detail.capability_provenance[0].transport_source, "live");
+
+        let latest = latest_capability_provenance(&db_path).expect("latest provenance");
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].snapshot_id, "snapshot-test");
 
         let connection = Connection::open(&db_path).expect("open written database");
         assert_eq!(table_count(&connection, "usage_windows"), 1);
@@ -3202,6 +3406,10 @@ mod tests {
         assert_eq!(table_count(&connection, "daily_model_rows"), 1);
         assert_eq!(table_count(&connection, "parser_warnings"), 1);
         assert_eq!(table_count(&connection, "derived_metric_snapshots"), 1);
+        assert_eq!(
+            table_count(&connection, "snapshot_capability_provenance"),
+            1
+        );
         drop(connection);
 
         replace_snapshot_projection(
@@ -3230,6 +3438,139 @@ mod tests {
         assert_eq!(detail.usage_windows[0].window_key, "secondary");
         assert!(detail.daily_usage_rows.is_empty());
         assert!(detail.parser_warnings.is_empty());
+        assert_eq!(detail.capability_provenance.len(), 1);
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn endpoint_cache_lookup_is_scoped_to_the_requested_account() {
+        let db_path = temp_database_path("account-scoped-endpoint-cache-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+        let url = "https://example.test/daily?start_date=2026-06-01";
+
+        for (snapshot_id, sample_id, account_id, collected_at_ms) in [
+            (
+                "snapshot-account-a",
+                "sample-account-a",
+                "account-a",
+                1_800_000_000_000,
+            ),
+            (
+                "snapshot-account-b",
+                "sample-account-b",
+                "account-b",
+                1_800_000_100_000,
+            ),
+        ] {
+            let snapshot = NewSnapshot {
+                id: snapshot_id.to_string(),
+                collected_at_ms,
+                account_id: Some(account_id.to_string()),
+                credential_status: "valid".to_string(),
+                overall_status: "success".to_string(),
+                created_at_ms: collected_at_ms,
+            };
+            let sample = NewEndpointSample {
+                id: sample_id.to_string(),
+                snapshot_id: snapshot.id.clone(),
+                endpoint_key: "daily_workspace_usage".to_string(),
+                method: "GET".to_string(),
+                url: url.to_string(),
+                status_code: Some(200),
+                duration_ms: 10,
+                ok: true,
+                raw_json: Some(r#"{"data":[]}"#.to_string()),
+                error: None,
+                parser_name: "daily_workspace_usage".to_string(),
+                parser_version: 1,
+                schema_hash: None,
+                collected_at_ms,
+            };
+            write_snapshot(
+                &db_path,
+                &snapshot,
+                &[sample],
+                &NewSnapshotProjection::default(),
+            )
+            .expect("write account-scoped cache fixture");
+        }
+
+        let account_a = latest_endpoint_sample_for_url_and_account(
+            &db_path,
+            "daily_workspace_usage",
+            url,
+            "account-a",
+        )
+        .expect("query account A")
+        .expect("account A sample");
+        let account_b = latest_endpoint_sample_for_url_and_account(
+            &db_path,
+            "daily_workspace_usage",
+            url,
+            "account-b",
+        )
+        .expect("query account B")
+        .expect("account B sample");
+        let missing = latest_endpoint_sample_for_url_and_account(
+            &db_path,
+            "daily_workspace_usage",
+            url,
+            "account-c",
+        )
+        .expect("query missing account");
+
+        assert_eq!(account_a.id, "sample-account-a");
+        assert_eq!(account_b.id, "sample-account-b");
+        assert!(missing.is_none());
+
+        let _ = fs::remove_file(db_path);
+    }
+
+    #[test]
+    fn latest_capability_provenance_returns_newest_record_per_capability() {
+        let db_path = temp_database_path("latest-provenance-test.sqlite3");
+        let _ = fs::remove_file(&db_path);
+
+        for (snapshot_id, collected_at_ms, provider) in [
+            ("snapshot-provenance-old", 1_800_000_000_000, "backend_api"),
+            ("snapshot-provenance-new", 1_800_000_100_000, "app_server"),
+        ] {
+            let snapshot = NewSnapshot {
+                id: snapshot_id.to_string(),
+                collected_at_ms,
+                account_id: None,
+                credential_status: "valid".to_string(),
+                overall_status: "success".to_string(),
+                created_at_ms: collected_at_ms,
+            };
+            let provenance = vec![NewCapabilityProvenance {
+                snapshot_id: snapshot.id.clone(),
+                capability_key: "quota_and_reset_credits".to_string(),
+                provider: Some(provider.to_string()),
+                supplemental_providers_json: "[]".to_string(),
+                transport_source: "live".to_string(),
+                fallback_used: provider == "backend_api",
+                route_status: "success".to_string(),
+                adapter_version: None,
+                detail: None,
+                shadow_summary_json: None,
+            }];
+            write_snapshot_with_provenance(
+                &db_path,
+                &snapshot,
+                &[],
+                &NewSnapshotProjection::default(),
+                &provenance,
+            )
+            .expect("write provenance snapshot");
+        }
+
+        let latest = latest_capability_provenance(&db_path).expect("latest provenance");
+
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].snapshot_id, "snapshot-provenance-new");
+        assert_eq!(latest[0].provider.as_deref(), Some("app_server"));
 
         let _ = fs::remove_file(db_path);
     }
@@ -3483,6 +3824,28 @@ mod tests {
             vec![("2026-06-16", 200, 2, "codex", "gpt-a")],
             vec![("primary", 40.0)],
         );
+        {
+            let connection = open_database(&db_path).expect("open provenance fixture database");
+            initialize_schema(&connection).expect("schema");
+            for snapshot_id in ["snapshot-old", "snapshot-new"] {
+                connection
+                    .execute(
+                        r#"
+                        INSERT INTO snapshot_capability_provenance (
+                          snapshot_id,
+                          capability_key,
+                          provider,
+                          supplemental_providers_json,
+                          transport_source,
+                          fallback_used,
+                          route_status
+                        ) VALUES (?1, 'quota_and_reset_credits', 'backend_api', '[]', 'live', 1, 'success')
+                        "#,
+                        params![snapshot_id],
+                    )
+                    .expect("insert provenance fixture");
+            }
+        }
         start_collection_run(
             &db_path,
             &NewCollectionRun {
@@ -3545,6 +3908,18 @@ mod tests {
         assert_eq!(table_count(&connection, "daily_usage_rows"), 1);
         assert_eq!(table_count(&connection, "usage_windows"), 1);
         assert_eq!(table_count(&connection, "collection_runs"), 1);
+        assert_eq!(
+            table_count(&connection, "snapshot_capability_provenance"),
+            1
+        );
+        let remaining_provenance_snapshot = connection
+            .query_row(
+                "SELECT snapshot_id FROM snapshot_capability_provenance",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .expect("remaining provenance snapshot");
+        assert_eq!(remaining_provenance_snapshot, "snapshot-new");
 
         let _ = fs::remove_file(db_path);
     }

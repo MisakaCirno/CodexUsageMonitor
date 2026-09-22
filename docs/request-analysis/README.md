@@ -24,18 +24,46 @@ Run:
 
 ```bash
 npm run probe:endpoints
+npm run probe:app-server
 ```
 
-The probe reads `%USERPROFILE%\.codex\auth.json`, uses ChatGPT OAuth, and writes
-shape-only results to:
+The endpoint probe reads `%USERPROFILE%\.codex\auth.json` and uses ChatGPT OAuth.
+The app-server probe starts the installed `codex app-server`, completes its
+stdio initialization handshake, and checks the documented account, quota,
+usage, and model methods. Both write shape-only results to:
 
 ```text
 docs/request-analysis/probe-results/
 ```
 
-The output includes status code, body size, content type, JSON top-level keys,
-and a type-only JSON shape. It intentionally does not write full raw responses,
-tokens, account ids, user ids, or emails.
+The probes include request status, timing, JSON top-level keys, and type-only
+JSON shapes. The app-server probe intentionally does not write full raw
+responses, JSONL lines, tokens, account ids, user ids, emails, thread ids,
+titles, prompts, tool arguments, working directories, or file contents. Its
+stderr is drained but only the byte count is recorded.
+
+### App-server live result
+
+Probe run: 2026-09-22 with `codex-cli 0.155.0-alpha.9.2`. The stdio handshake
+and the Rust typed adapter were both exercised against the installed binary.
+
+| Method | Runtime result | Shape comparison |
+| --- | --- | --- |
+| `initialize` | Success | Documented fields plus `codexHome` |
+| `account/read` | Success | Documented account/auth fields plus version-specific `workspaceRouting` |
+| `account/rateLimits/read` | Success | Single- and multi-bucket views, reset credits, and additional version-specific top-level fields |
+| `account/usage/read` | Success | Matches summary/daily buckets; runtime also returned nullable `threadUsage` |
+| `model/list` | Success | Documented model fields plus additional version-specific capability fields |
+
+This confirms that generated schemas and narrow, unknown-field-tolerant DTOs
+must remain version-aware. A method appearing in documentation is not treated
+as available until its runtime probe succeeds.
+
+Thread-index and workspace-message probes have been removed because the product
+does not consume either dataset. `model/list` remains a developer-only shape
+probe and is not exposed as a product capability or through a raw response page.
+The product UI uses typed `account/read`, `account/usage/read`, and quota adapters
+instead.
 
 ## Confirmed Endpoints
 
@@ -80,3 +108,7 @@ or newly added requests, add a metadata-only browser discovery pass later:
   JSON kind, and JSON top-level keys.
 - Do not capture request headers, cookies, Authorization values, query values,
   or full response bodies during discovery.
+
+The app-server probe covers known stable method names rather than every emitted
+notification. Expand it only with shape-only summaries; never persist raw
+notification payloads, conversation bodies, tool arguments, or raw JSONL.

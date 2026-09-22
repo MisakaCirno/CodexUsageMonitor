@@ -3,6 +3,9 @@
     :state="settingsState"
     :storage-status="storageStatus"
     :storage-error="storageError"
+    :data-source-diagnostics="dataSourceDiagnostics"
+    :data-source-error="dataSourceError"
+    :data-source-busy="dataSourceBusy"
     :scheduler-status="schedulerStatus"
     :scheduler-run-result="schedulerRunResult"
     :notification-status="notificationStatus"
@@ -15,6 +18,7 @@
     @start-scheduler="startScheduler"
     @stop-scheduler="stopScheduler"
     @run-scheduler="runSchedulerNow"
+    @refresh-data-sources="refreshDataSourceDiagnostics"
   />
 </template>
 
@@ -27,6 +31,7 @@ import { formatError } from "../formatters";
 import { useAppStore } from "../stores/app";
 import type {
   AppSettings,
+  DataSourceDiagnostics,
   SchedulerRunResult,
   SettingsState,
   StorageMaintenanceStatus
@@ -59,6 +64,12 @@ const storageQuery = useQuery<StorageStatusResult>({
 const notificationQuery = useQuery({
   queryKey: ["notification-status"],
   queryFn: backend.getNotificationStatus
+});
+
+const dataSourceQuery = useQuery<DataSourceDiagnostics>({
+  queryKey: ["data-source-diagnostics"],
+  queryFn: backend.getDataSourceDiagnostics,
+  enabled: false
 });
 
 const saveMutation = useMutation({
@@ -112,6 +123,11 @@ const storageStatus = computed(() => storageQuery.data.value?.status ?? null);
 const storageError = computed(() => storageQuery.data.value?.error ?? null);
 const schedulerStatus = computed(() => schedulerQuery.data.value ?? null);
 const notificationStatus = computed(() => notificationQuery.data.value ?? null);
+const dataSourceDiagnostics = computed(() => dataSourceQuery.data.value ?? null);
+const dataSourceError = computed(() =>
+  dataSourceQuery.error.value ? formatError(dataSourceQuery.error.value) : null
+);
+const dataSourceBusy = computed(() => dataSourceQuery.isFetching.value);
 const settingsError = computed(() => settingsQuery.error.value ? formatError(settingsQuery.error.value) : null);
 const settingsBusy = computed(() =>
   settingsQuery.isFetching.value
@@ -197,5 +213,9 @@ function stopScheduler(): void {
 
 function runSchedulerNow(): void {
   runSchedulerMutation.mutate();
+}
+
+async function refreshDataSourceDiagnostics(): Promise<void> {
+  await dataSourceQuery.refetch();
 }
 </script>

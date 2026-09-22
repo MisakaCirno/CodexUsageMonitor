@@ -1,11 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AccountTokenActivity,
+  AppServerAccountReadResult,
   AppSettings,
   CollectionRunRecord,
   CodexThreadDetail,
   CodexThreadListResult,
   CodexThreadSummary,
   CodexThreadTimelinePage,
+  DataSourceDiagnostics,
   DailyUsageHistoryBounds,
   DashboardResult,
   EndpointSampleRecord,
@@ -178,6 +181,18 @@ export function getStorageMaintenanceStatus(): Promise<StorageMaintenanceStatus>
 
 export function getNotificationStatus(): Promise<NotificationStatus> {
   return invoke<NotificationStatus>("notification_status");
+}
+
+export function getDataSourceDiagnostics(): Promise<DataSourceDiagnostics> {
+  return invoke<DataSourceDiagnostics>("get_data_source_diagnostics");
+}
+
+export function getAppServerAccount(): Promise<AppServerAccountReadResult> {
+  return invoke<AppServerAccountReadResult>("get_app_server_account");
+}
+
+export function getAccountTokenActivity(): Promise<AccountTokenActivity> {
+  return invoke<AccountTokenActivity>("get_account_token_activity");
 }
 
 export function listCodexThreads(

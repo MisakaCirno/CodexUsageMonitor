@@ -347,7 +347,13 @@ type ResetCreditSummary = {
 type JsonRecord = Record<string, unknown>;
 type HistoryDetailPanel = "parsed" | "breakdown" | "warnings" | "raw" | "maintenance";
 
-const ENDPOINT_ORDER = ["wham_usage", "daily_workspace_usage", "rate_limit_reset_credits"];
+const ENDPOINT_ORDER = [
+  "app_server_rate_limits",
+  "wham_usage",
+  "daily_workspace_usage",
+  "app_server_rate_limit_reset_credits",
+  "rate_limit_reset_credits"
+];
 const expandedDetailPanels = usePersistentUiState<HistoryDetailPanel[]>(
   "codex-usage-monitor:history:expanded-detail-panels",
   ["parsed", "raw"],
@@ -469,7 +475,11 @@ const reprojectCurrentMutation = useMutation({
       message.warning("当前快照不存在。");
       return;
     }
-    message.success(`已重解析快照 ${result.snapshotId}`);
+    if (result.projectionReplaced) {
+      message.success(`已重解析快照 ${result.snapshotId}`);
+    } else {
+      message.warning(`未替换原投影：${result.replacementReason ?? "重放输入不完整"}`);
+    }
     await refreshHistoryData();
   },
   onError: (error) => {
@@ -480,7 +490,12 @@ const reprojectCurrentMutation = useMutation({
 const reprojectAllMutation = useMutation({
   mutationFn: () => backend.reprojectAllSnapshots(500),
   onSuccess: async (result) => {
-    message.success(`已重解析 ${result.reprojectedSnapshotCount}/${result.foundSnapshotCount} 个快照`);
+    const summary = `已重解析 ${result.reprojectedSnapshotCount}/${result.foundSnapshotCount} 个快照`;
+    if (result.preservedSnapshotCount > 0) {
+      message.warning(`${summary}，另有 ${result.preservedSnapshotCount} 个因重放输入不完整而保留原投影`);
+    } else {
+      message.success(summary);
+    }
     await refreshHistoryData();
   },
   onError: (error) => {
@@ -620,12 +635,16 @@ function endpointOrder(key: string): number {
 
 function endpointLabel(key: string): string {
   switch (key) {
+    case "app_server_rate_limits":
+      return "App Server 额度";
     case "wham_usage":
-      return "额度状态";
+      return "Backend 额度";
     case "daily_workspace_usage":
       return "每日用量";
+    case "app_server_rate_limit_reset_credits":
+      return "App Server 重置额度";
     case "rate_limit_reset_credits":
-      return "重置卡";
+      return "Backend 重置额度";
     default:
       return key;
   }
@@ -686,6 +705,9 @@ function usageWindowName(windowKey: string, windowSeconds: number | null): strin
 
 function sampleSummary(sample: EndpointSampleRecord): string {
   if (!sample.ok) return sample.error ?? "请求失败，未写入可解析响应。";
+  if (!sample.rawJson) {
+    return `请求成功 · 原始响应未保存 · ${sample.parserName}@${sample.parserVersion}`;
+  }
 
   const raw = parseRawObject(sample.rawJson);
   if (sample.endpointKey === "wham_usage") {
@@ -714,11 +736,11 @@ function sampleSummary(sample: EndpointSampleRecord): string {
     return `${formatNumber(rows.length)} 天 · ${formatNumber(tokenTotal)} tokens · ${formatNumber(turns)} turns · ${range}`;
   }
 
-  if (sample.endpointKey === "rate_limit_reset_credits") {
-    const available = numberField(raw, "available_count", 0);
-    const earned = numberField(raw, "total_earned_count", 0);
+  if (sample.endpointKey === "rate_limit_reset_credits" || sample.endpointKey === "app_server_rate_limit_reset_credits") {
+    const available = nullableNumberField(raw, "available_count");
+    const earned = nullableNumberField(raw, "total_earned_count");
     const credits = arrayField(raw, "credits");
-    return `可用 ${formatNumber(available)} · 累计 ${formatNumber(earned)} · 明细 ${formatNumber(credits.length)} 张`;
+    return `可用 ${formatOptionalCount(available)} · 累计 ${formatOptionalCount(earned)} · 明细 ${formatNumber(credits.length)} 张`;
   }
 
   return `${formatRawSize(sample.rawJson)} · ${sample.parserName}@${sample.parserVersion}`;
@@ -769,11 +791,12 @@ function buildSummaryMetrics(
   }
 
   if (resetCredits.length) {
-    const available = numberField(parseRawObject(sample.rawJson), "available_count", 0);
-    const earned = numberField(parseRawObject(sample.rawJson), "total_earned_count", 0);
+    const raw = parseRawObject(sample.rawJson);
+    const available = nullableNumberField(raw, "available_count");
+    const earned = nullableNumberField(raw, "total_earned_count");
     return [
-      { label: "可用重置卡", value: formatNumber(available), detail: "available" },
-      { label: "累计获得", value: formatNumber(earned), detail: "total earned" },
+      { label: "可用重置卡", value: formatOptionalCount(available), detail: "available" },
+      { label: "累计获得", value: formatOptionalCount(earned), detail: "total earned" },
       { label: "明细数量", value: formatNumber(resetCredits.length), detail: "credits" }
     ];
   }
@@ -790,9 +813,17 @@ function parseResetCredits(rawJson: string | null): ResetCreditSummary[] {
   return arrayField(raw, "credits").map((item) => ({
     title: stringField(item, "title") || "未命名重置卡",
     status: localizeResetCreditStatus(stringField(item, "status")),
-    grantedAt: stringField(item, "granted_at") || null,
-    expiresAt: stringField(item, "expires_at") || null
+    grantedAt: stringField(item, "granted_at") || formatOptionalTimestamp(nullableNumberField(item, "granted_at_ms")),
+    expiresAt: stringField(item, "expires_at") || formatOptionalTimestamp(nullableNumberField(item, "expires_at_ms"))
   }));
+}
+
+function formatOptionalTimestamp(value: number | null): string | null {
+  return value === null ? null : formatDateTime(value);
+}
+
+function formatOptionalCount(value: number | null): string {
+  return value === null ? "未知" : formatNumber(value);
 }
 
 function localizeResetCreditStatus(status: string): string {

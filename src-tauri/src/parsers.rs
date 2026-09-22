@@ -3,6 +3,7 @@ use crate::endpoints::{
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
+use std::fmt;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +13,19 @@ pub struct ParserWarning {
     pub warning_key: String,
     pub message: String,
     pub json_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemanticValidationError {
+    pub error_key: String,
+    pub message: String,
+    pub json_path: Option<String>,
+}
+
+impl fmt::Display for SemanticValidationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -29,8 +43,8 @@ pub enum ParsedEndpointData {
         rows: Vec<DailyUsageRow>,
     },
     RateLimitResetCredits {
-        available_count: i64,
-        total_earned_count: i64,
+        available_count: Option<i64>,
+        total_earned_count: Option<i64>,
         credits: Vec<ParsedResetCredit>,
     },
 }
@@ -133,6 +147,84 @@ pub fn parse_endpoint(
             );
             (None, vec![warning])
         }
+    }
+}
+
+pub fn validate_endpoint_semantics(
+    endpoint: &EndpointDefinition,
+    raw_response: &Value,
+    parsed_response: Option<&ParsedEndpointData>,
+) -> Result<(), SemanticValidationError> {
+    match endpoint.key {
+        key if key == WHAM_USAGE.key => match parsed_response {
+            Some(ParsedEndpointData::WhamUsage { windows, .. })
+                if windows.iter().any(|window| {
+                    window.used_percent.is_some_and(|used_percent| {
+                        used_percent.is_finite() && (0.0..=100.0).contains(&used_percent)
+                    })
+                }) =>
+            {
+                Ok(())
+            }
+            _ => Err(semantic_error(
+                "missing_usable_quota_window",
+                "No quota window contains a used_percent value between 0 and 100.",
+                Some("$.rate_limit"),
+            )),
+        },
+        key if key == DAILY_WORKSPACE_USAGE.key => {
+            let Some(items) = raw_response
+                .as_object()
+                .and_then(|root| root.get("data"))
+                .and_then(Value::as_array)
+            else {
+                return Err(semantic_error(
+                    "missing_daily_data_array",
+                    "The daily workspace response does not contain a data array.",
+                    Some("$.data"),
+                ));
+            };
+            if items.is_empty() {
+                return Ok(());
+            }
+            match parsed_response {
+                Some(ParsedEndpointData::DailyWorkspaceUsage { rows }) if !rows.is_empty() => {
+                    Ok(())
+                }
+                _ => Err(semantic_error(
+                    "missing_usable_daily_row",
+                    "The non-empty daily workspace response contains no row with a usable date.",
+                    Some("$.data"),
+                )),
+            }
+        }
+        key if key == RATE_LIMIT_RESET_CREDITS.key => {
+            let available_count = raw_response
+                .as_object()
+                .and_then(|root| non_negative_integer(root.get("available_count")));
+            match (available_count, parsed_response) {
+                (
+                    Some(raw_count),
+                    Some(ParsedEndpointData::RateLimitResetCredits {
+                        available_count: parsed_count,
+                        ..
+                    }),
+                ) if Some(raw_count) == *parsed_count => Ok(()),
+                _ => Err(semantic_error(
+                    "invalid_available_count",
+                    "The reset-credit response does not contain a non-negative integer available_count.",
+                    Some("$.available_count"),
+                )),
+            }
+        }
+        _ => Err(semantic_error(
+            "unsupported_endpoint",
+            format!(
+                "No semantic validator is registered for endpoint '{}'.",
+                endpoint.key
+            ),
+            None::<String>,
+        )),
     }
 }
 
@@ -405,8 +497,8 @@ fn parse_rate_limit_reset_credits(
 
     (
         Some(ParsedEndpointData::RateLimitResetCredits {
-            available_count: number_i64(root.get("available_count")).unwrap_or_default(),
-            total_earned_count: number_i64(root.get("total_earned_count")).unwrap_or_default(),
+            available_count: number_i64(root.get("available_count")),
+            total_earned_count: number_i64(root.get("total_earned_count")),
             credits,
         }),
         warnings,
@@ -582,6 +674,14 @@ fn number_i64(value: Option<&Value>) -> Option<i64> {
     }
 }
 
+fn non_negative_integer(value: Option<&Value>) -> Option<i64> {
+    match value {
+        Some(Value::Number(number)) => number.as_i64().filter(|value| *value >= 0),
+        Some(Value::String(text)) => text.parse::<i64>().ok().filter(|value| *value >= 0),
+        _ => None,
+    }
+}
+
 fn number_f64(value: Option<&Value>) -> Option<f64> {
     match value {
         Some(Value::Number(number)) => number.as_f64(),
@@ -635,6 +735,18 @@ fn warning(
         parser_name: endpoint.parser.name.to_string(),
         parser_version: endpoint.parser.version,
         warning_key: warning_key.to_string(),
+        message: message.into(),
+        json_path: json_path.map(Into::into),
+    }
+}
+
+fn semantic_error(
+    error_key: &str,
+    message: impl Into<String>,
+    json_path: Option<impl Into<String>>,
+) -> SemanticValidationError {
+    SemanticValidationError {
+        error_key: error_key.to_string(),
         message: message.into(),
         json_path: json_path.map(Into::into),
     }
@@ -827,8 +939,8 @@ mod tests {
             panic!("expected reset credits parsed data");
         };
 
-        assert_eq!(available_count, 1);
-        assert_eq!(total_earned_count, 0);
+        assert_eq!(available_count, Some(1));
+        assert_eq!(total_earned_count, Some(0));
         assert_eq!(credits.len(), 1);
         assert_eq!(credits[0].status, "available");
         assert_eq!(credits[0].title, "Full reset (Weekly + 5 hr)");
@@ -839,8 +951,8 @@ mod tests {
     #[test]
     fn serializes_reset_credit_counts_as_camel_case() {
         let parsed = ParsedEndpointData::RateLimitResetCredits {
-            available_count: 1,
-            total_earned_count: 0,
+            available_count: Some(1),
+            total_earned_count: Some(0),
             credits: Vec::new(),
         };
 
@@ -865,5 +977,87 @@ mod tests {
         assert_eq!(warnings[0].warning_key, "missing_data");
         assert_eq!(warnings[0].parser_name, "daily_workspace_usage");
         assert_eq!(warnings[0].parser_version, 1);
+    }
+
+    #[test]
+    fn semantic_validation_accepts_weekly_only_quota_and_empty_daily_data() {
+        let weekly = json!({
+            "rate_limit": {
+                "primary_window": {
+                    "used_percent": 42,
+                    "limit_window_seconds": 604800
+                },
+                "secondary_window": null
+            }
+        });
+        let (weekly_parsed, _) = parse_endpoint(&WHAM_USAGE, &weekly);
+        assert!(validate_endpoint_semantics(&WHAM_USAGE, &weekly, weekly_parsed.as_ref()).is_ok());
+
+        let empty_daily = json!({ "data": [] });
+        let (daily_parsed, _) = parse_endpoint(&DAILY_WORKSPACE_USAGE, &empty_daily);
+        assert!(validate_endpoint_semantics(
+            &DAILY_WORKSPACE_USAGE,
+            &empty_daily,
+            daily_parsed.as_ref()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn semantic_validation_rejects_shape_drift_and_invalid_reset_counts() {
+        let missing_quota = json!({ "rate_limit": {} });
+        let (quota_parsed, _) = parse_endpoint(&WHAM_USAGE, &missing_quota);
+        assert_eq!(
+            validate_endpoint_semantics(&WHAM_USAGE, &missing_quota, quota_parsed.as_ref())
+                .expect_err("quota must be invalid")
+                .error_key,
+            "missing_usable_quota_window"
+        );
+
+        for used_percent in [-1.0, 101.0] {
+            let out_of_range_quota = json!({
+                "rate_limit": {
+                    "primary_window": { "used_percent": used_percent }
+                }
+            });
+            let (quota_parsed, _) = parse_endpoint(&WHAM_USAGE, &out_of_range_quota);
+            assert_eq!(
+                validate_endpoint_semantics(
+                    &WHAM_USAGE,
+                    &out_of_range_quota,
+                    quota_parsed.as_ref(),
+                )
+                .expect_err("out-of-range quota percentage must be invalid")
+                .error_key,
+                "missing_usable_quota_window"
+            );
+        }
+
+        let missing_daily = json!({ "rows": [] });
+        let (daily_parsed, _) = parse_endpoint(&DAILY_WORKSPACE_USAGE, &missing_daily);
+        assert_eq!(
+            validate_endpoint_semantics(
+                &DAILY_WORKSPACE_USAGE,
+                &missing_daily,
+                daily_parsed.as_ref()
+            )
+            .expect_err("daily data must be invalid")
+            .error_key,
+            "missing_daily_data_array"
+        );
+
+        for raw in [
+            json!({}),
+            json!({ "available_count": -1 }),
+            json!({ "available_count": 1.5 }),
+        ] {
+            let (parsed, _) = parse_endpoint(&RATE_LIMIT_RESET_CREDITS, &raw);
+            assert_eq!(
+                validate_endpoint_semantics(&RATE_LIMIT_RESET_CREDITS, &raw, parsed.as_ref())
+                    .expect_err("reset count must be invalid")
+                    .error_key,
+                "invalid_available_count"
+            );
+        }
     }
 }

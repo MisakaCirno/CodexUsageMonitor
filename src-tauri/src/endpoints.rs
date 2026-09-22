@@ -18,12 +18,14 @@ pub struct ParserDefinition {
 #[derive(Debug, Clone, Copy)]
 pub enum HttpMethod {
     Get,
+    JsonRpc,
 }
 
 impl HttpMethod {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Get => "GET",
+            Self::JsonRpc => "JSON-RPC",
         }
     }
 }
@@ -67,9 +69,40 @@ pub const RATE_LIMIT_RESET_CREDITS: EndpointDefinition = EndpointDefinition {
     purpose: "Reset-card count, status, grant time, and expiry time.",
 };
 
+pub const APP_SERVER_RATE_LIMITS: EndpointDefinition = EndpointDefinition {
+    key: "app_server_rate_limits",
+    method: HttpMethod::JsonRpc,
+    url: "app-server://account/rateLimits/read",
+    auth_required: false,
+    timeout_seconds: 8,
+    parser: ParserDefinition {
+        name: "app_server_rate_limits",
+        version: 1,
+    },
+    purpose: "Quota windows selected through the Codex app-server protocol.",
+};
+
+pub const APP_SERVER_RATE_LIMIT_RESET_CREDITS: EndpointDefinition = EndpointDefinition {
+    key: "app_server_rate_limit_reset_credits",
+    method: HttpMethod::JsonRpc,
+    url: "app-server://account/rateLimits/read#reset-credits",
+    auth_required: false,
+    timeout_seconds: 8,
+    parser: ParserDefinition {
+        name: "app_server_rate_limit_reset_credits",
+        version: 1,
+    },
+    purpose: "Earned reset-credit availability returned with app-server quota data.",
+};
+
 pub const CORE_ENDPOINTS: [EndpointDefinition; 2] = [WHAM_USAGE, DAILY_WORKSPACE_USAGE];
-const ALL_ENDPOINTS: [EndpointDefinition; 3] =
-    [WHAM_USAGE, DAILY_WORKSPACE_USAGE, RATE_LIMIT_RESET_CREDITS];
+const ALL_ENDPOINTS: [EndpointDefinition; 5] = [
+    WHAM_USAGE,
+    DAILY_WORKSPACE_USAGE,
+    RATE_LIMIT_RESET_CREDITS,
+    APP_SERVER_RATE_LIMITS,
+    APP_SERVER_RATE_LIMIT_RESET_CREDITS,
+];
 
 pub fn core_endpoints() -> &'static [EndpointDefinition] {
     &CORE_ENDPOINTS
@@ -100,6 +133,8 @@ mod tests {
             "rate_limit_reset_credits"
         );
         assert_eq!(RATE_LIMIT_RESET_CREDITS.parser.version, 1);
+        assert_eq!(APP_SERVER_RATE_LIMITS.method.as_str(), "JSON-RPC");
+        assert_eq!(APP_SERVER_RATE_LIMITS.parser.version, 1);
     }
 
     #[test]
@@ -111,6 +146,10 @@ mod tests {
         assert_eq!(
             endpoint_by_key("rate_limit_reset_credits").map(|endpoint| endpoint.url),
             Some(RATE_LIMIT_RESET_CREDITS.url)
+        );
+        assert_eq!(
+            endpoint_by_key("app_server_rate_limits").map(|endpoint| endpoint.url),
+            Some(APP_SERVER_RATE_LIMITS.url)
         );
         assert!(endpoint_by_key("unknown").is_none());
     }

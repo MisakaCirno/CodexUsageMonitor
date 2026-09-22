@@ -5,6 +5,18 @@
         <div class="min-w-0">
           <strong class="block text-sm font-semibold text-slate-950">实时用量</strong>
           <p class="mt-1 truncate text-sm text-slate-500">{{ refreshDescription }}</p>
+          <div v-if="quotaSourceResolution" class="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+            <span
+              class="rounded-full px-2 py-0.5 font-semibold"
+              :class="quotaSourceBadgeClass"
+            >
+              {{ quotaSourceLabel }}
+            </span>
+            <span v-if="quotaSupplementLabel">{{ quotaSupplementLabel }}</span>
+            <span v-if="quotaShadowLabel" :title="quotaSourceResolution.shadow?.summary ?? undefined">
+              {{ quotaShadowLabel }}
+            </span>
+          </div>
         </div>
         <div
           class="flex h-9 items-center justify-center gap-2 sm:px-4"
@@ -103,6 +115,15 @@
       </p>
     </section>
 
+    <account-activity-panel
+      :account-result="accountResult"
+      :account-activity="accountTokenActivity"
+      :account-error="accountError"
+      :activity-error="accountTokenActivityError"
+      :account-busy="accountBusy"
+      :activity-busy="accountTokenActivityBusy"
+    />
+
     <overview-panel
       :result="result"
       :fatal-error="fatalError"
@@ -198,7 +219,7 @@
             v-else-if="!quotaHistoryOption"
             class="rounded-lg border border-dashed border-slate-300 bg-slate-50/70 px-4 py-10 text-center text-sm text-slate-500"
           >
-            还没有缓存 wham_usage 额度窗口历史。开启自动定时采集后，这里会形成 5h / 7d 曲线。
+            还没有缓存额度窗口历史。开启自动定时采集后，这里会形成 5h / 7d 曲线。
           </div>
           <e-chart-view
             v-else
@@ -233,10 +254,22 @@ import {
 } from "../charts";
 import EChartView from "../vue/EChartView.vue";
 import OverviewPanel from "../vue/OverviewPanel.vue";
+import AccountActivityPanel from "../vue/overview/AccountActivityPanel.vue";
 import { oneOf, usePersistentBoolean, usePersistentUiState } from "../vue/persistentUiState";
 import { formatDateTime, formatError } from "../formatters";
 import { useAppStore } from "../stores/app";
-import type { AppSettings, DashboardResult, ParsedUsageAccess, ReportUsageWindow, SettingsState, SubscriptionPeriod, UsageReport } from "../types";
+import type {
+  AccountTokenActivity,
+  AppServerAccountReadResult,
+  AppSettings,
+  DashboardResult,
+  DataSourceRuntimeResolution,
+  ParsedUsageAccess,
+  ReportUsageWindow,
+  SettingsState,
+  SubscriptionPeriod,
+  UsageReport
+} from "../types";
 
 const QUOTA_HISTORY_SEED_LIMIT = 1_000;
 const QUOTA_HISTORY_WINDOW_LIMIT = 50_000;
@@ -297,7 +330,61 @@ const dashboardQuery = useQuery<DashboardResult>({
   queryFn: backend.refreshDashboard
 });
 
+const accountQuery = useQuery<AppServerAccountReadResult>({
+  queryKey: ["overview", "account"],
+  queryFn: backend.getAppServerAccount
+});
+
+const accountTokenActivityQuery = useQuery<AccountTokenActivity>({
+  queryKey: ["overview", "account-token-activity"],
+  queryFn: backend.getAccountTokenActivity
+});
+
 const result = computed(() => dashboardQuery.data.value ?? null);
+const accountResult = computed(() => accountQuery.data.value ?? null);
+const accountTokenActivity = computed(() => accountTokenActivityQuery.data.value ?? null);
+const quotaSourceResolution = computed<DataSourceRuntimeResolution | null>(() =>
+  result.value?.dataSources?.resolutions.find(
+    (resolution) => resolution.capabilityKey === "quota_and_reset_credits"
+  ) ?? null
+);
+const quotaSourceLabel = computed(() => {
+  const resolution = quotaSourceResolution.value;
+  if (!resolution?.provider) return "额度来源不可用";
+  const provider = formatDataSourceProvider(resolution.provider);
+  return resolution.fallbackUsed ? `额度：${provider}（已回退）` : `额度：${provider}`;
+});
+const quotaSupplementLabel = computed(() => {
+  const providers = quotaSourceResolution.value?.supplementalProviders ?? [];
+  return providers.length
+    ? `补充：${providers.map(formatDataSourceProvider).join("、")}`
+    : null;
+});
+const quotaShadowLabel = computed(() => {
+  const resolution = quotaSourceResolution.value;
+  const shadow = resolution?.shadow;
+  if (!shadow) return null;
+  const provider = formatDataSourceProvider(shadow.shadowProvider);
+  switch (shadow.status) {
+    case "match":
+      return `· ${provider} 对照一致`;
+    case "mismatch":
+      return `· ${provider} 对照有 ${shadow.differingFields.length} 项差异`;
+    case "unavailable":
+      return resolution.fallbackUsed
+        ? `· ${provider} 不可用`
+        : `· ${provider} 对照不可用`;
+    case "not_run":
+      return `· 未执行 ${provider} 对照`;
+  }
+});
+const quotaSourceBadgeClass = computed(() => {
+  const resolution = quotaSourceResolution.value;
+  if (!resolution || resolution.status === "unavailable") return "bg-red-100 text-red-700";
+  if (resolution.fallbackUsed || resolution.status === "partial") return "bg-amber-100 text-amber-700";
+  if (resolution.shadow?.status === "mismatch") return "bg-amber-100 text-amber-700";
+  return "bg-emerald-100 text-emerald-700";
+});
 
 const settingsQuery = useQuery<SettingsState>({
   queryKey: ["settings"],
@@ -424,10 +511,18 @@ const endpointStatusSummaryLabel = computed(() => {
 });
 const isRefreshing = computed(() =>
   dashboardQuery.isFetching.value
+  || accountQuery.isFetching.value
+  || accountTokenActivityQuery.isFetching.value
   || quotaHistorySeedQuery.isFetching.value
   || quotaHistoryQuery.isFetching.value
 );
 const fatalError = computed(() => dashboardQuery.error.value ? formatError(dashboardQuery.error.value) : null);
+const accountError = computed(() => accountQuery.error.value ? formatError(accountQuery.error.value) : null);
+const accountTokenActivityError = computed(() => accountTokenActivityQuery.error.value
+  ? formatError(accountTokenActivityQuery.error.value)
+  : null);
+const accountBusy = computed(() => accountQuery.isFetching.value);
+const accountTokenActivityBusy = computed(() => accountTokenActivityQuery.isFetching.value);
 const sevenDayUsageReport = computed(() => sevenDayUsageReportQuery.data.value ?? null);
 const subscriptionUsageReport = computed(() => subscriptionUsageReportQuery.data.value ?? null);
 const sevenDayUsageRangeLabel = computed(() => `${sevenDayUsageRange.value.fromDate} - ${sevenDayUsageRange.value.toDate}`);
@@ -556,7 +651,11 @@ watch(fiveHourQuotaUnavailable, (unavailable) => {
 }, { immediate: true });
 
 async function refreshDashboard(): Promise<void> {
-  await dashboardQuery.refetch();
+  await Promise.all([
+    dashboardQuery.refetch(),
+    accountQuery.refetch(),
+    accountTokenActivityQuery.refetch()
+  ]);
   await quotaHistorySeedQuery.refetch();
   await quotaHistoryQuery.refetch();
   await sevenDayUsageReportQuery.refetch();
@@ -831,6 +930,21 @@ function observedFiveHourUnavailableFromMs(rows: QuotaWindowCombinedChartRows | 
 function endpointParserLabel(endpoint: DashboardResult["usage"]): string {
   const warnings = endpoint.parserWarnings.length ? ` · ${endpoint.parserWarnings.length} warnings` : "";
   return `${endpoint.parserName}@${endpoint.parserVersion}${warnings}`;
+}
+
+function formatDataSourceProvider(
+  provider: DataSourceRuntimeResolution["provider"]
+): string {
+  switch (provider) {
+    case "app_server":
+      return "Codex App Server";
+    case "backend_api":
+      return "Backend API";
+    case "local_codex_data":
+      return "本地 Codex 数据";
+    case null:
+      return "未知";
+  }
 }
 
 function endpointStatusLabel(endpoint: DashboardResult["usage"]): string {

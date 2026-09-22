@@ -1,7 +1,9 @@
 mod api_client;
+mod app_server;
 mod codex_sessions;
 mod collection_plan;
 mod credentials;
+mod data_sources;
 mod endpoints;
 mod history_sync;
 mod metrics;
@@ -23,13 +25,17 @@ mod trends;
 
 use api_client::{CodexUsageResult, EndpointResult, EndpointResultSource};
 use credentials::{CodexCredentials, CredentialStatus};
-use endpoints::{core_endpoints, DAILY_WORKSPACE_USAGE, RATE_LIMIT_RESET_CREDITS, WHAM_USAGE};
+use endpoints::{
+    core_endpoints, APP_SERVER_RATE_LIMITS, APP_SERVER_RATE_LIMIT_RESET_CREDITS,
+    DAILY_WORKSPACE_USAGE, RATE_LIMIT_RESET_CREDITS, WHAM_USAGE,
+};
 use metrics::{
     DerivedDashboardMetrics, MetricConfig, PriceProfileConfig, UsageAlertConfig, WeeklyQuotaConfig,
 };
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
+    path::Path,
     sync::Mutex,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -51,6 +57,9 @@ struct CodexDashboardResult {
     usage: EndpointResult,
     daily_workspace: EndpointResult,
     reset_credits: EndpointResult,
+    data_sources: data_sources::DashboardDataSources,
+    #[serde(skip)]
+    shadow_endpoint_results: Vec<EndpointResult>,
     manual_subscription: Option<subscription::ManualSubscriptionInfo>,
     subscription_period: Option<storage::SubscriptionPeriodRecord>,
     derived_metrics: DerivedDashboardMetrics,
@@ -97,6 +106,7 @@ pub fn run() {
         .manage(notifications::NotificationState::default())
         .manage(tray::AppExitState::default())
         .manage(tray::TrayUsageState::default())
+        .manage(app_server::AppServerManager::default())
         .manage(DashboardRefreshState::default())
         .manage(tray::MainWindowGeometryState::default())
         .manage(tray::MiniWindowGeometryState::default())
@@ -135,6 +145,9 @@ pub fn run() {
             stop_scheduler,
             run_scheduler_now,
             notification_status,
+            get_data_source_diagnostics,
+            get_app_server_account,
+            get_account_token_activity,
             storage_foundation_status,
             storage_maintenance_status,
             get_settings,
@@ -642,6 +655,62 @@ fn notification_status(
     notifications::status(state.inner())
 }
 
+#[tauri::command]
+async fn get_data_source_diagnostics(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, app_server::AppServerManager>,
+) -> Result<data_sources::DataSourceDiagnostics, String> {
+    let auth_path = settings::load_settings(&app)
+        .map(|app_settings| settings::resolve_codex_auth_path(&app_settings))
+        .unwrap_or_else(|_| settings::resolve_codex_auth_path(&settings::AppSettings::default()));
+    let (latest_resolutions, runtime_error) = latest_runtime_resolutions(&app);
+    Ok(data_sources::collect_diagnostics(
+        state.inner(),
+        &auth_path,
+        latest_resolutions,
+        runtime_error,
+    )
+    .await)
+}
+
+#[tauri::command]
+async fn get_app_server_account(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, app_server::AppServerManager>,
+) -> Result<app_server::AccountReadResult, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let auth_path = settings::resolve_codex_auth_path(&app_settings);
+    state.inner().read_account(&auth_path).await
+}
+
+#[tauri::command]
+async fn get_account_token_activity(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, app_server::AppServerManager>,
+) -> Result<app_server::AccountUsageReadResult, String> {
+    let app_settings = settings::load_settings(&app)?;
+    let auth_path = settings::resolve_codex_auth_path(&app_settings);
+    state.inner().read_account_usage(&auth_path).await
+}
+
+fn latest_runtime_resolutions(
+    app: &tauri::AppHandle,
+) -> (Vec<data_sources::RuntimeResolution>, Option<String>) {
+    let result = (|| {
+        let app_settings = settings::load_settings(app)?;
+        let db_path = settings::resolve_database_path(app, &app_settings)?;
+        storage::latest_capability_provenance(&db_path)?
+            .into_iter()
+            .map(data_sources::RuntimeResolution::from_storage)
+            .collect::<Result<Vec<_>, _>>()
+    })();
+
+    match result {
+        Ok(resolutions) => (resolutions, None),
+        Err(error) => (Vec::new(), Some(error)),
+    }
+}
+
 pub(crate) async fn collect_dashboard(app: &tauri::AppHandle) -> CodexDashboardResult {
     let requested_at = Instant::now();
     let Some(state) = app.try_state::<DashboardRefreshState>() else {
@@ -686,62 +755,59 @@ async fn collect_dashboard_fresh(
                 app,
                 &settings::AppSettings::default(),
                 &credentials,
-                api_client::empty_endpoint_result(&WHAM_USAGE, credentials.message.clone()),
-                api_client::empty_endpoint_result(
-                    &DAILY_WORKSPACE_USAGE,
-                    credentials.message.clone(),
-                ),
-                api_client::empty_endpoint_result(
-                    &RATE_LIMIT_RESET_CREDITS,
-                    credentials.message.clone(),
-                ),
-                credentials.message.clone(),
+                DashboardCollectionPayload {
+                    usage: api_client::empty_endpoint_result(
+                        &WHAM_USAGE,
+                        credentials.message.clone(),
+                    ),
+                    daily_workspace: api_client::empty_endpoint_result(
+                        &DAILY_WORKSPACE_USAGE,
+                        credentials.message.clone(),
+                    ),
+                    reset_credits: api_client::empty_endpoint_result(
+                        &RATE_LIMIT_RESET_CREDITS,
+                        credentials.message.clone(),
+                    ),
+                    data_sources: unavailable_dashboard_data_sources(
+                        now_ms(),
+                        credentials.message.clone(),
+                    ),
+                    shadow_endpoint_results: Vec::new(),
+                    error: credentials.message.clone(),
+                },
             );
         }
     };
     let credentials = credentials::read_codex_credentials(&app_settings);
 
-    if !matches!(
+    let backend_error = credentials
+        .message
+        .clone()
+        .unwrap_or_else(|| "Codex OAuth access_token is unavailable.".to_string());
+    let backend_token = matches!(
         credentials.status,
         CredentialStatus::Valid | CredentialStatus::Expired
-    ) {
-        return finalize_dashboard(
-            app,
-            &app_settings,
-            &credentials,
-            api_client::empty_endpoint_result(&WHAM_USAGE, credentials.message.clone()),
-            api_client::empty_endpoint_result(&DAILY_WORKSPACE_USAGE, credentials.message.clone()),
-            api_client::empty_endpoint_result(
-                &RATE_LIMIT_RESET_CREDITS,
-                credentials.message.clone(),
-            ),
-            credentials.message.clone(),
-        );
-    }
-
-    let token = match credentials.access_token.as_deref() {
-        Some(token) if !token.is_empty() => token,
-        _ => {
-            let error = Some("Codex OAuth access_token is empty.".to_string());
-            return finalize_dashboard(
-                app,
-                &app_settings,
-                &credentials,
-                api_client::empty_endpoint_result(&WHAM_USAGE, error.clone()),
-                api_client::empty_endpoint_result(&DAILY_WORKSPACE_USAGE, error.clone()),
-                api_client::empty_endpoint_result(&RATE_LIMIT_RESET_CREDITS, error.clone()),
-                error,
-            );
-        }
-    };
+    )
+    .then_some(credentials.access_token.clone())
+    .flatten()
+    .filter(|token| !token.is_empty());
+    let token = backend_token.as_deref();
 
     let endpoints = core_endpoints();
-    let usage_request = api_client::query_json_endpoint(
-        client,
-        &endpoints[0],
-        token,
-        credentials.account_id.as_deref(),
-    );
+    let usage_request = async {
+        match token {
+            Some(token) => {
+                api_client::query_json_endpoint(
+                    client,
+                    &endpoints[0],
+                    token,
+                    credentials.account_id.as_deref(),
+                )
+                .await
+            }
+            None => api_client::empty_endpoint_result(&WHAM_USAGE, Some(backend_error.clone())),
+        }
+    };
     let daily_workspace_range = daily_workspace_usage_date_range(app, &app_settings);
     let daily_workspace_url = api_client::endpoint_url_with_query(
         &endpoints[1],
@@ -750,40 +816,65 @@ async fn collect_dashboard_fresh(
             ("end_date", daily_workspace_range.end_date.as_str()),
         ],
     );
-    let cached_daily_workspace =
-        cached_daily_workspace_result(app, &app_settings, &daily_workspace_url, now_ms())
-            .ok()
-            .flatten();
+    let cached_daily_workspace = cached_daily_workspace_result(
+        app,
+        &app_settings,
+        &daily_workspace_url,
+        credentials.account_id.as_deref(),
+        now_ms(),
+    )
+    .ok()
+    .flatten();
     let daily_workspace_request = async {
         match cached_daily_workspace {
             Some(result) => result,
-            None => {
+            None if token.is_some() => {
                 api_client::query_json_endpoint_with_url(
                     client,
                     &endpoints[1],
                     &daily_workspace_url,
+                    token.expect("checked backend token"),
+                    credentials.account_id.as_deref(),
+                )
+                .await
+            }
+            None => api_client::empty_endpoint_result(
+                &DAILY_WORKSPACE_USAGE,
+                Some(backend_error.clone()),
+            ),
+        }
+    };
+    let reset_credits_request = async {
+        match token {
+            Some(token) => {
+                api_client::query_json_endpoint(
+                    client,
+                    &RATE_LIMIT_RESET_CREDITS,
                     token,
                     credentials.account_id.as_deref(),
                 )
                 .await
             }
+            None => api_client::empty_endpoint_result(
+                &RATE_LIMIT_RESET_CREDITS,
+                Some(backend_error.clone()),
+            ),
         }
     };
-    let reset_credits_request = api_client::query_json_endpoint(
-        client,
-        &RATE_LIMIT_RESET_CREDITS,
-        token,
-        credentials.account_id.as_deref(),
-    );
-    let (usage, daily_workspace, mut reset_credits) = tokio::join!(
+    let app_server_quota_request = query_app_server_quota(app, &credentials.auth_path);
+    let (app_server_quota, backend_usage, daily_workspace, mut backend_reset_credits) = tokio::join!(
+        app_server_quota_request,
         usage_request,
         daily_workspace_request,
         reset_credits_request
     );
-    reset_credits.raw_response = None;
-    let credentials = if api_client::endpoint_is_auth_error(&usage)
-        || api_client::endpoint_is_auth_error(&daily_workspace)
-        || api_client::endpoint_is_auth_error(&reset_credits)
+    backend_reset_credits.raw_response =
+        sanitized_reset_credit_payload(backend_reset_credits.parsed_response.as_ref());
+    let app_server_quota_available = app_server_quota.result.is_ok();
+    let credentials = if api_client::endpoint_is_auth_error(&daily_workspace)
+        || (!app_server_quota_available
+            && (api_client::endpoint_is_auth_error(&backend_usage)
+                || api_client::endpoint_is_auth_error(&backend_reset_credits)))
     {
         CodexCredentials {
             status: CredentialStatus::Expired,
@@ -795,15 +886,31 @@ async fn collect_dashboard_fresh(
     } else {
         credentials
     };
-
+    let collected_at_ms = now_ms();
+    let routed_quota = route_quota_capability(
+        app_server_quota,
+        backend_usage,
+        backend_reset_credits,
+        collected_at_ms,
+    );
+    let data_sources = data_sources::DashboardDataSources {
+        resolutions: vec![
+            routed_quota.resolution,
+            workspace_daily_resolution(&daily_workspace, collected_at_ms),
+        ],
+    };
     finalize_dashboard(
         app,
         &app_settings,
         &credentials,
-        usage,
-        daily_workspace,
-        reset_credits,
-        None,
+        DashboardCollectionPayload {
+            usage: routed_quota.usage,
+            daily_workspace,
+            reset_credits: routed_quota.reset_credits,
+            data_sources,
+            shadow_endpoint_results: routed_quota.shadow_endpoint_results,
+            error: None,
+        },
     )
 }
 
@@ -811,24 +918,36 @@ fn cached_daily_workspace_result(
     app: &tauri::AppHandle,
     app_settings: &settings::AppSettings,
     request_url: &str,
+    account_id: Option<&str>,
     now_ms: i64,
 ) -> Result<Option<EndpointResult>, String> {
+    let Some(account_id) = account_id.filter(|account_id| !account_id.is_empty()) else {
+        return Ok(None);
+    };
     let db_path = settings::resolve_database_path(app, app_settings)?;
-    let Some(sample) =
-        storage::latest_endpoint_sample_for_url(&db_path, DAILY_WORKSPACE_USAGE.key, request_url)?
+    let Some(sample) = storage::latest_endpoint_sample_for_url_and_account(
+        &db_path,
+        DAILY_WORKSPACE_USAGE.key,
+        request_url,
+        account_id,
+    )?
     else {
         return Ok(None);
     };
 
-    if !daily_workspace_cache_is_fresh(sample.collected_at_ms, now_ms) {
+    if !sample.ok || !daily_workspace_cache_is_fresh(sample.collected_at_ms, now_ms) {
         return Ok(None);
     }
 
     let Some(detail) = storage::get_snapshot_detail(&db_path, &sample.snapshot_id)? else {
         return Ok(None);
     };
+    if detail.snapshot.account_id.as_deref() != Some(account_id) {
+        return Ok(None);
+    }
 
-    Ok(Some(cached_daily_workspace_endpoint_result(sample, detail)))
+    let result = cached_daily_workspace_endpoint_result(sample, detail);
+    Ok(result.ok.then_some(result))
 }
 
 fn daily_workspace_cache_is_fresh(cached_at_ms: i64, now_ms: i64) -> bool {
@@ -840,14 +959,10 @@ fn cached_daily_workspace_endpoint_result(
     detail: storage::SnapshotDetail,
 ) -> EndpointResult {
     let cached_at_ms = sample.collected_at_ms;
-    let raw_response = sample
-        .raw_json
-        .as_deref()
-        .and_then(|raw| serde_json::from_str(raw).ok());
-    let parsed_response = Some(parsers::ParsedEndpointData::DailyWorkspaceUsage {
+    let projected_response = parsers::ParsedEndpointData::DailyWorkspaceUsage {
         rows: cached_daily_workspace_rows(&sample.id, &detail),
-    });
-    let parser_warnings = detail
+    };
+    let stored_parser_warnings = detail
         .parser_warnings
         .into_iter()
         .filter(|warning| warning.endpoint_sample_id == sample.id)
@@ -858,8 +973,64 @@ fn cached_daily_workspace_endpoint_result(
             message: warning.message,
             json_path: warning.json_path,
         })
-        .collect();
-
+        .collect::<Vec<_>>();
+    let (raw_response, parsed_response, parser_warnings, validation_error) = match sample
+        .raw_json
+        .as_deref()
+    {
+        Some(raw) => match serde_json::from_str(raw) {
+            Ok(value) => {
+                let (parsed_response, parser_warnings) =
+                    parsers::parse_endpoint(&DAILY_WORKSPACE_USAGE, &value);
+                let semantic_error = parsers::validate_endpoint_semantics(
+                    &DAILY_WORKSPACE_USAGE,
+                    &value,
+                    parsed_response.as_ref(),
+                )
+                .err()
+                .map(|error| api_client::endpoint_semantic_error(&DAILY_WORKSPACE_USAGE, &error));
+                (
+                    Some(value),
+                    parsed_response,
+                    parser_warnings,
+                    semantic_error,
+                )
+            }
+            Err(error) => (
+                None,
+                None,
+                stored_parser_warnings,
+                Some(format!("Cached raw JSON could not be parsed: {error}")),
+            ),
+        },
+        None if sample.parser_name == DAILY_WORKSPACE_USAGE.parser.name
+            && sample.parser_version == DAILY_WORKSPACE_USAGE.parser.version =>
+        {
+            (None, Some(projected_response), stored_parser_warnings, None)
+        }
+        None => (
+            None,
+            None,
+            stored_parser_warnings,
+            Some(format!(
+                "Cached projection uses {}@{} but the current parser is {}@{}.",
+                sample.parser_name,
+                sample.parser_version,
+                DAILY_WORKSPACE_USAGE.parser.name,
+                DAILY_WORKSPACE_USAGE.parser.version,
+            )),
+        ),
+    };
+    let ok = sample.ok && validation_error.is_none() && parsed_response.is_some();
+    let error = if ok {
+        None
+    } else {
+        sample
+            .error
+            .clone()
+            .or(validation_error)
+            .or_else(|| Some("Cached endpoint sample is not usable.".to_string()))
+    };
     EndpointResult {
         key: DAILY_WORKSPACE_USAGE.key.to_string(),
         endpoint: sample.url,
@@ -867,13 +1038,13 @@ fn cached_daily_workspace_endpoint_result(
         parser_name: sample.parser_name,
         parser_version: sample.parser_version,
         purpose: DAILY_WORKSPACE_USAGE.purpose.to_string(),
-        ok: true,
+        ok,
         status: sample.status_code,
         duration_ms: 0,
         raw_response,
-        parsed_response,
+        parsed_response: ok.then_some(parsed_response).flatten(),
         parser_warnings,
-        error: None,
+        error,
         source: EndpointResultSource::Cache,
         cached_at_ms: Some(cached_at_ms),
     }
@@ -894,16 +1065,16 @@ fn cached_daily_workspace_rows(
             .or_default()
             .push(parsers::DailyClientUsage {
                 client_id: client.client_id.clone(),
-                totals: daily_usage_totals(
-                    client.users,
-                    client.threads,
-                    client.turns,
-                    client.credits,
-                    client.uncached_text_input_tokens,
-                    client.cached_text_input_tokens,
-                    client.text_output_tokens,
-                    client.text_total_tokens,
-                ),
+                totals: parsers::DailyUsageTotals {
+                    users: client.users,
+                    threads: client.threads,
+                    turns: client.turns,
+                    credits: client.credits,
+                    uncached_text_input_tokens: client.uncached_text_input_tokens,
+                    cached_text_input_tokens: client.cached_text_input_tokens,
+                    text_output_tokens: client.text_output_tokens,
+                    text_total_tokens: client.text_total_tokens,
+                },
             });
     }
 
@@ -933,41 +1104,438 @@ fn cached_daily_workspace_rows(
         .filter(|row| row.endpoint_sample_id == sample_id)
         .map(|row| parsers::DailyUsageRow {
             date: row.usage_date.clone(),
-            totals: daily_usage_totals(
-                row.users,
-                row.threads,
-                row.turns,
-                row.credits,
-                row.uncached_text_input_tokens,
-                row.cached_text_input_tokens,
-                row.text_output_tokens,
-                row.text_total_tokens,
-            ),
+            totals: parsers::DailyUsageTotals {
+                users: row.users,
+                threads: row.threads,
+                turns: row.turns,
+                credits: row.credits,
+                uncached_text_input_tokens: row.uncached_text_input_tokens,
+                cached_text_input_tokens: row.cached_text_input_tokens,
+                text_output_tokens: row.text_output_tokens,
+                text_total_tokens: row.text_total_tokens,
+            },
             clients: clients_by_date.remove(&row.usage_date).unwrap_or_default(),
             models: models_by_date.remove(&row.usage_date).unwrap_or_default(),
         })
         .collect()
 }
 
-fn daily_usage_totals(
-    users: i64,
-    threads: i64,
-    turns: i64,
-    credits: f64,
-    uncached_text_input_tokens: i64,
-    cached_text_input_tokens: i64,
-    text_output_tokens: i64,
-    text_total_tokens: i64,
-) -> parsers::DailyUsageTotals {
-    parsers::DailyUsageTotals {
-        users,
-        threads,
-        turns,
+struct AppServerQuotaAttempt {
+    result: Result<app_server::AppServerQuotaSnapshot, String>,
+    duration_ms: i64,
+}
+
+struct RoutedQuota {
+    usage: EndpointResult,
+    reset_credits: EndpointResult,
+    resolution: data_sources::RuntimeResolution,
+    shadow_endpoint_results: Vec<EndpointResult>,
+}
+
+async fn query_app_server_quota(app: &tauri::AppHandle, auth_path: &Path) -> AppServerQuotaAttempt {
+    let started_at = now_ms();
+    let result = match app.try_state::<app_server::AppServerManager>() {
+        Some(manager) => manager.read_quota_snapshot(auth_path).await,
+        None => Err("Codex app-server runtime is unavailable.".to_string()),
+    };
+    AppServerQuotaAttempt {
+        result,
+        duration_ms: now_ms().saturating_sub(started_at),
+    }
+}
+
+fn route_quota_capability(
+    app_server_attempt: AppServerQuotaAttempt,
+    backend_usage: EndpointResult,
+    backend_reset_credits: EndpointResult,
+    collected_at_ms: i64,
+) -> RoutedQuota {
+    match app_server_attempt.result {
+        Ok(snapshot) => {
+            let selected_bucket_id = snapshot.selected_bucket_id.clone();
+            let shadow_endpoint_results = [&backend_usage, &backend_reset_credits]
+                .into_iter()
+                .filter(|endpoint| endpoint.source != EndpointResultSource::Empty)
+                .cloned()
+                .collect();
+            let (usage, reset_credits, supplemental_providers) = app_server_quota_endpoint_results(
+                snapshot,
+                app_server_attempt.duration_ms,
+                &backend_usage,
+                &backend_reset_credits,
+            );
+            let shadow = match (
+                usage.parsed_response.as_ref(),
+                reset_credits.parsed_response.as_ref(),
+                backend_usage.parsed_response.as_ref(),
+                backend_reset_credits.parsed_response.as_ref(),
+            ) {
+                (
+                    Some(primary_usage),
+                    Some(primary_reset),
+                    Some(shadow_usage),
+                    Some(shadow_reset),
+                ) if backend_usage.ok && backend_reset_credits.ok => {
+                    data_sources::compare_quota_shadow(
+                        primary_usage,
+                        primary_reset,
+                        shadow_usage,
+                        shadow_reset,
+                    )
+                }
+                _ => data_sources::shadow_unavailable(
+                    "Backend shadow quota data was unavailable for comparison.",
+                ),
+            };
+            let bucket_detail = Some(format!(
+                "Codex app-server quota bucket '{selected_bucket_id}' selected."
+            ));
+
+            RoutedQuota {
+                usage,
+                reset_credits,
+                resolution: data_sources::RuntimeResolution {
+                    capability_key: data_sources::QUOTA_CAPABILITY_KEY.to_string(),
+                    provider: Some(data_sources::ProviderKind::AppServer),
+                    supplemental_providers,
+                    fallback_used: false,
+                    transport_source: data_sources::TransportSource::Live,
+                    status: data_sources::RouteStatus::Success,
+                    adapter_version: Some(app_server::APP_SERVER_QUOTA_ADAPTER_VERSION.to_string()),
+                    collected_at_ms,
+                    detail: bucket_detail,
+                    shadow: Some(shadow),
+                },
+                shadow_endpoint_results,
+            }
+        }
+        Err(app_server_error) => {
+            let provider = (backend_usage.ok || backend_reset_credits.ok)
+                .then_some(data_sources::ProviderKind::BackendApi);
+            let status = route_status(backend_usage.ok, backend_reset_credits.ok);
+            let transport_source = if backend_usage.ok {
+                transport_source(backend_usage.source)
+            } else if backend_reset_credits.ok {
+                transport_source(backend_reset_credits.source)
+            } else {
+                data_sources::TransportSource::Empty
+            };
+
+            RoutedQuota {
+                usage: backend_usage,
+                reset_credits: backend_reset_credits,
+                resolution: data_sources::RuntimeResolution {
+                    capability_key: data_sources::QUOTA_CAPABILITY_KEY.to_string(),
+                    provider,
+                    supplemental_providers: Vec::new(),
+                    fallback_used: true,
+                    transport_source,
+                    status,
+                    adapter_version: provider.map(|_| "wham_usage_v2+reset_credits_v1".to_string()),
+                    collected_at_ms,
+                    detail: Some(app_server_error.clone()),
+                    shadow: Some(data_sources::ShadowComparison {
+                        status: data_sources::ShadowStatus::Unavailable,
+                        primary_provider: data_sources::ProviderKind::BackendApi,
+                        shadow_provider: data_sources::ProviderKind::AppServer,
+                        differing_fields: Vec::new(),
+                        summary: app_server_error,
+                    }),
+                },
+                shadow_endpoint_results: Vec::new(),
+            }
+        }
+    }
+}
+
+fn app_server_quota_endpoint_results(
+    mut snapshot: app_server::AppServerQuotaSnapshot,
+    duration_ms: i64,
+    backend_usage: &EndpointResult,
+    backend_reset_credits: &EndpointResult,
+) -> (
+    EndpointResult,
+    EndpointResult,
+    Vec<data_sources::ProviderKind>,
+) {
+    let mut access = snapshot.access;
+    let mut windows = snapshot.windows;
+    let mut backend_supplemented = false;
+    if let Some(parsers::ParsedEndpointData::WhamUsage {
+        windows: backend_windows,
+        access: backend_access,
+    }) = backend_usage
+        .parsed_response
+        .as_ref()
+        .filter(|_| backend_usage.ok)
+    {
+        backend_supplemented |= supplement_app_server_windows(&mut windows, backend_windows);
+        if access.plan_type.is_none() && backend_access.plan_type.is_some() {
+            access.plan_type = backend_access.plan_type.clone();
+            backend_supplemented = true;
+        }
+        if access.allowed.is_none() && backend_access.allowed.is_some() {
+            access.allowed = backend_access.allowed;
+            backend_supplemented = true;
+        }
+        if backend_access.limit_reached.is_some() {
+            access.limit_reached = backend_access.limit_reached;
+            backend_supplemented = true;
+        }
+        if backend_access.rate_limit_reached_type.is_some() {
+            access.rate_limit_reached_type = backend_access.rate_limit_reached_type.clone();
+            backend_supplemented = true;
+        }
+        if backend_access.rate_limit_reached_details.is_some() {
+            access.rate_limit_reached_details = backend_access.rate_limit_reached_details.clone();
+            backend_supplemented = true;
+        }
+    }
+    let total_earned_count = match backend_reset_credits
+        .parsed_response
+        .as_ref()
+        .filter(|_| backend_reset_credits.ok)
+    {
+        Some(parsers::ParsedEndpointData::RateLimitResetCredits {
+            available_count,
+            total_earned_count,
+            ..
+        }) => {
+            if snapshot.reset_credit_available_count.is_none() && available_count.is_some() {
+                snapshot.reset_credit_available_count = *available_count;
+                backend_supplemented = true;
+            }
+            backend_supplemented |= total_earned_count.is_some();
+            *total_earned_count
+        }
+        _ => None,
+    };
+    let usage = app_server_endpoint_result(
+        &APP_SERVER_RATE_LIMITS,
+        duration_ms,
+        parsers::ParsedEndpointData::WhamUsage { windows, access },
+    );
+    let mut reset_credits = app_server_endpoint_result(
+        &APP_SERVER_RATE_LIMIT_RESET_CREDITS,
+        duration_ms,
+        parsers::ParsedEndpointData::RateLimitResetCredits {
+            available_count: snapshot.reset_credit_available_count,
+            total_earned_count,
+            credits: snapshot.reset_credits,
+        },
+    );
+    reset_credits.raw_response =
+        sanitized_reset_credit_payload(reset_credits.parsed_response.as_ref());
+    let supplemental_providers = if backend_supplemented {
+        vec![data_sources::ProviderKind::BackendApi]
+    } else {
+        Vec::new()
+    };
+
+    (usage, reset_credits, supplemental_providers)
+}
+
+fn supplement_app_server_windows(
+    app_server_windows: &mut Vec<parsers::ParsedUsageWindow>,
+    backend_windows: &[parsers::ParsedUsageWindow],
+) -> bool {
+    let mut supplemented = false;
+
+    for backend_window in backend_windows {
+        let matching_index = app_server_windows.iter().position(|app_server_window| {
+            quota_windows_are_equivalent(app_server_window, backend_window)
+        });
+        if let Some(index) = matching_index {
+            let app_server_window = &mut app_server_windows[index];
+            supplemented |= fill_missing(
+                &mut app_server_window.used_percent,
+                backend_window.used_percent,
+            );
+            supplemented |= fill_missing(
+                &mut app_server_window.limit_window_seconds,
+                backend_window.limit_window_seconds,
+            );
+            supplemented |= fill_missing(&mut app_server_window.reset_at, backend_window.reset_at);
+            supplemented |= fill_missing(
+                &mut app_server_window.reset_at_ms,
+                backend_window.reset_at_ms,
+            );
+            supplemented |= fill_missing(
+                &mut app_server_window.reset_after_seconds,
+                backend_window.reset_after_seconds,
+            );
+            continue;
+        }
+
+        let mut supplemental_window = backend_window.clone();
+        if app_server_windows
+            .iter()
+            .any(|window| window.window_key == supplemental_window.window_key)
+        {
+            supplemental_window.window_key =
+                unique_supplemental_window_key(app_server_windows, backend_window);
+        }
+        app_server_windows.push(supplemental_window);
+        supplemented = true;
+    }
+
+    supplemented
+}
+
+fn quota_windows_are_equivalent(
+    app_server_window: &parsers::ParsedUsageWindow,
+    backend_window: &parsers::ParsedUsageWindow,
+) -> bool {
+    match (
+        app_server_window.limit_window_seconds,
+        backend_window.limit_window_seconds,
+    ) {
+        (Some(app_server_seconds), Some(backend_seconds)) => app_server_seconds == backend_seconds,
+        _ => app_server_window.window_key == backend_window.window_key,
+    }
+}
+
+fn fill_missing<T: Copy>(target: &mut Option<T>, supplemental: Option<T>) -> bool {
+    if target.is_none() && supplemental.is_some() {
+        *target = supplemental;
+        true
+    } else {
+        false
+    }
+}
+
+fn unique_supplemental_window_key(
+    existing: &[parsers::ParsedUsageWindow],
+    window: &parsers::ParsedUsageWindow,
+) -> String {
+    let base = window
+        .limit_window_seconds
+        .map(|seconds| format!("backend_{seconds}"))
+        .unwrap_or_else(|| format!("backend_{}", window.window_key));
+    let mut candidate = base.clone();
+    let mut suffix = 2;
+    while existing.iter().any(|window| window.window_key == candidate) {
+        candidate = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+fn app_server_endpoint_result(
+    endpoint: &endpoints::EndpointDefinition,
+    duration_ms: i64,
+    parsed_response: parsers::ParsedEndpointData,
+) -> EndpointResult {
+    EndpointResult {
+        key: endpoint.key.to_string(),
+        endpoint: endpoint.url.to_string(),
+        method: endpoint.method.as_str().to_string(),
+        parser_name: endpoint.parser.name.to_string(),
+        parser_version: endpoint.parser.version,
+        purpose: endpoint.purpose.to_string(),
+        ok: true,
+        status: None,
+        duration_ms,
+        raw_response: None,
+        parsed_response: Some(parsed_response),
+        parser_warnings: Vec::new(),
+        error: None,
+        source: EndpointResultSource::Live,
+        cached_at_ms: None,
+    }
+}
+
+fn sanitized_reset_credit_payload(
+    parsed_response: Option<&parsers::ParsedEndpointData>,
+) -> Option<serde_json::Value> {
+    let parsers::ParsedEndpointData::RateLimitResetCredits {
+        available_count,
+        total_earned_count,
         credits,
-        uncached_text_input_tokens,
-        cached_text_input_tokens,
-        text_output_tokens,
-        text_total_tokens,
+    } = parsed_response?
+    else {
+        return None;
+    };
+
+    Some(serde_json::json!({
+        "available_count": available_count,
+        "total_earned_count": total_earned_count,
+        "credits": credits.iter().map(|credit| serde_json::json!({
+            "status": credit.status,
+            "title": credit.title,
+            "granted_at": credit.granted_at,
+            "granted_at_ms": credit.granted_at_ms,
+            "expires_at": credit.expires_at,
+            "expires_at_ms": credit.expires_at_ms,
+        })).collect::<Vec<_>>(),
+        "payload_kind": "sanitized_reset_credit_summary_v1",
+    }))
+}
+
+fn workspace_daily_resolution(
+    daily_workspace: &EndpointResult,
+    collected_at_ms: i64,
+) -> data_sources::RuntimeResolution {
+    let provider = daily_workspace
+        .ok
+        .then_some(data_sources::ProviderKind::BackendApi);
+    data_sources::RuntimeResolution {
+        capability_key: data_sources::WORKSPACE_DAILY_CAPABILITY_KEY.to_string(),
+        provider,
+        supplemental_providers: Vec::new(),
+        fallback_used: false,
+        transport_source: transport_source(daily_workspace.source),
+        status: if daily_workspace.ok {
+            data_sources::RouteStatus::Success
+        } else {
+            data_sources::RouteStatus::Unavailable
+        },
+        adapter_version: provider.map(|_| "daily_workspace_usage_v1".to_string()),
+        collected_at_ms,
+        detail: daily_workspace.error.clone(),
+        shadow: None,
+    }
+}
+
+fn route_status(usage_ok: bool, reset_credits_ok: bool) -> data_sources::RouteStatus {
+    match (usage_ok, reset_credits_ok) {
+        (true, true) => data_sources::RouteStatus::Success,
+        (true, false) | (false, true) => data_sources::RouteStatus::Partial,
+        (false, false) => data_sources::RouteStatus::Unavailable,
+    }
+}
+
+fn transport_source(source: EndpointResultSource) -> data_sources::TransportSource {
+    match source {
+        EndpointResultSource::Live => data_sources::TransportSource::Live,
+        EndpointResultSource::Cache => data_sources::TransportSource::Cache,
+        EndpointResultSource::Empty => data_sources::TransportSource::Empty,
+    }
+}
+
+fn unavailable_dashboard_data_sources(
+    collected_at_ms: i64,
+    detail: Option<String>,
+) -> data_sources::DashboardDataSources {
+    data_sources::DashboardDataSources {
+        resolutions: [
+            data_sources::QUOTA_CAPABILITY_KEY,
+            data_sources::WORKSPACE_DAILY_CAPABILITY_KEY,
+        ]
+        .into_iter()
+        .map(|capability_key| data_sources::RuntimeResolution {
+            capability_key: capability_key.to_string(),
+            provider: None,
+            supplemental_providers: Vec::new(),
+            fallback_used: false,
+            transport_source: data_sources::TransportSource::Empty,
+            status: data_sources::RouteStatus::Unavailable,
+            adapter_version: None,
+            collected_at_ms,
+            detail: detail.clone(),
+            shadow: None,
+        })
+        .collect(),
     }
 }
 
@@ -1044,24 +1612,40 @@ async fn refresh_codex_usage(app: tauri::AppHandle) -> CodexUsageResult {
     }
 }
 
+struct DashboardCollectionPayload {
+    usage: EndpointResult,
+    daily_workspace: EndpointResult,
+    reset_credits: EndpointResult,
+    data_sources: data_sources::DashboardDataSources,
+    shadow_endpoint_results: Vec<EndpointResult>,
+    error: Option<String>,
+}
+
 fn finalize_dashboard(
     app: &tauri::AppHandle,
     app_settings: &settings::AppSettings,
     credentials: &CodexCredentials,
-    usage: EndpointResult,
-    daily_workspace: EndpointResult,
-    reset_credits: EndpointResult,
-    error: Option<String>,
+    payload: DashboardCollectionPayload,
 ) -> CodexDashboardResult {
+    let DashboardCollectionPayload {
+        usage,
+        daily_workspace,
+        reset_credits,
+        data_sources,
+        shadow_endpoint_results,
+        error,
+    } = payload;
     let metric_config = metric_config(app_settings);
     let derived_metrics = metrics::derive_dashboard_metrics_with_config(
         usage.parsed_response.as_ref(),
         daily_workspace.parsed_response.as_ref(),
         &metric_config,
     );
+    let error =
+        error.or_else(|| dashboard_endpoint_error(&usage, &daily_workspace, &reset_credits));
 
     let mut result = CodexDashboardResult {
-        success: usage.ok && daily_workspace.ok,
+        success: usage.ok && daily_workspace.ok && reset_credits.ok,
         queried_at: now_ms(),
         credential_status: credentials.status,
         credential_message: credentials.message.clone(),
@@ -1072,6 +1656,8 @@ fn finalize_dashboard(
         usage,
         daily_workspace,
         reset_credits,
+        data_sources,
+        shadow_endpoint_results,
         manual_subscription: subscription::manual_subscription_info(
             &app_settings.manual_subscription.raw_text,
             &app_settings.manual_subscription.chatgpt_plan,
@@ -1091,6 +1677,25 @@ fn finalize_dashboard(
     record_tray_usage_summary(app, &result);
     record_dashboard_notifications(app, &result);
     result
+}
+
+fn dashboard_endpoint_error(
+    usage: &EndpointResult,
+    daily_workspace: &EndpointResult,
+    reset_credits: &EndpointResult,
+) -> Option<String> {
+    let errors = [usage, daily_workspace, reset_credits]
+        .into_iter()
+        .filter(|endpoint| !endpoint.ok)
+        .map(|endpoint| {
+            format!(
+                "{}: {}",
+                endpoint.key,
+                endpoint.error.as_deref().unwrap_or("endpoint unavailable")
+            )
+        })
+        .collect::<Vec<_>>();
+    (!errors.is_empty()).then(|| errors.join("; "))
 }
 
 fn refresh_dashboard_subscription_period(
@@ -1174,6 +1779,17 @@ fn record_dashboard_notifications(app: &tauri::AppHandle, result: &CodexDashboar
             "Codex daily usage endpoint failed",
             result.daily_workspace.error.clone().unwrap_or_else(|| {
                 "daily_workspace_usage did not return a successful response.".to_string()
+            }),
+            "api",
+        ));
+    }
+    if !result.reset_credits.ok {
+        candidates.push(notifications::candidate(
+            "endpoint_failure:rate_limit_reset_credits",
+            "error",
+            "Codex reset credits endpoint failed",
+            result.reset_credits.error.clone().unwrap_or_else(|| {
+                "rate_limit_reset_credits did not return a successful response.".to_string()
             }),
             "api",
         ));
@@ -1301,7 +1917,27 @@ fn persist_dashboard_snapshot(
         }
     };
 
-    match storage::write_snapshot(&db_path, &snapshot, &samples, &projection) {
+    let capability_provenance = match result
+        .data_sources
+        .resolutions
+        .iter()
+        .map(|resolution| resolution.to_storage(&snapshot_id))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(provenance) => provenance,
+        Err(error) => {
+            result.storage_error = Some(error);
+            return;
+        }
+    };
+
+    match storage::write_snapshot_with_provenance(
+        &db_path,
+        &snapshot,
+        &samples,
+        &projection,
+        &capability_provenance,
+    ) {
         Ok(info) => {
             result.snapshot = Some(info);
             if let Some(retention_days) = app_settings.history_retention_days {
@@ -1321,18 +1957,30 @@ fn endpoint_samples_for_snapshot(
     result: &CodexDashboardResult,
     save_raw_responses: bool,
 ) -> Result<Vec<storage::NewEndpointSample>, String> {
-    let mut samples = vec![endpoint_sample_for_result(
-        snapshot_id,
-        collected_at_ms,
-        &result.usage,
-        save_raw_responses,
-    )?];
+    let mut endpoints = vec![&result.usage];
 
     if result.daily_workspace.source != EndpointResultSource::Cache {
+        endpoints.push(&result.daily_workspace);
+    }
+
+    endpoints.push(&result.reset_credits);
+    endpoints.extend(
+        result
+            .shadow_endpoint_results
+            .iter()
+            .filter(|endpoint| endpoint.source != EndpointResultSource::Empty),
+    );
+
+    let mut seen_keys = std::collections::BTreeSet::new();
+    let mut samples = Vec::new();
+    for endpoint in endpoints {
+        if !seen_keys.insert(endpoint.key.as_str()) {
+            continue;
+        }
         samples.push(endpoint_sample_for_result(
             snapshot_id,
             collected_at_ms,
-            &result.daily_workspace,
+            endpoint,
             save_raw_responses,
         )?);
     }
@@ -1381,9 +2029,17 @@ pub(crate) fn endpoint_sample_for_result(
 }
 
 fn dashboard_overall_status(result: &CodexDashboardResult) -> &'static str {
-    if result.usage.ok && result.daily_workspace.ok {
+    let successful_endpoints = [
+        result.usage.ok,
+        result.daily_workspace.ok,
+        result.reset_credits.ok,
+    ]
+    .into_iter()
+    .filter(|ok| *ok)
+    .count();
+    if successful_endpoints == 3 {
         "success"
-    } else if result.usage.ok || result.daily_workspace.ok {
+    } else if successful_endpoints > 0 {
         "partial_failure"
     } else {
         "failure"
@@ -1447,6 +2103,72 @@ pub(crate) fn now_ms() -> i64 {
 mod tests {
     use super::*;
 
+    fn quota_result(windows: Vec<parsers::ParsedUsageWindow>) -> EndpointResult {
+        app_server_endpoint_result(
+            &WHAM_USAGE,
+            20,
+            parsers::ParsedEndpointData::WhamUsage {
+                windows,
+                access: parsers::ParsedUsageAccess {
+                    allowed: Some(true),
+                    ..parsers::ParsedUsageAccess::default()
+                },
+            },
+        )
+    }
+
+    fn reset_credit_result(available_count: i64, total_earned_count: i64) -> EndpointResult {
+        app_server_endpoint_result(
+            &RATE_LIMIT_RESET_CREDITS,
+            20,
+            parsers::ParsedEndpointData::RateLimitResetCredits {
+                available_count: Some(available_count),
+                total_earned_count: Some(total_earned_count),
+                credits: Vec::new(),
+            },
+        )
+    }
+
+    fn quota_window(
+        key: &str,
+        used_percent: f64,
+        limit_window_seconds: i64,
+        reset_at_ms: i64,
+    ) -> parsers::ParsedUsageWindow {
+        parsers::ParsedUsageWindow {
+            window_key: key.to_string(),
+            used_percent: Some(used_percent),
+            limit_window_seconds: Some(limit_window_seconds),
+            reset_at: Some(reset_at_ms / 1_000),
+            reset_at_ms: Some(reset_at_ms),
+            reset_after_seconds: Some(60),
+        }
+    }
+
+    fn empty_snapshot_detail_for_sample(
+        sample: &storage::EndpointSampleRecord,
+    ) -> storage::SnapshotDetail {
+        storage::SnapshotDetail {
+            snapshot: storage::SnapshotSummary {
+                id: sample.snapshot_id.clone(),
+                collected_at_ms: sample.collected_at_ms,
+                account_id: Some("account".to_string()),
+                credential_status: "valid".to_string(),
+                overall_status: "success".to_string(),
+                created_at_ms: sample.collected_at_ms,
+                endpoint_sample_count: 1,
+            },
+            endpoint_samples: vec![sample.clone()],
+            usage_windows: Vec::new(),
+            daily_usage_rows: Vec::new(),
+            daily_client_rows: Vec::new(),
+            daily_model_rows: Vec::new(),
+            parser_warnings: Vec::new(),
+            derived_metric_snapshots: Vec::new(),
+            capability_provenance: Vec::new(),
+        }
+    }
+
     #[test]
     fn completed_refresh_only_satisfies_requests_that_were_already_waiting() {
         let first_request = Instant::now();
@@ -1473,7 +2195,50 @@ mod tests {
     }
 
     #[test]
-    fn cached_daily_workspace_result_rehydrates_projected_rows() {
+    fn route_status_maps_the_complete_backend_endpoint_matrix() {
+        assert_eq!(route_status(true, true), data_sources::RouteStatus::Success);
+        assert_eq!(
+            route_status(true, false),
+            data_sources::RouteStatus::Partial
+        );
+        assert_eq!(
+            route_status(false, true),
+            data_sources::RouteStatus::Partial
+        );
+        assert_eq!(
+            route_status(false, false),
+            data_sources::RouteStatus::Unavailable
+        );
+    }
+
+    #[test]
+    fn reset_credit_history_payload_excludes_private_fields() {
+        let parsed = parsers::ParsedEndpointData::RateLimitResetCredits {
+            available_count: Some(1),
+            total_earned_count: Some(2),
+            credits: vec![parsers::ParsedResetCredit {
+                status: "available".to_string(),
+                title: "Weekly reset".to_string(),
+                granted_at: Some("2026-08-01T00:00:00Z".to_string()),
+                granted_at_ms: Some(1_775_174_400_000),
+                expires_at: Some("2026-09-01T00:00:00Z".to_string()),
+                expires_at_ms: Some(1_777_852_800_000),
+            }],
+        };
+
+        let payload = sanitized_reset_credit_payload(Some(&parsed)).expect("sanitized payload");
+        let encoded = serde_json::to_string(&payload).expect("serialize payload");
+
+        assert_eq!(payload["available_count"], 1);
+        assert_eq!(payload["credits"][0]["title"], "Weekly reset");
+        assert_eq!(payload["payload_kind"], "sanitized_reset_credit_summary_v1");
+        assert!(!encoded.contains("profile_user_id"));
+        assert!(!encoded.contains("profile_image_url"));
+        assert!(!encoded.contains("\"id\""));
+    }
+
+    #[test]
+    fn cached_daily_workspace_result_reparses_current_raw_response() {
         let cached_at_ms = 1_800_000_000_000;
         let sample = storage::EndpointSampleRecord {
             id: "sample-daily".to_string(),
@@ -1484,10 +2249,13 @@ mod tests {
             status_code: Some(200),
             duration_ms: 345,
             ok: true,
-            raw_json: Some(r#"{"rows":[]}"#.to_string()),
+            raw_json: Some(
+                r#"{"data":[{"date":"2026-07-02","totals":{"users":1,"threads":2,"turns":3,"credits":4,"uncached_text_input_tokens":5,"cached_text_input_tokens":6,"text_output_tokens":7,"text_total_tokens":18},"clients":[{"client_id":"codex","users":1,"threads":2,"turns":3,"credits":4,"uncached_text_input_tokens":5,"cached_text_input_tokens":6,"text_output_tokens":7,"text_total_tokens":18}],"models":[{"model":"gpt-5.5","users":1,"threads":2,"turns":3,"credits":4}]}]}"#
+                    .to_string(),
+            ),
             error: None,
             parser_name: "daily_workspace_usage".to_string(),
-            parser_version: 2,
+            parser_version: DAILY_WORKSPACE_USAGE.parser.version,
             schema_hash: None,
             collected_at_ms: cached_at_ms,
         };
@@ -1516,7 +2284,7 @@ mod tests {
                 cached_text_input_tokens: 6,
                 text_output_tokens: 7,
                 text_total_tokens: 18,
-                parser_version: 2,
+                parser_version: DAILY_WORKSPACE_USAGE.parser.version,
             }],
             daily_client_rows: vec![storage::DailyClientRowRecord {
                 snapshot_id: "snapshot-daily".to_string(),
@@ -1532,7 +2300,7 @@ mod tests {
                 cached_text_input_tokens: 6,
                 text_output_tokens: 7,
                 text_total_tokens: 18,
-                parser_version: 2,
+                parser_version: DAILY_WORKSPACE_USAGE.parser.version,
             }],
             daily_model_rows: vec![storage::DailyModelRowRecord {
                 snapshot_id: "snapshot-daily".to_string(),
@@ -1544,20 +2312,21 @@ mod tests {
                 threads: 2,
                 turns: 3,
                 credits: 4.0,
-                parser_version: 2,
+                parser_version: DAILY_WORKSPACE_USAGE.parser.version,
             }],
             parser_warnings: vec![storage::ParserWarningRecord {
                 id: "warning-daily".to_string(),
                 endpoint_sample_id: "sample-daily".to_string(),
                 endpoint_key: DAILY_WORKSPACE_USAGE.key.to_string(),
                 parser_name: "daily_workspace_usage".to_string(),
-                parser_version: 2,
+                parser_version: DAILY_WORKSPACE_USAGE.parser.version,
                 warning_key: "shape".to_string(),
                 message: "shape drift".to_string(),
                 json_path: Some("$.rows".to_string()),
                 created_at_ms: cached_at_ms,
             }],
             derived_metric_snapshots: Vec::new(),
+            capability_provenance: Vec::new(),
         };
 
         let result = cached_daily_workspace_endpoint_result(sample, detail);
@@ -1565,7 +2334,7 @@ mod tests {
         assert_eq!(result.source, EndpointResultSource::Cache);
         assert_eq!(result.cached_at_ms, Some(cached_at_ms));
         assert_eq!(result.duration_ms, 0);
-        assert_eq!(result.parser_warnings.len(), 1);
+        assert!(result.parser_warnings.is_empty());
         let Some(parsers::ParsedEndpointData::DailyWorkspaceUsage { rows }) =
             result.parsed_response
         else {
@@ -1576,5 +2345,277 @@ mod tests {
         assert_eq!(rows[0].totals.text_total_tokens, 18);
         assert_eq!(rows[0].clients[0].client_id, "codex");
         assert_eq!(rows[0].models[0].model, "gpt-5.5");
+    }
+
+    #[test]
+    fn cached_daily_projection_without_raw_requires_the_current_parser_version() {
+        let cached_at_ms = 1_800_000_000_000;
+        let current_sample = storage::EndpointSampleRecord {
+            id: "sample-current-daily".to_string(),
+            snapshot_id: "snapshot-current-daily".to_string(),
+            endpoint_key: DAILY_WORKSPACE_USAGE.key.to_string(),
+            method: "GET".to_string(),
+            url: "https://example.test/daily".to_string(),
+            status_code: Some(200),
+            duration_ms: 10,
+            ok: true,
+            raw_json: None,
+            error: None,
+            parser_name: DAILY_WORKSPACE_USAGE.parser.name.to_string(),
+            parser_version: DAILY_WORKSPACE_USAGE.parser.version,
+            schema_hash: None,
+            collected_at_ms: cached_at_ms,
+        };
+        let current_result = cached_daily_workspace_endpoint_result(
+            current_sample.clone(),
+            empty_snapshot_detail_for_sample(&current_sample),
+        );
+
+        assert!(current_result.ok);
+        assert!(matches!(
+            current_result.parsed_response,
+            Some(parsers::ParsedEndpointData::DailyWorkspaceUsage { rows }) if rows.is_empty()
+        ));
+
+        let stale_sample = storage::EndpointSampleRecord {
+            id: "sample-stale-daily".to_string(),
+            snapshot_id: "snapshot-stale-daily".to_string(),
+            parser_version: DAILY_WORKSPACE_USAGE.parser.version.saturating_add(1),
+            ..current_sample
+        };
+        let stale_result = cached_daily_workspace_endpoint_result(
+            stale_sample.clone(),
+            empty_snapshot_detail_for_sample(&stale_sample),
+        );
+
+        assert!(!stale_result.ok);
+        assert!(stale_result.parsed_response.is_none());
+        assert!(stale_result
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("current parser")));
+    }
+
+    #[test]
+    fn quota_route_prefers_app_server_and_retains_backend_only_fields() {
+        let primary = quota_window("primary", 25.0, 18_000, 1_800_000_000_000);
+        let secondary = quota_window("secondary", 40.0, 604_800, 1_800_604_800_000);
+        let backend_usage = quota_result(vec![primary.clone(), secondary.clone()]);
+        let backend_reset = reset_credit_result(2, 7);
+        let routed = route_quota_capability(
+            AppServerQuotaAttempt {
+                result: Ok(app_server::AppServerQuotaSnapshot {
+                    selected_bucket_id: "codex".to_string(),
+                    windows: vec![parsers::ParsedUsageWindow {
+                        reset_after_seconds: None,
+                        ..primary
+                    }],
+                    access: parsers::ParsedUsageAccess {
+                        plan_type: Some("pro".to_string()),
+                        allowed: Some(false),
+                        ..parsers::ParsedUsageAccess::default()
+                    },
+                    reset_credit_available_count: Some(2),
+                    reset_credits: Vec::new(),
+                }),
+                duration_ms: 15,
+            },
+            backend_usage,
+            backend_reset,
+            1_800_000_000_000,
+        );
+
+        assert_eq!(routed.usage.key, APP_SERVER_RATE_LIMITS.key);
+        assert_eq!(
+            routed.resolution.provider,
+            Some(data_sources::ProviderKind::AppServer)
+        );
+        assert_eq!(
+            routed.resolution.supplemental_providers,
+            vec![data_sources::ProviderKind::BackendApi]
+        );
+        assert_eq!(routed.shadow_endpoint_results.len(), 2);
+        assert!(matches!(
+            routed
+                .resolution
+                .shadow
+                .as_ref()
+                .map(|shadow| shadow.status),
+            Some(data_sources::ShadowStatus::Mismatch)
+        ));
+        assert_eq!(
+            routed
+                .resolution
+                .shadow
+                .as_ref()
+                .map(|shadow| shadow.differing_fields.clone()),
+            Some(vec!["access.allowed".to_string()])
+        );
+        let Some(parsers::ParsedEndpointData::WhamUsage { windows, access }) =
+            routed.usage.parsed_response
+        else {
+            panic!("expected routed quota windows");
+        };
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].reset_after_seconds, Some(60));
+        assert_eq!(windows[1].limit_window_seconds, Some(604_800));
+        assert_eq!(access.allowed, Some(false));
+        let Some(parsers::ParsedEndpointData::RateLimitResetCredits {
+            total_earned_count, ..
+        }) = routed.reset_credits.parsed_response
+        else {
+            panic!("expected routed reset credits");
+        };
+        assert_eq!(total_earned_count, Some(7));
+    }
+
+    #[test]
+    fn quota_route_supplements_null_app_server_reset_count_without_falling_back() {
+        let primary = quota_window("primary", 25.0, 18_000, 1_800_000_000_000);
+        let routed = route_quota_capability(
+            AppServerQuotaAttempt {
+                result: Ok(app_server::AppServerQuotaSnapshot {
+                    selected_bucket_id: "codex".to_string(),
+                    windows: vec![primary.clone()],
+                    access: parsers::ParsedUsageAccess::default(),
+                    reset_credit_available_count: None,
+                    reset_credits: Vec::new(),
+                }),
+                duration_ms: 15,
+            },
+            quota_result(vec![primary]),
+            reset_credit_result(3, 9),
+            1_800_000_000_000,
+        );
+
+        assert_eq!(routed.usage.key, APP_SERVER_RATE_LIMITS.key);
+        assert_eq!(
+            routed.reset_credits.key,
+            APP_SERVER_RATE_LIMIT_RESET_CREDITS.key
+        );
+        assert_eq!(
+            routed.resolution.provider,
+            Some(data_sources::ProviderKind::AppServer)
+        );
+        assert!(!routed.resolution.fallback_used);
+        assert_eq!(
+            routed.resolution.supplemental_providers,
+            vec![data_sources::ProviderKind::BackendApi]
+        );
+        let Some(parsers::ParsedEndpointData::RateLimitResetCredits {
+            available_count,
+            total_earned_count,
+            ..
+        }) = routed.reset_credits.parsed_response
+        else {
+            panic!("expected routed reset credits");
+        };
+        assert_eq!(available_count, Some(3));
+        assert_eq!(total_earned_count, Some(9));
+    }
+
+    #[test]
+    fn quota_route_falls_back_to_backend_when_app_server_is_unavailable() {
+        let backend_usage = quota_result(vec![quota_window(
+            "primary",
+            25.0,
+            18_000,
+            1_800_000_000_000,
+        )]);
+        let backend_reset = reset_credit_result(1, 3);
+        let routed = route_quota_capability(
+            AppServerQuotaAttempt {
+                result: Err("app-server unavailable".to_string()),
+                duration_ms: 10,
+            },
+            backend_usage,
+            backend_reset,
+            1_800_000_000_000,
+        );
+
+        assert_eq!(routed.usage.key, WHAM_USAGE.key);
+        assert_eq!(
+            routed.resolution.provider,
+            Some(data_sources::ProviderKind::BackendApi)
+        );
+        assert!(routed.resolution.fallback_used);
+        assert_eq!(routed.resolution.status, data_sources::RouteStatus::Success);
+        assert!(routed.shadow_endpoint_results.is_empty());
+    }
+
+    #[test]
+    fn quota_route_does_not_claim_backend_provider_for_semantically_invalid_results() {
+        let mut backend_usage = quota_result(Vec::new());
+        backend_usage.ok = false;
+        backend_usage.parsed_response = None;
+        backend_usage.error = Some("semantic validation failed".to_string());
+        let mut backend_reset = reset_credit_result(0, 0);
+        backend_reset.ok = false;
+        backend_reset.parsed_response = None;
+        backend_reset.error = Some("semantic validation failed".to_string());
+
+        let routed = route_quota_capability(
+            AppServerQuotaAttempt {
+                result: Err("app-server unavailable".to_string()),
+                duration_ms: 10,
+            },
+            backend_usage,
+            backend_reset,
+            1_800_000_000_000,
+        );
+
+        assert_eq!(routed.resolution.provider, None);
+        assert_eq!(
+            routed.resolution.status,
+            data_sources::RouteStatus::Unavailable
+        );
+        assert_eq!(
+            routed.resolution.transport_source,
+            data_sources::TransportSource::Empty
+        );
+    }
+
+    #[test]
+    fn app_server_route_ignores_invalid_backend_supplement() {
+        let primary = quota_window("primary", 25.0, 18_000, 1_800_000_000_000);
+        let mut backend_usage = quota_result(vec![quota_window(
+            "secondary",
+            40.0,
+            604_800,
+            1_800_604_800_000,
+        )]);
+        backend_usage.ok = false;
+        let mut backend_reset = reset_credit_result(2, 7);
+        backend_reset.ok = false;
+        let routed = route_quota_capability(
+            AppServerQuotaAttempt {
+                result: Ok(app_server::AppServerQuotaSnapshot {
+                    selected_bucket_id: "codex".to_string(),
+                    windows: vec![primary],
+                    access: parsers::ParsedUsageAccess::default(),
+                    reset_credit_available_count: Some(2),
+                    reset_credits: Vec::new(),
+                }),
+                duration_ms: 15,
+            },
+            backend_usage,
+            backend_reset,
+            1_800_000_000_000,
+        );
+
+        assert!(routed.resolution.supplemental_providers.is_empty());
+        let Some(parsers::ParsedEndpointData::WhamUsage { windows, .. }) =
+            routed.usage.parsed_response
+        else {
+            panic!("expected App Server quota");
+        };
+        assert_eq!(windows.len(), 1);
+        let Some(parsers::ParsedEndpointData::RateLimitResetCredits {
+            total_earned_count, ..
+        }) = routed.reset_credits.parsed_response
+        else {
+            panic!("expected App Server reset credits");
+        };
+        assert_eq!(total_earned_count, None);
     }
 }

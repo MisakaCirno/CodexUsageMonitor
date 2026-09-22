@@ -12,7 +12,8 @@ parser 层负责把端点原始 JSON 转换为稳定的领域数据。它不负�
 - 将字段名归一化为前端/Rust API 模型使用的 camelCase。
 - 将直接来自 API 的值保留为解析字段。
 - 在有用时归一化时间戳，例如 `reset_at_ms`。
-- 当关键高层字段缺失或类型不对时发出 parser 警告。
+- 对解析器显式识别出的字段缺失和结构漂移发出 parser 警告；语义校验错误另行记录。
+- 在 transport 成功后执行端点级语义有效性校验；HTTP 2xx 不自动等于可用数据。
 - 给每个端点样本绑定 parser 名称和 parser 版本。
 
 ## 非职责
@@ -27,7 +28,7 @@ parser 层负责把端点原始 JSON 转换为稳定的领域数据。它不负�
 
 ## 当前解析模型
 
-### `wham_usage@1`
+### `wham_usage@2`
 
 ```text
 ParsedEndpointData::WhamUsage
@@ -70,6 +71,19 @@ ParsedEndpointData::DailyWorkspaceUsage
 ## 警告策略
 
 parser 警告是可恢复信号，不应该阻止原始响应存储。
+
+警告与“语义不可用”是两个不同层次。一个响应可以带警告但仍然可用；只有缺少
+能力所需的最小字段时，端点结果才会被标记为失败，并清空 `parsed_response`，从而
+阻止路由、补充、指标和投影消费不完整数据。此时 HTTP 状态、原始 Backend JSON
+和 parser 警告仍会保留。
+
+当前最小有效性规则：
+
+- `wham_usage`：至少一个额度窗口具有 `0..=100` 范围内的有限
+  `used_percent`；weekly-only 主窗口合法。
+- `daily_workspace_usage`：`data` 必须是数组；空数组合法，非空数组必须至少解析出
+  一条带日期的记录。
+- `rate_limit_reset_credits`：`available_count` 必须是非负整数；明细和累计值可选。
 
 例子：
 

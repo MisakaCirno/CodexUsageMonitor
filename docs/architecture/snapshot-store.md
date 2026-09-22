@@ -23,7 +23,7 @@ response. This is the foundation for history, reports, and parser reprocessing.
 
 The schema draft is in [storage-schema.sql](./storage-schema.sql).
 
-Runtime schema v4 currently creates and writes:
+Runtime schema v7 currently creates and writes:
 
 - `snapshots`
 - `endpoint_samples`
@@ -34,6 +34,9 @@ Runtime schema v4 currently creates and writes:
 - `daily_model_rows`
 - `parser_warnings`
 - `derived_metric_snapshots`
+- `codex_thread_rollup_cache`
+- `subscription_periods`
+- `snapshot_capability_provenance`
 
 ## Storage Strategy
 
@@ -82,6 +85,10 @@ Implemented after v2:
   `history_retention_days`.
 - Expose [Storage Diagnostics](./storage-diagnostics.md) for database file
   size, schema version, table counts, and raw response volume.
+- Add local thread-rollup caching in schema v5.
+- Add calibrated subscription periods in schema v6.
+- Add capability-level provider, fallback, supplement, and shadow-comparison
+  provenance in schema v7 without inventing provenance for older snapshots.
 
 Dashboard refresh is not blocked by storage failure. If writing fails, the
 dashboard still returns live API data and includes `storageError`.

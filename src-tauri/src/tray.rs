@@ -168,8 +168,12 @@ pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
     let cached_usage = crate::get_mini_usage(app.handle().clone());
     let five_hour_visible = five_hour_visible_for_mode(&cached_usage.quota_mode, false);
     let weekly_icon = build_quota_tray(app, &menu, TRAY_ID, tray_icon::QuotaWindow::SevenDays)?;
-    let five_hour_icon =
-        build_quota_tray(app, &menu, FIVE_HOUR_TRAY_ID, tray_icon::QuotaWindow::FiveHours)?;
+    let five_hour_icon = build_quota_tray(
+        app,
+        &menu,
+        FIVE_HOUR_TRAY_ID,
+        tray_icon::QuotaWindow::FiveHours,
+    )?;
     five_hour_icon.set_visible(five_hour_visible)?;
     // Tauri menu handlers are global, so register once for the shared menu.
     weekly_icon.on_menu_event(|app, event| match event.id().as_ref() {
@@ -319,7 +323,9 @@ pub fn refresh_status(app: &tauri::AppHandle) {
     let was_visible = tray_state.five_hour_visible.load(Ordering::SeqCst);
     let visible = five_hour_visible_for_mode(&live_usage.quota_mode, was_visible);
     if visible != was_visible && tray_state.five_hour_icon.set_visible(visible).is_ok() {
-        tray_state.five_hour_visible.store(visible, Ordering::SeqCst);
+        tray_state
+            .five_hour_visible
+            .store(visible, Ordering::SeqCst);
     }
 }
 
@@ -332,7 +338,10 @@ fn five_hour_visible_for_mode(quota_mode: &str, previous: bool) -> bool {
     }
 }
 
-fn quota_icon(remaining: Option<f64>, window: tray_icon::QuotaWindow) -> tauri::image::Image<'static> {
+fn quota_icon(
+    remaining: Option<f64>,
+    window: tray_icon::QuotaWindow,
+) -> tauri::image::Image<'static> {
     tauri::image::Image::new_owned(
         tray_icon::render(remaining, window),
         tray_icon::SIZE,

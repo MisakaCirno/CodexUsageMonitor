@@ -5,6 +5,7 @@ use crate::{
     api_client,
     collection_plan::{DAILY_WORKSPACE_INCREMENTAL_REFRESH_DAYS, DAILY_WORKSPACE_MAX_RANGE_DAYS},
     credentials::{self, CredentialStatus},
+    data_sources,
     endpoints::DAILY_WORKSPACE_USAGE,
     metrics, projector, settings, storage,
 };
@@ -329,7 +330,37 @@ fn persist_backfill_snapshot(
         &derived_metrics,
     )?;
 
-    storage::write_snapshot(db_path, &snapshot, &[sample], &projection)
+    let resolution = data_sources::RuntimeResolution {
+        capability_key: data_sources::WORKSPACE_DAILY_CAPABILITY_KEY.to_string(),
+        provider: (endpoint_result.source != api_client::EndpointResultSource::Empty)
+            .then_some(data_sources::ProviderKind::BackendApi),
+        supplemental_providers: Vec::new(),
+        fallback_used: false,
+        transport_source: match endpoint_result.source {
+            api_client::EndpointResultSource::Live => data_sources::TransportSource::Live,
+            api_client::EndpointResultSource::Cache => data_sources::TransportSource::Cache,
+            api_client::EndpointResultSource::Empty => data_sources::TransportSource::Empty,
+        },
+        status: if endpoint_result.ok {
+            data_sources::RouteStatus::Success
+        } else {
+            data_sources::RouteStatus::Unavailable
+        },
+        adapter_version: (endpoint_result.source != api_client::EndpointResultSource::Empty)
+            .then(|| "daily_workspace_usage_v1".to_string()),
+        collected_at_ms,
+        detail: endpoint_result.error.clone(),
+        shadow: None,
+    };
+    let provenance = resolution.to_storage(&snapshot_id)?;
+
+    storage::write_snapshot_with_provenance(
+        db_path,
+        &snapshot,
+        &[sample],
+        &projection,
+        &[provenance],
+    )
 }
 
 fn apply_retention_prune(

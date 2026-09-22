@@ -31,8 +31,8 @@ export type ParsedEndpointData =
   | { kind: "daily_workspace_usage"; rows: ParsedDailyUsageRow[] }
   | {
       kind: "rate_limit_reset_credits";
-      availableCount: number;
-      totalEarnedCount: number;
+      availableCount: number | null;
+      totalEarnedCount: number | null;
       credits: ParsedResetCredit[];
     };
 
@@ -109,6 +109,7 @@ export type DashboardResult = {
   usage: EndpointResult;
   dailyWorkspace: EndpointResult;
   resetCredits: EndpointResult;
+  dataSources: DashboardDataSources;
   manualSubscription: ManualSubscriptionInfo | null;
   subscriptionPeriod: SubscriptionPeriod | null;
   derivedMetrics: DerivedDashboardMetrics;
@@ -284,6 +285,8 @@ export type SkippedSample = {
 
 export type ReprojectSnapshotResult = {
   snapshotId: string;
+  projectionReplaced: boolean;
+  replacementReason: string | null;
   endpointSampleCount: number;
   parsedEndpointCount: number;
   skippedSamples: SkippedSample[];
@@ -299,6 +302,7 @@ export type ReprojectBatchResult = {
   requestedLimit: number;
   foundSnapshotCount: number;
   reprojectedSnapshotCount: number;
+  preservedSnapshotCount: number;
   missingSnapshotCount: number;
   skippedSampleCount: number;
   results: ReprojectSnapshotResult[];
@@ -313,6 +317,7 @@ export type SnapshotDetail = {
   dailyModelRows: DailyModelRowRecord[];
   parserWarnings: ParserWarningRecord[];
   derivedMetricSnapshots: DerivedMetricSnapshotRecord[];
+  capabilityProvenance: CapabilityProvenanceRecord[];
 };
 
 export type DerivedDashboardMetrics = {
@@ -849,6 +854,165 @@ export type StorageMaintenanceStatus = {
   rawResponseChars: number;
   latestSnapshotCollectedAtMs: number | null;
   latestCollectionRunStartedAtMs: number | null;
+};
+
+export type DataSourceProviderKind =
+  | "app_server"
+  | "backend_api"
+  | "local_codex_data";
+
+export type DataSourceProviderRole = "preferred" | "fallback" | "sole";
+export type DataSourceResolutionPolicy = "prefer_in_order" | "sole_provider";
+export type DataSourceTransportSource = "live" | "cache" | "empty";
+export type DataSourceRouteStatus = "success" | "partial" | "unavailable";
+export type DataSourceShadowStatus = "match" | "mismatch" | "unavailable" | "not_run";
+
+export type DataSourceShadowComparison = {
+  status: DataSourceShadowStatus;
+  primaryProvider: DataSourceProviderKind;
+  shadowProvider: DataSourceProviderKind;
+  differingFields: string[];
+  summary: string;
+};
+
+export type DataSourceRuntimeResolution = {
+  capabilityKey: string;
+  provider: DataSourceProviderKind | null;
+  supplementalProviders: DataSourceProviderKind[];
+  fallbackUsed: boolean;
+  transportSource: DataSourceTransportSource;
+  status: DataSourceRouteStatus;
+  adapterVersion: string | null;
+  collectedAtMs: number;
+  detail: string | null;
+  shadow: DataSourceShadowComparison | null;
+};
+
+export type DashboardDataSources = {
+  resolutions: DataSourceRuntimeResolution[];
+};
+
+export type CapabilityProvenanceRecord = {
+  snapshotId: string;
+  collectedAtMs: number;
+  capabilityKey: string;
+  provider: string | null;
+  supplementalProvidersJson: string;
+  transportSource: string;
+  fallbackUsed: boolean;
+  routeStatus: string;
+  adapterVersion: string | null;
+  detail: string | null;
+  shadowSummaryJson: string | null;
+};
+
+export type DataSourceProviderRoute = {
+  provider: DataSourceProviderKind;
+  role: DataSourceProviderRole;
+};
+
+export type DataSourceCapability = {
+  key: string;
+  label: string;
+  semanticContract: string;
+  policy: DataSourceResolutionPolicy;
+  providers: DataSourceProviderRoute[];
+};
+
+export type AppServerHealthState = "idle" | "starting" | "ready" | "unavailable";
+
+export type AppServerAccountReadResult = {
+  account: AppServerAccount | null;
+  requiresOpenaiAuth: boolean | null;
+};
+
+export type AppServerAccount = {
+  type: string | null;
+  email: string | null;
+  planType: string | null;
+  credentialSource: string | null;
+};
+
+export type AccountTokenActivity = {
+  summary: AccountTokenActivitySummary | null;
+  dailyUsageBuckets: AccountDailyUsageBucket[] | null;
+};
+
+export type AccountTokenActivitySummary = {
+  lifetimeTokens: number | null;
+  peakDailyTokens: number | null;
+  longestRunningTurnSec: number | null;
+  currentStreakDays: number | null;
+  longestStreakDays: number | null;
+};
+
+export type AccountDailyUsageBucket = {
+  startDate: string;
+  tokens: number;
+};
+
+export type AppServerHealth = {
+  state: AppServerHealthState;
+  executable: string;
+  pid: number | null;
+  connectedAtMs: number | null;
+  requestCount: number;
+  restartCount: number;
+  lastError: string | null;
+};
+
+export type AppServerMethodProbe = {
+  method: string;
+  success: boolean;
+  durationMs: number;
+  error: string | null;
+};
+
+export type AppServerAccountProbeSummary = {
+  accountType: string | null;
+  planType: string | null;
+  credentialSource: string | null;
+  hasEmail: boolean;
+  requiresOpenaiAuth: boolean | null;
+};
+
+export type AppServerRateLimitsProbeSummary = {
+  bucketCount: number;
+  primaryLimitId: string | null;
+  primaryLimitName: string | null;
+  windowCount: number;
+  windowsWithUsage: number;
+  windowsWithDuration: number;
+  windowsWithResetTime: number;
+  hasPlanType: boolean;
+  resetCreditCount: number | null;
+  resetCreditDetailsCount: number | null;
+};
+
+export type AppServerUsageProbeSummary = {
+  hasSummary: boolean;
+  populatedSummaryFieldCount: number;
+  dailyBucketCount: number | null;
+  dailyBucketsHaveDates: boolean;
+  dailyBucketsHaveTokens: boolean;
+};
+
+export type AppServerProbeReport = {
+  health: AppServerHealth;
+  methods: AppServerMethodProbe[];
+  account: AppServerAccountProbeSummary | null;
+  rateLimits: AppServerRateLimitsProbeSummary | null;
+  usage: AppServerUsageProbeSummary | null;
+};
+
+export type DataSourceDiagnostics = {
+  schemaVersion: number;
+  generatedAtMs: number;
+  automaticRouting: boolean;
+  capabilities: DataSourceCapability[];
+  latestResolutions: DataSourceRuntimeResolution[];
+  runtimeError: string | null;
+  appServer: AppServerProbeReport;
 };
 
 export type CodexThreadListResult = {
